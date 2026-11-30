@@ -16,7 +16,7 @@ enum ChartWorkbook {
         zip.addFile(name: "xl/workbook.xml", data: Data(workbookXML.utf8))
         zip.addFile(name: "xl/_rels/workbook.xml.rels", data: Data(workbookRelsXML.utf8))
         zip.addFile(name: "xl/worksheets/sheet1.xml", data: Data(sheetXML(data).utf8))
-        zip.addFile(name: "xl/sharedStrings.xml", data: Data(sharedStringsXML(data).utf8))
+        zip.addFile(name: "xl/sharedStrings.xml", data: sharedStringsXML(data))
         zip.addFile(name: "xl/styles.xml", data: Data(stylesXML.utf8))
         zip.addFile(name: "xl/theme/theme1.xml", data: Data(themeXML.utf8))
         zip.addFile(name: "docProps/core.xml", data: Data(coreXML.utf8))
@@ -34,7 +34,7 @@ enum ChartWorkbook {
         zip.addFile(name: "xl/workbook.xml", data: Data(workbookXML.utf8))
         zip.addFile(name: "xl/_rels/workbook.xml.rels", data: Data(workbookRelsXML.utf8))
         zip.addFile(name: "xl/worksheets/sheet1.xml", data: Data(sheetXMLXY(data).utf8))
-        zip.addFile(name: "xl/sharedStrings.xml", data: Data(sharedStringsXMLXY(data).utf8))
+        zip.addFile(name: "xl/sharedStrings.xml", data: sharedStringsXMLXY(data))
         zip.addFile(name: "xl/styles.xml", data: Data(stylesXML.utf8))
         zip.addFile(name: "xl/theme/theme1.xml", data: Data(themeXML.utf8))
         zip.addFile(name: "docProps/core.xml", data: Data(coreXML.utf8))
@@ -49,7 +49,7 @@ enum ChartWorkbook {
         zip.addFile(name: "xl/workbook.xml", data: Data(workbookXML.utf8))
         zip.addFile(name: "xl/_rels/workbook.xml.rels", data: Data(workbookRelsXML.utf8))
         zip.addFile(name: "xl/worksheets/sheet1.xml", data: Data(sheetXMLBubble(data).utf8))
-        zip.addFile(name: "xl/sharedStrings.xml", data: Data(sharedStringsXMLBubble(data).utf8))
+        zip.addFile(name: "xl/sharedStrings.xml", data: sharedStringsXMLBubble(data))
         zip.addFile(name: "xl/styles.xml", data: Data(stylesXML.utf8))
         zip.addFile(name: "xl/theme/theme1.xml", data: Data(themeXML.utf8))
         zip.addFile(name: "docProps/core.xml", data: Data(coreXML.utf8))
@@ -57,12 +57,8 @@ enum ChartWorkbook {
         return try zip.finalize()
     }
 
-    private static func sharedStringsXMLBubble(_ data: BubbleChartData) -> String {
-        let items = data.series.map { "<si><t>\(escape($0.name))</t></si>" }.joined()
-        return """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="\(data.series.count)" uniqueCount="\(data.series.count)">\(items)</sst>
-            """
+    private static func sharedStringsXMLBubble(_ data: BubbleChartData) -> Data {
+        sharedStringsXMLData(data.series.map(\.name))
     }
 
     /// Three columns per series (x, y, size); the name sits above the y
@@ -92,12 +88,8 @@ enum ChartWorkbook {
             """
     }
 
-    private static func sharedStringsXMLXY(_ data: XYChartData) -> String {
-        let items = data.series.map { "<si><t>\(escape($0.name))</t></si>" }.joined()
-        return """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="\(data.series.count)" uniqueCount="\(data.series.count)">\(items)</sst>
-            """
+    private static func sharedStringsXMLXY(_ data: XYChartData) -> Data {
+        sharedStringsXMLData(data.series.map(\.name))
     }
 
     private static func sheetXMLXY(_ data: XYChartData) -> String {
@@ -125,13 +117,24 @@ enum ChartWorkbook {
     }
 
     /// Shared-string order: categories first (row order), then series names.
-    private static func sharedStringsXML(_ data: ChartData) -> String {
-        let strings = data.categories + data.series.map(\.name)
-        let items = strings.map { "<si><t>\(escape($0))</t></si>" }.joined()
-        return """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="\(strings.count)" uniqueCount="\(strings.count)">\(items)</sst>
-            """
+    private static func sharedStringsXML(_ data: ChartData) -> Data {
+        sharedStringsXMLData(data.categories + data.series.map(\.name))
+    }
+
+    private static func sharedStringsXMLData(_ strings: [String]) -> Data {
+        let sst = XML.Element("sst", attributes: [
+            ("xmlns", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"),
+            ("count", String(strings.count)),
+            ("uniqueCount", String(strings.count)),
+        ])
+        for value in strings {
+            let cleaned = String(value.unicodeScalars.filter { XML.isXMLChar($0.value) })
+            let needsPreserve = cleaned.first?.isWhitespace == true || cleaned.last?.isWhitespace == true
+            let t = XML.Element("t", attributes: needsPreserve ? [("xml:space", "preserve")] : [],
+                                children: cleaned.isEmpty ? [] : [.text(cleaned)])
+            sst.appendElement(XML.Element("si", children: [.element(t)]))
+        }
+        return XML.document(sst)
     }
 
     private static func sheetXML(_ data: ChartData) -> String {
@@ -159,12 +162,6 @@ enum ChartWorkbook {
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
             <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><dimension ref="A1:\(lastCol)\(n + 1)"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="10.7109375" customWidth="1"/></cols><sheetData>\(rows)</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
             """
-    }
-
-    private static func escape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
     }
 
     // MARK: - Static parts (verbatim xlsxwriter output)
