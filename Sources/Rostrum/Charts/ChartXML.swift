@@ -296,7 +296,9 @@ enum ChartXML {
         txPr.appendElement(XML.Element("a:lstStyle"))
         let p = XML.Element("a:p")
         let pPr = XML.Element("a:pPr")
-        let sizeHundredths = Int(((text?.sizePt ?? 14) * 100).rounded())
+        let rawPt = text?.sizePt ?? 14
+        let clampedPt = rawPt.isFinite ? Swift.min(Swift.max(rawPt, 1.0), 4000.0) : 14.0
+        let sizeHundredths = Int((clampedPt * 100).rounded())
         let defRPr = XML.Element("a:defRPr", attributes: [
             ("sz", String(Swift.min(Swift.max(sizeHundredths, 100), 400_000))),
         ])
