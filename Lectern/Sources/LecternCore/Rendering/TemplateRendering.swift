@@ -229,9 +229,9 @@ enum TemplateRendering {
                 case "percentstackedbar": kind = .barPercentStacked
                 default: kind = .barClustered
                 }
-                guard !chart.categories.isEmpty, !chart.series.isEmpty,
+                guard !chart.categories.isEmpty, !chart.series.isEmpty, chart.series.count <= 255,
                       chart.series.allSatisfy({ $0.values.count == chart.categories.count }) else {
-                    throw LayoutError.cannotFit("\(title): chart data is incomplete.")
+                    throw LayoutError.cannotFit("\(title): chart data is incomplete or exceeds 255 series.")
                 }
                 let shape = try slide.shapes.addChart(kind,
                     data: ChartData(categories: chart.categories, series: chart.series.map { .init(name: $0.name, values: $0.values) }),

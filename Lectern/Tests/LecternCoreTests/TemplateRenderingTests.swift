@@ -163,4 +163,23 @@ import RostrumLayout
         try deck.validateTemplateBindings()
         #expect(result.schemaIssues.isEmpty)
     }
+
+    @Test func templateChartExceeding255SeriesThrowsCannotFitInsteadOfTrapping() async throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        let template = try PowerPointTemplate(data: source.serializedData(), name: "Corporate")
+        let tooMany = (1...256).map { IRSeries(name: "S\($0)", values: [Double($0)]) }
+        let input = DeckIR(meta: Meta(title: "Wide template chart"), slides: [
+            IRSlide(id: "chart", layout: "chart", title: "Wide chart",
+                    body: Body(chart: IRChart(kind: "bar", categories: ["A"], series: tooMany)))
+        ])
+        let dir = try directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        do {
+            _ = try await DeckRenderer().render(input, designURL: nil, notesEnabled: false, into: dir, template: template)
+            Issue.record("Expected RenderError.renderFailed for a 256-series template chart")
+        } catch let RenderError.renderFailed(underlying) {
+            #expect(underlying.contains("255"))
+        }
+    }
 }
