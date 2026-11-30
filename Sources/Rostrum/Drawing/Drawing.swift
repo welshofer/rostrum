@@ -38,9 +38,12 @@ public struct Color: Hashable, Sendable {
     /// (alpha in 0…1; wire unit is thousandths of a percent).
     func srgbElement(alpha: Double? = nil) -> XML.Element {
         let element = XML.Element("a:srgbClr", attributes: [("val", hex)])
-        if let alpha, alpha < 1 {
-            element.appendElement(XML.Element(
-                "a:alpha", attributes: [("val", String(Int((alpha * 100_000).rounded())))]))
+        if let alpha {
+            let clamped = alpha.isNaN ? 1.0 : min(1.0, max(0.0, alpha))
+            if clamped < 1.0 {
+                element.appendElement(XML.Element(
+                    "a:alpha", attributes: [("val", String(Int((clamped * 100_000).rounded())))]))
+            }
         }
         return element
     }
@@ -197,19 +200,25 @@ public enum Fill: Hashable, Sendable {
         case .gradient(let gradient):
             let fill = XML.Element("a:gradFill", attributes: [("rotWithShape", "1")])
             let stopList = XML.Element("a:gsLst")
-            for stop in gradient.stops.sorted(by: { $0.position < $1.position }) {
+            let clampedStops = gradient.stops.map { stop -> (pos: Double, stop: GradientStop) in
+                let pos = stop.position.isNaN ? 0.0 : min(1.0, max(0.0, stop.position))
+                return (pos, stop)
+            }
+            for item in clampedStops.sorted(by: { $0.pos < $1.pos }) {
                 let gs = XML.Element("a:gs", attributes: [
-                    ("pos", String(Int((stop.position * 100_000).rounded()))),
+                    ("pos", String(Int((item.pos * 100_000).rounded()))),
                 ])
-                gs.appendElement(stop.color.srgbElement(alpha: stop.alpha))
+                gs.appendElement(item.stop.color.srgbElement(alpha: item.stop.alpha))
                 stopList.appendElement(gs)
             }
             fill.appendElement(stopList)
             if gradient.isRadial {
                 // Radial: a:gsLst then a:path (never a:lin). fillToRect at the
                 // focal center makes the last stop the outer edge.
-                let fx = Int((min(1, max(0, gradient.focalCenterX ?? 0.5)) * 100_000).rounded())
-                let fy = Int((min(1, max(0, gradient.focalCenterY ?? 0.5)) * 100_000).rounded())
+                let rawFX = gradient.focalCenterX ?? 0.5
+                let rawFY = gradient.focalCenterY ?? 0.5
+                let fx = Int(((rawFX.isNaN ? 0.5 : min(1.0, max(0.0, rawFX))) * 100_000).rounded())
+                let fy = Int(((rawFY.isNaN ? 0.5 : min(1.0, max(0.0, rawFY))) * 100_000).rounded())
                 let path = XML.Element("a:path", attributes: [("path", "circle")])
                 path.appendElement(XML.Element("a:fillToRect", attributes: [
                     ("l", String(fx)), ("t", String(fy)),
@@ -217,8 +226,17 @@ public enum Fill: Hashable, Sendable {
                 ]))
                 fill.appendElement(path)
             } else {
+                let angle: Int
+                if gradient.angleDegrees.isFinite {
+                    let mod = gradient.angleDegrees.truncatingRemainder(dividingBy: 360)
+                    let normalized = mod < 0 ? mod + 360 : mod
+                    let units = Int((normalized * 60_000).rounded())
+                    angle = units >= 21_600_000 ? 0 : units
+                } else {
+                    angle = 0
+                }
                 fill.appendElement(XML.Element("a:lin", attributes: [
-                    ("ang", String(Int((gradient.angleDegrees * 60_000).rounded()))),
+                    ("ang", String(angle)),
                     ("scaled", "1"),
                 ]))
             }

@@ -107,4 +107,45 @@ import Testing
         _ = try Presentation(data: a)            // reopens (inflate + CRC verify)
         _ = try ZipReader(data: a)               // valid archive
     }
+
+    @Test func nonFiniteHugeAndNegativeFillParametersAreClampedWithoutTrapping() throws {
+        // Negative / non-finite / huge alpha on solidAlpha must not trap and must emit 0...100_000.
+        let negAlphaEl = Fill.solidAlpha(Color("112233"), -0.5).makeElement()
+        let negAlphaVal = try #require(negAlphaEl.firstChild(named: "a:srgbClr")?.firstChild(named: "a:alpha")?[attribute: "val"].flatMap(Int.init))
+        #expect((0...100_000).contains(negAlphaVal))
+        #expect(negAlphaVal == 0)
+
+        let nanAlphaEl = Fill.solidAlpha(Color("112233"), .nan).makeElement()
+        #expect(nanAlphaEl.firstChild(named: "a:srgbClr")?.firstChild(named: "a:alpha") == nil)
+
+        let infAlphaEl = Fill.solidAlpha(Color("112233"), -.infinity).makeElement()
+        let infAlphaVal = try #require(infAlphaEl.firstChild(named: "a:srgbClr")?.firstChild(named: "a:alpha")?[attribute: "val"].flatMap(Int.init))
+        #expect(infAlphaVal == 0)
+
+        let hugeAlphaEl = Fill.solidAlpha(Color("112233"), 1e18).makeElement()
+        #expect(hugeAlphaEl.firstChild(named: "a:srgbClr")?.firstChild(named: "a:alpha") == nil)
+
+        // Gradient with non-finite/huge/negative stop positions, alpha, and angle must not trap
+        // and must emit valid OOXML ranges: pos in 0...100_000, ang in 0..<21_600_000.
+        let grad = GradientFill(stops: [
+            GradientStop(position: 1e18, color: Color("FF0000"), alpha: 1e18),
+            GradientStop(position: .nan, color: Color("00FF00"), alpha: .nan),
+            GradientStop(position: -0.5, color: Color("0000FF"), alpha: -0.5),
+            GradientStop(position: .infinity, color: Color("FFFFFF"), alpha: -.infinity),
+        ], angleDegrees: -45)
+        let gradEl = Fill.gradient(grad).makeElement()
+        let stops = try #require(gradEl.firstChild(named: "a:gsLst")).children(named: "a:gs")
+        #expect(stops.count == 4)
+        let positions = try stops.map { try #require($0[attribute: "pos"].flatMap(Int.init)) }
+        #expect(positions.allSatisfy { (0...100_000).contains($0) })
+        #expect(positions == positions.sorted())
+        let negAng = try #require(gradEl.firstChild(named: "a:lin")?[attribute: "ang"].flatMap(Int.init))
+        #expect(negAng == 18_900_000)
+
+        for badAngle in [Double.nan, .infinity, -.infinity, 1e18, 360.0] {
+            let el = Fill.gradient(GradientFill(from: .black, to: .white, angleDegrees: badAngle)).makeElement()
+            let ang = try #require(el.firstChild(named: "a:lin")?[attribute: "ang"].flatMap(Int.init))
+            #expect((0..<21_600_000).contains(ang))
+        }
+    }
 }
