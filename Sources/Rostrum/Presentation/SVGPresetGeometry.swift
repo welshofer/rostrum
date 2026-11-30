@@ -104,14 +104,20 @@ enum SVGPresetGeometry {
         return wrapped < 0 ? wrapped + fullCircle : wrapped
     }
 
+    private static func coord(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        let bound = Double(1 << 40)
+        return Int(Swift.min(Swift.max(value.rounded(), -bound), bound))
+    }
+
     /// Preset text rectangles are part of the geometry definition. Placing text
     /// in the full outer box makes labels disappear against the page at notches.
     static func textFrame(_ preset: String, adjustments: XML.Element?, frame: (Int, Int, Int, Int)) -> (Int, Int, Int, Int) {
         if let definition = definition(preset, adjustments: adjustments) {
             guard let rect = SVGCustomGeometry.resolve(definition, width: Double(max(0, frame.2)), height: Double(max(0, frame.3)))?.textRect,
                   rect.right - rect.left >= 1, rect.bottom - rect.top >= 1 else { return frame }
-            return (frame.0 + Int(rect.left.rounded()), frame.1 + Int(rect.top.rounded()),
-                    Int((rect.right - rect.left).rounded()), Int((rect.bottom - rect.top).rounded()))
+            return (coord(Double(frame.0) + rect.left.rounded()), coord(Double(frame.1) + rect.top.rounded()),
+                    coord(rect.right - rect.left), coord(rect.bottom - rect.top))
         }
         let (x,y,iw,ih) = frame
         let w = Double(max(0,iw)), h = Double(max(0,ih)), ss = Double(max(0,min(iw,ih)))
@@ -237,7 +243,8 @@ enum SVGPresetGeometry {
             (l,t,r,b) = (head * 0.5, h/2 - halfShaft, max(head * 0.5, w - head), h/2 + halfShaft)
         default: return frame
         }
-        return (x+Int(l.rounded()),y+Int(t.rounded()),Int(max(0,r-l).rounded()),Int(max(0,b-t).rounded()))
+        return (coord(Double(x) + l.rounded()), coord(Double(y) + t.rounded()),
+                coord(max(0, r - l)), coord(max(0, b - t)))
     }
 
     static func render(_ preset: String, adjustments: XML.Element?, frame: (Int, Int, Int, Int),

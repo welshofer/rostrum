@@ -201,7 +201,10 @@ enum SVGCustomGeometry {
         if let rect = geometry.firstChild(named: "a:rect"),
            let left = value(rect[attribute: "l"]), let top = value(rect[attribute: "t"]),
            let right = value(rect[attribute: "r"]), let bottom = value(rect[attribute: "b"]),
-           right >= left, bottom >= top {
+           left.isFinite, top.isFinite, right.isFinite, bottom.isFinite,
+           abs(left) <= 1e14, abs(top) <= 1e14, abs(right) <= 1e14, abs(bottom) <= 1e14,
+           right >= left, bottom >= top,
+           right - left <= 1e14, bottom - top <= 1e14 {
             textRect = (left, top, right, bottom)
         }
         return Resolved(paths: result, textRect: textRect)
