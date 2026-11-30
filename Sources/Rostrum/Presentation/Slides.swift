@@ -164,8 +164,12 @@ public final class Slides: Sequence {
         // Resolve and parse every annotation before changing the package. A
         // missing or malformed part must not leave a half-inserted duplicate.
         let annotations = try copySlideAnnotations(from: source.part, to: uri, slideID: slideID)
-        var order = entries.compactMap { $0[attribute: "id"].flatMap(Int.init) }
-        order.insert(slideID, at: index + 1)
+        guard entries.indices.contains(index) else {
+            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(entries.count)")
+        }
+        let order = entries[...index].compactMap { $0[attribute: "id"].flatMap(Int.init) }
+            + [slideID]
+            + entries[(index + 1)...].compactMap { $0[attribute: "id"].flatMap(Int.init) }
         let sections = try Sections(package: package, presentationPart: presentationPart)
             .maintainSectionMembership(order: order, insertedAt: index + 1,
                                       insertedIDs: [slideID], duplicateOf: try source.slideID())

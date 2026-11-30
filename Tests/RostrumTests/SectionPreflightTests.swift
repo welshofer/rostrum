@@ -136,4 +136,35 @@ import Testing
         let reopened = try Presentation(data: try deck.serializedData())
         #expect(try reopened.sections[0].slideIndices == [0, 1, 2])
     }
+
+    @Test func duplicateWithMalformedSlideIDEntryDoesNotTrap() throws {
+        // Sectionless 2-slide deck where slide 0's <p:sldId> omits integer id:
+        // duplicating slide 1 (index + 1 == 2 > filtered count 1) must not trap.
+        let sectionless = try Presentation()
+        let second = try sectionless.slides.add()
+        let box = try second.shapes.addTextBox(
+            Rect(x: .inches(1), y: .inches(1), width: .inches(3), height: .inches(1)))
+        try #require(box.textFrame).text = "Second slide"
+        let sldIdLst = try #require(sectionless.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        sldIdLst.childElements[0][attribute: "id"] = nil
+        sectionless.presentationPart.markDirty()
+        let dup = try sectionless.slides.duplicate(at: 1)
+        #expect(sectionless.slides.count == 3)
+        #expect(dup.shapes.all.contains { $0.textFrame?.text == "Second slide" })
+
+        // Sectioned 2-slide deck with the same malformed slide 0 entry must throw
+        // RostrumError cleanly instead of trapping, preserving the package atomically.
+        let sectioned = try Presentation()
+        _ = try sectioned.slides.add()
+        try sectioned.setSections([("Main", 0)])
+        let secSldIdLst = try #require(sectioned.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        secSldIdLst.childElements[0][attribute: "id"] = nil
+        sectioned.presentationPart.markDirty()
+        let before = try sectioned.serializedData()
+        #expect(throws: RostrumError.self) {
+            _ = try sectioned.slides.duplicate(at: 1)
+        }
+        #expect(sectioned.slides.count == 2)
+        #expect(try sectioned.serializedData() == before)
+    }
 }

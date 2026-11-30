@@ -351,4 +351,37 @@ import Testing
         #expect(throws: NotesImportError.self) { try unbranded.slides.import(from: source, at: 0) }
         #expect(try unbranded.serializedData() == unbrandedBefore)
     }
+
+    @Test func importWithMalformedSlideIDEntryDoesNotTrap() throws {
+        let source = try Presentation()
+        let box = try source.slides[0].shapes.addTextBox(
+            Rect(x: .inches(1), y: .inches(1), width: .inches(3), height: .inches(1)))
+        try #require(box.textFrame).text = "Imported"
+
+        // Sectionless destination deck where an existing <p:sldId> omits its integer id:
+        // appending at the end must not trap on sectionOrder.insert(at: insertAt).
+        let sectionless = try Presentation()
+        _ = try sectionless.slides.add()
+        let sldIdLst = try #require(sectionless.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        sldIdLst.childElements[0][attribute: "id"] = nil
+        sectionless.presentationPart.markDirty()
+        let imported = try sectionless.slides.import(from: source, at: 0)
+        #expect(sectionless.slides.count == 3)
+        #expect(imported.shapes.all.contains { $0.textFrame?.text == "Imported" })
+
+        // Sectioned destination deck with the same malformed <p:sldId> entry must throw
+        // RostrumError cleanly instead of trapping, leaving the deck unchanged.
+        let sectioned = try Presentation()
+        _ = try sectioned.slides.add()
+        try sectioned.setSections([("Main", 0)])
+        let secSldIdLst = try #require(sectioned.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        secSldIdLst.childElements[0][attribute: "id"] = nil
+        sectioned.presentationPart.markDirty()
+        let before = try sectioned.serializedData()
+        #expect(throws: RostrumError.self) {
+            _ = try sectioned.slides.import(from: source, at: 0)
+        }
+        #expect(sectioned.slides.count == 2)
+        #expect(try sectioned.serializedData() == before)
+    }
 }
