@@ -503,19 +503,20 @@ public class Shape {
     ///   `p:spPr` to put a fill in — graphic frames (charts, tables, SmartArt)
     ///   and groups. Style those through their own content instead.
     public func setFill(_ fill: Fill) throws {
-        let target: XML.Element?
-        if let spPr = mutableSpPr {
-            target = spPr
-        } else if element.name == "p:grpSp" {
-            target = element.getOrAddChild("p:grpSpPr")
-        } else {
-            target = nil
+        let supportsFill: Bool
+        switch element.name {
+        case "p:sp", "p:pic", "p:cxnSp", "p:grpSp":
+            supportsFill = true
+        default:
+            supportsFill = false
         }
-        guard let spPr = target else {
+        guard supportsFill else {
             throw RostrumError.packageInvalid("\(element.name) has no p:spPr to fill")
         }
+        let fillElement = try fill.fillElement(embeddingInto: part, package: package)
+        let spPr = mutableSpPr ?? element.getOrAddChild("p:grpSpPr")
         for name in Fill.choiceNames { spPr.removeChildren(named: name) }
-        spPr.insertChild(try fill.fillElement(embeddingInto: part, package: package),
+        spPr.insertChild(fillElement,
                          beforeAnyOf: ["a:ln", "a:effectLst", "a:sp3d", "a:extLst"])
         part.markDirty()
     }

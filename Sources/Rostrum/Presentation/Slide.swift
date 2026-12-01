@@ -105,10 +105,11 @@ public final class Slide {
     /// `p:cSld`).
     public func setBackground(_ fill: Fill) throws {
         let cSld = try cSld()
+        let fillElement = try fill.fillElement(embeddingInto: part, package: package)
         cSld.removeChildren(named: "p:bg")
         let bg = XML.Element("p:bg")
         let bgPr = XML.Element("p:bgPr")
-        bgPr.appendElement(try fill.fillElement(embeddingInto: part, package: package))
+        bgPr.appendElement(fillElement)
         bgPr.appendElement(XML.Element("a:effectLst"))
         bg.appendElement(bgPr)
         cSld.children.insert(.element(bg), at: 0)
