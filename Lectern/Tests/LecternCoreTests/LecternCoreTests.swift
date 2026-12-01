@@ -1588,6 +1588,38 @@ import Rostrum
         #expect(PriceTable.formatted(Decimal(42) / 100) == "$0.42")
     }
 
+    @Test func chartExceeding255SeriesIsRejectedByValidatorAndDegradedByRenderer() async throws {
+        let tooMany = (1...256).map { IRSeries(name: "S\($0)", values: [Double($0)]) }
+        let chart = IRChart(kind: "bar", categories: ["A"], series: tooMany)
+        let titleSlide = IRSlide(id: "s0", layout: "title", title: "Too many series")
+        let input = DeckIR(meta: Meta(title: "Too many series"), slides: [
+            titleSlide,
+            IRSlide(id: "s1", layout: "chart", title: "Wide chart", body: Body(chart: chart))
+        ])
+
+        do {
+            _ = try DeckValidator().validate(input)
+            Issue.record("Expected DeckValidator to reject a 256-series chart")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("255") })
+        }
+
+        // At the boundary (255 series), validation still accepts the chart.
+        let atLimit = DeckIR(meta: Meta(title: "At limit"), slides: [
+            titleSlide,
+            IRSlide(id: "s1", layout: "chart", title: "Max chart",
+                    body: Body(chart: IRChart(kind: "bar", categories: ["A"], series: Array(tooMany.prefix(255)))))
+        ])
+        _ = try DeckValidator().validate(atLimit)
+
+        // Direct DeckRenderer invocation must degrade safely instead of trapping in ChartData.init.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rendered = try await DeckRenderer().render(input, designURL: nil, notesEnabled: false, into: dir)
+        #expect(rendered.droppedContent.contains { $0.contains("255") })
+    }
+
 }
 
 /// Thread-safe event recorder for the async pipeline.

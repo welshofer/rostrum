@@ -480,11 +480,17 @@ extension Slides {
             try copier.importAnnotations(on: uri, slideID: id)
             copied.append((uri, id))
         }
-        var sectionOrder = list.childElements.compactMap { $0[attribute: "id"].flatMap(Int.init) }
-        sectionOrder.insert(contentsOf: copied.map(\.id), at: insertAt)
+        let existing = list.childElements
+        guard insertAt >= 0, insertAt <= existing.count else {
+            throw RostrumError.packageInvalid("import insertion index \(insertAt) out of range 0...\(existing.count)")
+        }
+        let insertedIDs = copied.map(\.id)
+        let sectionOrder = existing[..<insertAt].compactMap { $0[attribute: "id"].flatMap(Int.init) }
+            + insertedIDs
+            + existing[insertAt...].compactMap { $0[attribute: "id"].flatMap(Int.init) }
         let sections = try Sections(package: package, presentationPart: presentationPart)
             .maintainSectionMembership(order: sectionOrder, insertedAt: insertAt,
-                                      insertedIDs: copied.map(\.id))
+                                      insertedIDs: insertedIDs)
         // The package graph and annotation author/anchor transforms are now
         // validated. No throwing operation follows the commit boundary.
         copier.commit()

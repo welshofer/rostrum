@@ -580,8 +580,8 @@ struct SVGRenderer {
                ["l", "t", "r", "b"].contains(where: { rect[attribute: $0] != $0 }) {
                 if let resolved = SVGCustomGeometry.resolve(custom, width: Double(f.2), height: Double(f.3))?.textRect,
                    resolved.right - resolved.left >= 1, resolved.bottom - resolved.top >= 1 {
-                    customTextFrame = (f.0 + Int(resolved.left.rounded()), f.1 + Int(resolved.top.rounded()),
-                                       Int((resolved.right - resolved.left).rounded()), Int((resolved.bottom - resolved.top).rounded()))
+                    customTextFrame = (coord(Double(f.0) + resolved.left.rounded()), coord(Double(f.1) + resolved.top.rounded()),
+                                       coord(resolved.right - resolved.left), coord(resolved.bottom - resolved.top))
                 } else if !txBody.textContent.isEmpty {
                     diagnostics.record(.unsupportedGeometry, .approximation, "Custom geometry text rectangle is not resolved; using the shape bounds.")
                 }

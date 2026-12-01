@@ -648,7 +648,7 @@ public actor DeckRenderer {
         case .chart:
             // Only build a chart when the data is well-formed (matching series
             // lengths) — otherwise fall back to bullets rather than crash.
-            if let c = body?.chart, !c.categories.isEmpty, !c.series.isEmpty,
+            if let c = body?.chart, !c.categories.isEmpty, !c.series.isEmpty, c.series.count <= 255,
                c.series.allSatisfy({ $0.values.count == c.categories.count }) {
                 let kind: ChartKind = {
                     switch c.kind.lowercased() {
@@ -707,10 +707,10 @@ public actor DeckRenderer {
             // categories makes a chart PowerPoint has to repair. Doing it in
             // silence is not: a chart slide carries no bullets, so this lands
             // as a title and nothing else, looking like a clean render.
-            Self.noteDegraded(slide, to: "bullets",
-                              because: "the chart data was malformed (every series must have one "
-                                  + "value per category)",
-                              into: &dropped)
+            let reason = (body?.chart?.series.count ?? 0) > 255
+                ? "the chart exceeded the 255-series limit"
+                : "the chart data was malformed (every series must have one value per category)"
+            Self.noteDegraded(slide, to: "bullets", because: reason, into: &dropped)
             return try deck.bulletSlide(title, flatten(body?.bullets ?? []))
         case .metrics:
             if let stats = body?.stats, !stats.isEmpty {

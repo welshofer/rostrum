@@ -156,4 +156,59 @@ import Testing
         #expect(unwrappedOrigLeaf.textContent == "leaf-payload")
         #expect(unwrappedOrigLeaf[attribute: "idx"] == "\(depth - 1)")
     }
+
+    @Test func extremeCustomGeometryTextRectFallsBackWithoutTrapping() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let shape = try slide.shapes.addShape(
+            .rectangle,
+            frame: Rect(x: .inches(1), y: .inches(1), width: .inches(3), height: .inches(2)),
+            fill: .solid(Color("FFFFFF")))
+        try #require(shape.textFrame).text = "Hello"
+        let spPr = try #require(shape.element.firstChild(named: "p:spPr"))
+        spPr.removeChildren(named: "a:prstGeom")
+        let custGeom = try XML.parse(Data("""
+            <a:custGeom xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <a:avLst/>
+              <a:gdLst>
+                <a:gd name="huge" fmla="*/ 1000000000000000 1000000000000000 1"/>
+              </a:gdLst>
+              <a:ahLst/>
+              <a:cxnLst/>
+              <a:rect l="0" t="0" r="huge" b="huge"/>
+              <a:pathLst>
+                <a:path w="100" h="100">
+                  <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+                  <a:lnTo><a:pt x="100" y="0"/></a:lnTo>
+                  <a:lnTo><a:pt x="100" y="100"/></a:lnTo>
+                  <a:close/>
+                </a:path>
+              </a:pathLst>
+            </a:custGeom>
+            """.utf8))
+        spPr.appendElement(custGeom)
+
+        let result = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(result.svg.contains("Hello"))
+        #expect(result.problems.fidelityIssues.contains {
+            $0.message.contains("Custom geometry text rectangle is not resolved")
+        })
+        #expect(SVGCustomGeometry.resolve(custGeom, width: 1_000_000, height: 1_000_000)?.textRect == nil)
+
+        // Valid bounded `a:rect` insets must still resolve cleanly.
+        let validGeom = try XML.parse(Data("""
+            <a:custGeom xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>
+              <a:rect l="10" t="20" r="90" b="80"/>
+              <a:pathLst>
+                <a:path w="100" h="100">
+                  <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+                  <a:lnTo><a:pt x="100" y="100"/></a:lnTo>
+                </a:path>
+              </a:pathLst>
+            </a:custGeom>
+            """.utf8))
+        let validRect = try #require(SVGCustomGeometry.resolve(validGeom, width: 1000, height: 1000)?.textRect)
+        #expect(validRect.left == 10 && validRect.top == 20 && validRect.right == 90 && validRect.bottom == 80)
+    }
 }
