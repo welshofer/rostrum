@@ -174,4 +174,36 @@ import Testing
         _ = try Presentation(data: try deck.serializedData())
     }
 
+    @Test func notesParagraphsAndOutlinePreserveLineBreaksAndFields() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let frame = try slide.notesTextFrame()
+        frame.clear()
+
+        let p1 = frame.addParagraph()
+        p1.p.appendElement(XML.Element("a:r", children: [
+            .element(XML.Element("a:t", children: [.text("Line 1")])),
+        ]))
+        p1.p.appendElement(XML.Element("a:br"))
+        p1.p.appendElement(XML.Element("a:r", children: [
+            .element(XML.Element("a:t", children: [.text("Line 2")])),
+        ]))
+
+        let p2 = frame.addParagraph()
+        p2.p.appendElement(XML.Element("a:r", children: [
+            .element(XML.Element("a:t", children: [.text("Slide ")])),
+        ]))
+        p2.p.appendElement(XML.Element("a:fld", attributes: [
+            ("id", "{11111111-1111-1111-1111-111111111111}"), ("type", "slidenum"),
+        ], children: [
+            .element(XML.Element("a:t", children: [.text("3")])),
+        ]))
+        frame.part.markDirty()
+
+        #expect(slide.notesParagraphs == ["Line 1\nLine 2", "Slide 3"])
+        #expect(slide.notesParagraphs.joined(separator: "\n") == slide.notesText)
+        let outline = deck.outline()
+        #expect(outline.slides.first?.notes == ["Line 1\nLine 2", "Slide 3"])
+    }
+
 }

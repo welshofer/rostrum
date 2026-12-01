@@ -34,7 +34,7 @@ extension Slide {
     /// The speaker notes as separate paragraphs (empty when none).
     public var notesParagraphs: [String] {
         guard hasNotes, let frame = try? notesTextFrame() else { return [] }
-        return frame.paragraphs.map { $0.runs.map(\.text).joined() }
+        return frame.paragraphs.map(\.plainText)
     }
 
     /// Replace the speaker notes with one paragraph per string. An empty array
