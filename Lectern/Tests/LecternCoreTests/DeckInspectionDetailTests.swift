@@ -197,11 +197,13 @@ import Rostrum
         let flattenedOrder = DeckDetailExtractor.flatten(orderSlide.shapes.all).compactMap(\.name)
         #expect(flattenedOrder.suffix(6) == ["G1", "S1", "G2", "S2", "S3", "S4"])
 
-        // 2. Round-trip 300 nested <p:grpSp> elements through DeckInspector.inspect.
+        // 2. Round-trip 60 nested <p:grpSp> elements through DeckInspector.inspect
+        // (kept below Rostrum's separate recursive Slide.charts/SlideOutline.flattened
+        // stack ceiling on 512 KB macOS worker threads while exercising full inspect).
         let deck = try Presentation()
         let slide = try deck.slides[0]
         let slideSpTree = try spTree(of: slide)
-        let inspectDepth = 300
+        let inspectDepth = 60
         var cursor = slideSpTree
         for level in 0..<inspectDepth {
             let group = makeGroupElement(id: 1000 + level, name: "g-\(level)")
