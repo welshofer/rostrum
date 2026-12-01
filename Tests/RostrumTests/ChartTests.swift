@@ -141,4 +141,41 @@ import Testing
         #expect(chartNumber(0.1 + 0.2) == "0.3")
         #expect(chartNumber(-1.55) == "-1.55")
     }
+
+    @Test func addChartAfterExtendedChartPreservesExistingWorkbookAndInsertsBeforeExtLst() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let frame1 = Rect(x: .inches(0.5), y: .inches(1), width: .inches(5), height: .inches(4))
+        let frame2 = Rect(x: .inches(6.5), y: .inches(1), width: .inches(5), height: .inches(4))
+
+        let extendedData = ChartData(categories: ["ExtendedOnly", "Delta"], values: [10, 5])
+        try slide.shapes.addExtendedChart(.waterfall, data: extendedData, frame: frame1)
+
+        let spTree = try Slide.spTree(of: slide.part)
+        spTree.appendElement(XML.Element("p:extLst", children: [
+            .element(XML.Element("p:ext", attributes: [("uri", "{12345678-1234-1234-1234-1234567890AB}")]))
+        ]))
+
+        try slide.shapes.addChart(.barClustered, data: sample, frame: frame2)
+
+        // Sheet1 must retain the extended chart's workbook; Sheet2 must hold the classic chart's workbook.
+        let sheet1Part = try deck.package.part(at: PackURI("/ppt/embeddings/Microsoft_Excel_Sheet1.xlsx"))
+        let sheet1Zip = try ZipReader(data: sheet1Part.blob)
+        let sheet1Strings = String(decoding: try sheet1Zip.data(forEntry: "xl/sharedStrings.xml"), as: UTF8.self)
+        #expect(sheet1Strings.contains("ExtendedOnly"))
+
+        let sheet2Part = try deck.package.part(at: PackURI("/ppt/embeddings/Microsoft_Excel_Sheet2.xlsx"))
+        let sheet2Zip = try ZipReader(data: sheet2Part.blob)
+        let sheet2Strings = String(decoding: try sheet2Zip.data(forEntry: "xl/sharedStrings.xml"), as: UTF8.self)
+        #expect(sheet2Strings.contains("Midwest"))
+
+        let chartPart = try deck.package.part(at: PackURI("/ppt/charts/chart1.xml"))
+        #expect(chartPart.rels.first(ofType: RelType.package)?.target == "../embeddings/Microsoft_Excel_Sheet2.xlsx")
+
+        // The new p:graphicFrame must be inserted before trailing p:extLst.
+        let names = spTree.childElements.map(\.name)
+        let extLstIndex = try #require(names.firstIndex(of: "p:extLst"))
+        let lastGraphicFrameIndex = try #require(names.lastIndex(of: "p:graphicFrame"))
+        #expect(lastGraphicFrameIndex < extLstIndex)
+    }
 }

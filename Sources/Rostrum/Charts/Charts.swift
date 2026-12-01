@@ -90,7 +90,9 @@ extension ShapeCollection {
         var n = 1
         while package.parts[PackURI("/ppt/charts/chart\(n).xml")] != nil { n += 1 }
         let chartURI = PackURI("/ppt/charts/chart\(n).xml")
-        let workbookURI = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(n).xlsx")
+        var wbIndex = n
+        while package.parts[PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")] != nil { wbIndex += 1 }
+        let workbookURI = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")
 
         let chartPart = package.addPart(
             uri: chartURI, contentType: ContentType.chart, blob: chart)
@@ -140,7 +142,7 @@ extension ShapeCollection {
         graphic.appendElement(graphicData)
         graphicFrame.appendElement(graphic)
 
-        try Slide.spTree(of: part).appendElement(graphicFrame)
+        try appendShapeElement(graphicFrame)
         part.markDirty()
         return Shape(element: graphicFrame, part: part)
     }

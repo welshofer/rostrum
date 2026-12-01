@@ -33,7 +33,7 @@ public extension Presentation {
     /// natural `in:` for a `Grid`. Defaults to a 5% inset (~0.67" at 16:9).
     func safeArea(margin: EMU) -> Rect { bounds.inset(by: margin) }
     func safeArea(fraction: Double = 0.05) -> Rect {
-        bounds.inset(by: EMU(Int((Double(bounds.width.rawValue) * fraction).rounded())))
+        bounds.inset(by: bounds.width * fraction)
     }
 }
 
@@ -347,8 +347,17 @@ public struct FreeformPath: Hashable, Sendable {
                     .element(pt(c1x, c1y)), .element(pt(c2x, c2y)), .element(pt(x, y)),
                 ]))
             case .arcTo(let rx, let ry, let stDeg, let swDeg):
-                let st = stDeg.isFinite ? Int((stDeg * 60_000).rounded()) : 0
-                let sw = swDeg.isFinite ? Swift.max(-21_600_000, Swift.min(21_600_000, Int((swDeg * 60_000).rounded()))) : 0
+                let st: Int
+                if stDeg.isFinite {
+                    let mod = stDeg.truncatingRemainder(dividingBy: 360)
+                    let normalized = mod < 0 ? mod + 360 : mod
+                    let units = Int((normalized * 60_000).rounded())
+                    st = units >= 21_600_000 ? 0 : units
+                } else {
+                    st = 0
+                }
+                let clampedSw = swDeg.isFinite ? Swift.max(-360.0, Swift.min(360.0, swDeg)) : 0
+                let sw = Int((clampedSw * 60_000).rounded())
                 pathEl.appendElement(XML.Element("a:arcTo", attributes: [
                     ("wR", String(Swift.max(1, rx.rawValue))),
                     ("hR", String(Swift.max(1, ry.rawValue))),

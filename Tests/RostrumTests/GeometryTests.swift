@@ -172,4 +172,38 @@ import Testing
         }
         #expect(build() == build())
     }
+
+    @Test func safeAreaAndFreeformArcToClampExtremeAndNonFiniteValuesWithoutTrapping() throws {
+        let deck = try Presentation()
+        // Normal 5% safeArea remains unchanged.
+        let normal = deck.safeArea(fraction: 0.05)
+        #expect(normal == deck.bounds.inset(by: EMU(609_600)))
+
+        // Non-finite and huge safeArea fractions must not trap.
+        for badFraction in [Double.nan, .infinity, -.infinity, 1e18] {
+            let rect = deck.safeArea(fraction: badFraction)
+            #expect(rect.x.rawValue >= Int.min)
+        }
+
+        // FreeformPath.arcTo with huge, non-finite, and negative angles must not trap
+        // and must keep stAng in 0..<21_600_000 and swAng in -21_600_000...21_600_000.
+        var path = FreeformPath()
+        path.move(to: (.zero, .zero))
+        path.addArc(radiusX: .inches(1), radiusY: .inches(1), startAngleDegrees: -45, sweepAngleDegrees: 1e18)
+        path.addArc(radiusX: .inches(1), radiusY: .inches(1), startAngleDegrees: 1e18, sweepAngleDegrees: -1e18)
+        path.addArc(radiusX: .inches(1), radiusY: .inches(1), startAngleDegrees: .nan, sweepAngleDegrees: .infinity)
+        let custGeom = path.makeCustGeomElement()
+        let pathEl = try #require(custGeom.firstChild(named: "a:pathLst")?.firstChild(named: "a:path"))
+        let arcs = pathEl.children(named: "a:arcTo")
+        #expect(arcs.count == 3)
+        for arc in arcs {
+            let st = try #require(arc[attribute: "stAng"].flatMap(Int.init))
+            let sw = try #require(arc[attribute: "swAng"].flatMap(Int.init))
+            #expect((0..<21_600_000).contains(st))
+            #expect((-21_600_000...21_600_000).contains(sw))
+        }
+        #expect(arcs[0][attribute: "stAng"] == "18900000")
+        #expect(arcs[0][attribute: "swAng"] == "21600000")
+        #expect(arcs[1][attribute: "swAng"] == "-21600000")
+    }
 }

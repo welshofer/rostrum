@@ -150,4 +150,94 @@ import Rostrum
             #expect(inspection.documentKind.contains(kind == .template ? ".potx" : ".ppsx"))
         }
     }
+
+    @Test func flattensDeepNestedGroupTreesIterativelyInPreOrder() throws {
+        func makeShapeElement(id: Int, name: String) -> XML.Element {
+            XML.Element("p:sp", children: [
+                .element(XML.Element("p:nvSpPr", children: [
+                    .element(XML.Element("p:cNvPr", attributes: [("id", String(id)), ("name", name)])),
+                    .element(XML.Element("p:cNvSpPr")),
+                    .element(XML.Element("p:nvPr")),
+                ])),
+                .element(XML.Element("p:spPr")),
+            ])
+        }
+
+        func makeGroupElement(id: Int, name: String) -> XML.Element {
+            XML.Element("p:grpSp", children: [
+                .element(XML.Element("p:nvGrpSpPr", children: [
+                    .element(XML.Element("p:cNvPr", attributes: [("id", String(id)), ("name", name)])),
+                    .element(XML.Element("p:cNvGrpSpPr")),
+                    .element(XML.Element("p:nvPr")),
+                ])),
+                .element(XML.Element("p:grpSpPr")),
+            ])
+        }
+
+        func spTree(of slide: Slide) throws -> XML.Element {
+            try #require(try slide.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree"))
+        }
+
+        // 1. Verify exact pre-order on a branching group tree: G1 -> [S1, G2 -> [S2], S3], S4.
+        let orderDeck = try Presentation()
+        let orderSlide = try orderDeck.slides[0]
+        let orderSpTree = try spTree(of: orderSlide)
+        let g1 = makeGroupElement(id: 100, name: "G1")
+        let s1 = makeShapeElement(id: 101, name: "S1")
+        let g2 = makeGroupElement(id: 102, name: "G2")
+        let s2 = makeShapeElement(id: 103, name: "S2")
+        let s3 = makeShapeElement(id: 104, name: "S3")
+        let s4 = makeShapeElement(id: 105, name: "S4")
+        g2.appendElement(s2)
+        g1.appendElement(s1)
+        g1.appendElement(g2)
+        g1.appendElement(s3)
+        orderSpTree.appendElement(g1)
+        orderSpTree.appendElement(s4)
+        let flattenedOrder = DeckDetailExtractor.flatten(orderSlide.shapes.all).compactMap(\.name)
+        #expect(flattenedOrder.suffix(6) == ["G1", "S1", "G2", "S2", "S3", "S4"])
+
+        // 2. Round-trip 60 nested <p:grpSp> elements through DeckInspector.inspect
+        // (kept below Rostrum's separate recursive Slide.charts/SlideOutline.flattened
+        // stack ceiling on 512 KB macOS worker threads while exercising full inspect).
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let slideSpTree = try spTree(of: slide)
+        let inspectDepth = 60
+        var cursor = slideSpTree
+        for level in 0..<inspectDepth {
+            let group = makeGroupElement(id: 1000 + level, name: "g-\(level)")
+            cursor.appendElement(group)
+            cursor = group
+        }
+        cursor.appendElement(makeShapeElement(id: 2000, name: "deep-leaf"))
+        slide.part.markDirty()
+
+        let inspection = try withDeckFile(try deck.serializedData(), named: "deep-groups.pptx") { url in
+            try DeckInspector.inspect(deckAt: url, renderPreviews: false)
+        }
+        #expect(inspection.slides.count == 1)
+        #expect(inspection.slides[0].shapeCounts["Group"] == inspectDepth)
+        #expect((inspection.slides[0].shapeCounts["Text / shape"] ?? 0) >= 1)
+
+        // 3. Direct deep flatten (3,000 nested groups) must complete iteratively in pre-order.
+        let deepDeck = try Presentation()
+        let deepSlide = try deepDeck.slides[0]
+        let deepSpTree = try spTree(of: deepSlide)
+        let deepRoot = makeGroupElement(id: 10_000, name: "d-0")
+        var deepCursor = deepRoot
+        let deepDepth = 3_000
+        for level in 1..<deepDepth {
+            let next = makeGroupElement(id: 10_000 + level, name: "d-\(level)")
+            deepCursor.appendElement(next)
+            deepCursor = next
+        }
+        deepCursor.appendElement(makeShapeElement(id: 20_000, name: "d-leaf"))
+        deepSpTree.appendElement(deepRoot)
+        let flattenedDeep = DeckDetailExtractor.flatten(deepSlide.shapes.all)
+        let deepNames = flattenedDeep.compactMap(\.name)
+        #expect(deepNames.suffix(deepDepth + 1).first == "d-0")
+        #expect(deepNames.last == "d-leaf")
+        #expect(deepNames.filter { $0.hasPrefix("d-") }.count == deepDepth + 1)
+    }
 }

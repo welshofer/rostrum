@@ -299,10 +299,16 @@ enum DeckDetailExtractor {
     }
 
     static func flatten(_ shapes: [Shape]) -> [Shape] {
-        shapes.flatMap { shape in
-            guard let group = shape as? GroupShape else { return [shape] }
-            return [shape] + flatten(group.shapes)
+        var result: [Shape] = []
+        result.reserveCapacity(shapes.count)
+        var stack: [Shape] = Array(shapes.reversed())
+        while let shape = stack.popLast() {
+            result.append(shape)
+            if let group = shape as? GroupShape {
+                stack.append(contentsOf: group.shapes.reversed())
+            }
         }
+        return result
     }
 
     static func name(of kind: DocumentKind) -> String {
