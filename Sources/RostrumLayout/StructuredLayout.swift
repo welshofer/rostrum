@@ -13,7 +13,10 @@ public enum StructuredKind: String, Sendable { case metrics, process, cycle, pyr
 
 public enum StructuredLayout {
     public static func frames(kind: StructuredKind, count: Int, in region: Rect, scale: Double = 1) throws -> [Rect] {
-        guard count > 0, count <= 12 else { throw LayoutError.cannotFit("Structured content needs 1–12 items.") }
+        guard count > 0, count <= 12, scale.isFinite, scale > 0,
+              region.width > .zero, region.height > .zero else {
+            throw LayoutError.cannotFit("Structured content needs 1–12 items and a positive region.")
+        }
         let gap = 16.0 * scale, w = region.width.points, h = region.height.points
         func rect(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> Rect {
             Rect(x: region.x + .points(x), y: region.y + .points(y), width: .points(width), height: .points(height))
@@ -22,6 +25,9 @@ public enum StructuredLayout {
             let columns = count == 4 ? 2 : min(3, count), rows = Int(ceil(Double(count) / Double(columns)))
             let cw = (w - Double(columns - 1) * gap) / Double(columns)
             let ch = (h - Double(rows - 1) * gap) / Double(rows)
+            guard cw >= 72 * scale, ch >= 48 * scale else {
+                throw LayoutError.cannotFit("The template content region is too small for this structure.")
+            }
             // A serpentine cycle remains legible with long labels and has explicit
             // ordered arrows; circular arrangements otherwise waste text width.
             return (0..<count).map { i in
@@ -31,6 +37,10 @@ public enum StructuredLayout {
         }
         if kind == .bands || kind == .pyramid {
             let ch = (h - Double(count - 1) * gap) / Double(count)
+            let minWidth = kind == .pyramid ? w * (0.55 + 0.45 / Double(count)) : w
+            guard minWidth >= 72 * scale, ch >= 28 * scale else {
+                throw LayoutError.cannotFit("The template content region is too small for this structure.")
+            }
             return (0..<count).map { i in
                 let width = kind == .pyramid ? w * (0.55 + 0.45 * Double(i + 1) / Double(count)) : w
                 return rect((w - width) / 2, Double(i) * (ch + gap), width, ch)
