@@ -97,4 +97,50 @@ import Testing
         #expect(deck.package.parts[PackURI("/ppt/diagrams/data2.xml")] != nil)
         #expect(try deck.slides[1].smartArtTexts == [["B"]])
     }
+
+    @Test func addSmartArtAvoidsPartCollisionIsAtomicOnFailureAndStripsIllegalXMLChars() throws {
+        // 1. Pre-existing /ppt/diagrams/layout1.xml without data1.xml must not be clobbered.
+        let deck = try Presentation()
+        let sentinel = Data("<sentinel/>".utf8)
+        let layout1 = PackURI("/ppt/diagrams/layout1.xml")
+        deck.package.addPart(uri: layout1, contentType: SmartArt.layoutContentType, blob: sentinel)
+        let frame = Rect(x: .inches(1), y: .inches(1), width: .inches(6), height: .inches(4))
+
+        try deck.slides[0].shapes.addSmartArt(
+            items: ["A\u{0000}B", "C\u{000B}D"], frame: frame, includeDrawing: true)
+        #expect(try deck.package.part(at: layout1).blob == sentinel)
+        #expect(deck.package.parts[PackURI("/ppt/diagrams/data2.xml")] != nil)
+        #expect(deck.package.parts[PackURI("/ppt/diagrams/drawing2.xml")] != nil)
+
+        // Pre-existing /ppt/diagrams/colors3.xml must push hierarchy diagram to index 4.
+        let colors3 = PackURI("/ppt/diagrams/colors3.xml")
+        deck.package.addPart(uri: colors3, contentType: SmartArt.colorsContentType, blob: sentinel)
+        try deck.slides[0].shapes.addSmartArt(
+            nodes: [SmartArt.Node("Root\u{0000}", children: [SmartArt.Node("Leaf\u{000B}")])],
+            frame: frame, includeDrawing: true)
+        #expect(try deck.package.part(at: colors3).blob == sentinel)
+        #expect(deck.package.parts[PackURI("/ppt/diagrams/data4.xml")] != nil)
+
+        // Control characters must be stripped so all generated diagram/drawing XML parses cleanly.
+        _ = try deck.package.part(at: PackURI("/ppt/diagrams/data2.xml")).dom()
+        _ = try deck.package.part(at: PackURI("/ppt/diagrams/drawing2.xml")).dom()
+        _ = try deck.package.part(at: PackURI("/ppt/diagrams/data4.xml")).dom()
+        _ = try deck.package.part(at: PackURI("/ppt/diagrams/drawing4.xml")).dom()
+        #expect(try deck.slides[0].smartArtTexts == [["AB", "CD"], ["Root", "Leaf"]])
+
+        // 2. Failing slide DOM must leave zero orphaned diagram parts or relationships.
+        let brokenDeck = try Presentation()
+        let brokenSlide = try brokenDeck.slides[0]
+        brokenSlide.part.replaceBlob(Data("<p:sld><unclosed".utf8))
+        let partsBefore = Set(brokenDeck.package.parts.keys)
+        let relsBefore = brokenSlide.part.rels.items
+        #expect(throws: Error.self) {
+            try brokenSlide.shapes.addSmartArt(items: ["X"], frame: frame, includeDrawing: true)
+        }
+        #expect(throws: Error.self) {
+            try brokenSlide.shapes.addSmartArt(nodes: [SmartArt.Node("X")], frame: frame, includeDrawing: true)
+        }
+        #expect(Set(brokenDeck.package.parts.keys) == partsBefore)
+        #expect(brokenSlide.part.rels.items == relsBefore)
+    }
 }

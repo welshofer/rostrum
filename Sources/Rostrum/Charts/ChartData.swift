@@ -277,6 +277,9 @@ extension ChartOptions {
     func requireFiniteAxes() throws {
         try valueAxis.requireFiniteBounds(axis: "value")
         try secondaryValueAxis.requireFiniteBounds(axis: "secondary value")
+        if let sizePt = text?.sizePt {
+            try requireFiniteChartNumbers([sizePt], in: "chart text style sizePt")
+        }
     }
 }
 

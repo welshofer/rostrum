@@ -365,9 +365,19 @@ public enum SmartArt {
     private static let emptyT = "<dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang=\"en-US\"/></a:p></dgm:t>"
 
     private static func escape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(s.unicodeScalars.count)
+        for scalar in s.unicodeScalars {
+            guard XML.isXMLChar(scalar.value) else { continue }
+            switch scalar {
+            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
+            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
+            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
+            case "\r": out.append(contentsOf: "&#13;".unicodeScalars)
+            default: out.append(scalar)
+            }
+        }
+        return String(out)
     }
 
     // MARK: - Static parts (verified in PowerPoint 16.111 + LibreOffice 26.2)
@@ -459,8 +469,15 @@ extension ShapeCollection {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
 
+        let spTree = try Slide.spTree(of: part)
+        let shapeID = try Slide.nextShapeID(of: part)
+        let requiredNames = includeDrawing
+            ? ["data", "layout", "quickStyle", "colors", "drawing"]
+            : ["data", "layout", "quickStyle", "colors"]
         var n = 1
-        while package.parts[PackURI("/ppt/diagrams/data\(n).xml")] != nil { n += 1 }
+        while requiredNames.contains(where: { package.parts[PackURI("/ppt/diagrams/\($0)\(n).xml")] != nil }) {
+            n += 1
+        }
         func addDiagramPart(_ name: String, contentType: String, xml: String) -> Part {
             package.addPart(
                 uri: PackURI("/ppt/diagrams/\(name)\(n).xml"),
@@ -487,7 +504,7 @@ extension ShapeCollection {
         let qsId = part.rels.add(type: SmartArt.quickStyleRelType, target: part.uri.relativeReference(to: quickStyle.uri))
         let csId = part.rels.add(type: SmartArt.colorsRelType, target: part.uri.relativeReference(to: colorsPart.uri))
 
-        return try appendDiagramGraphicFrame(frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
+        return appendDiagramGraphicFrame(id: shapeID, spTree: spTree, frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
     }
 
     /// Add a hierarchical (organization chart / tree) SmartArt diagram from a
@@ -500,8 +517,15 @@ extension ShapeCollection {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
 
+        let spTree = try Slide.spTree(of: part)
+        let shapeID = try Slide.nextShapeID(of: part)
+        let requiredNames = includeDrawing
+            ? ["data", "layout", "quickStyle", "colors", "drawing"]
+            : ["data", "layout", "quickStyle", "colors"]
         var n = 1
-        while package.parts[PackURI("/ppt/diagrams/data\(n).xml")] != nil { n += 1 }
+        while requiredNames.contains(where: { package.parts[PackURI("/ppt/diagrams/\($0)\(n).xml")] != nil }) {
+            n += 1
+        }
         func addDiagramPart(_ name: String, contentType: String, xml: String) -> Part {
             package.addPart(
                 uri: PackURI("/ppt/diagrams/\(name)\(n).xml"),
@@ -527,11 +551,10 @@ extension ShapeCollection {
         let qsId = part.rels.add(type: SmartArt.quickStyleRelType, target: part.uri.relativeReference(to: quickStyle.uri))
         let csId = part.rels.add(type: SmartArt.colorsRelType, target: part.uri.relativeReference(to: colorsPart.uri))
 
-        return try appendDiagramGraphicFrame(frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
+        return appendDiagramGraphicFrame(id: shapeID, spTree: spTree, frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
     }
 
-    private func appendDiagramGraphicFrame(frame: Rect, dmId: String, loId: String, qsId: String, csId: String) throws -> Shape {
-        let id = try Slide.nextShapeID(of: part)
+    private func appendDiagramGraphicFrame(id: Int, spTree: XML.Element, frame: Rect, dmId: String, loId: String, qsId: String, csId: String) -> Shape {
         let graphicFrame = XML.Element("p:graphicFrame")
         let nvPr = XML.Element("p:nvGraphicFramePr")
         nvPr.appendElement(XML.Element("p:cNvPr", attributes: [
@@ -561,7 +584,7 @@ extension ShapeCollection {
         graphic.appendElement(graphicData)
         graphicFrame.appendElement(graphic)
 
-        try Slide.spTree(of: part).appendElement(graphicFrame)
+        spTree.insertChild(graphicFrame, beforeAnyOf: ["p:extLst"])
         part.markDirty()
         return DiagramFrame(element: graphicFrame, part: part, package: package)
     }

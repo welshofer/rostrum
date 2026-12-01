@@ -156,4 +156,31 @@ import Testing
         #expect(fills[0] != "E7E0D3", "the invisible accent went straight onto the chart")
         #expect(Color(fills[0]).contrastRatio(with: Color("FFFFFF")) >= 3)
     }
+
+    @Test func nonFiniteAndHugeChartTextSizeDoNotTrap() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let frame = Rect(x: .inches(1), y: .inches(1), width: .inches(6), height: .inches(4))
+
+        for bad in [Double.nan, .infinity, -.infinity] {
+            #expect(throws: RostrumError.self) {
+                try slide.shapes.addChart(.barClustered, data: sample, frame: frame,
+                    options: ChartOptions(text: ChartTextStyle(sizePt: bad)))
+            }
+        }
+
+        // Huge and tiny finite sizes clamp safely in Double before Int conversion.
+        try slide.shapes.addChart(.barClustered, data: sample, frame: frame,
+            options: ChartOptions(text: ChartTextStyle(sizePt: 1e18)))
+        let hugeChart = try deck.package.part(at: PackURI("/ppt/charts/chart1.xml")).dom()
+        let hugeSz = hugeChart.firstChild(named: "c:txPr")?.firstChild(named: "a:p")?
+            .firstChild(named: "a:pPr")?.firstChild(named: "a:defRPr")?[attribute: "sz"]
+        #expect(hugeSz == "400000")
+
+        // Direct textProperties on non-finite input falls back to 14pt (1400) without trapping.
+        let nanTxPr = ChartXML.textProperties(ChartTextStyle(sizePt: .nan))
+        let nanSz = nanTxPr.firstChild(named: "a:p")?.firstChild(named: "a:pPr")?
+            .firstChild(named: "a:defRPr")?[attribute: "sz"]
+        #expect(nanSz == "1400")
+    }
 }

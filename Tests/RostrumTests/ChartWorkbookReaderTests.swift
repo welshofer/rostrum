@@ -121,4 +121,37 @@ import Testing
         #expect(cells[4] == nil)
         #expect(reader.cells(for: "Missing!A1") == nil)
     }
+
+    @Test func workbookStripsIllegalXMLCharactersAndPreservesBoundaryWhitespace() throws {
+        let dirtyCat = "\u{0000} Q2 \u{000B}"
+        let dirtySeries = "Rev\u{001F}\rLine"
+        let chartData = ChartData(categories: [dirtyCat, " Q3 "], series: [.init(name: dirtySeries, values: [1, 2])])
+        let xyData = XYChartData(series: [.init(name: dirtyCat, points: [(1, 2)])])
+        let bubbleData = BubbleChartData(series: [.init(name: dirtySeries, points: [.init(x: 1, y: 2, size: 3)])])
+
+        for workbook in [try ChartWorkbook.make(data: chartData),
+                         try ChartWorkbook.makeXY(data: xyData),
+                         try ChartWorkbook.makeBubble(data: bubbleData)] {
+            let pkg = try OPCPackage.read(data: workbook)
+            let sstPart = try pkg.part(at: PackURI("/xl/sharedStrings.xml"))
+            let sst = try sstPart.dom()
+            let texts = sst.children(named: "si").compactMap { $0.firstChild(named: "t") }
+            #expect(!texts.isEmpty)
+            for t in texts {
+                let content = t.textContent
+                #expect(!content.unicodeScalars.contains { !XML.isXMLChar($0.value) })
+            }
+        }
+
+        // Verify ChartWorkbookReader preserves leading/trailing whitespace and strips control chars.
+        let mainWorkbook = try ChartWorkbook.make(data: chartData)
+        let sstXML = String(decoding: try ZipReader(data: mainWorkbook).data(forEntry: "xl/sharedStrings.xml"), as: UTF8.self)
+        #expect(sstXML.contains("xml:space=\"preserve\""))
+        let reader = try ChartWorkbookReader(data: mainWorkbook)
+        let cats = try #require(reader.cells(for: "Sheet1!A2:A3"))
+        #expect(cats[0]?.text == " Q2 ")
+        #expect(cats[1]?.text == " Q3 ")
+        let seriesHeader = try #require(reader.cells(for: "Sheet1!B1:B1"))
+        #expect(seriesHeader[0]?.text == "Rev\rLine")
+    }
 }
