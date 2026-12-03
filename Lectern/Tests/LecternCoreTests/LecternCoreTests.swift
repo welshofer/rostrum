@@ -1524,6 +1524,60 @@ import Rostrum
         #expect(result.deck.slides.filter { $0.layout == "diagram" }.count == 2)
     }
 
+    @Test func bulletsSlidesAreNotSelfDowngradedAndPreserveSubBullets() throws {
+        // 10 slides with 6 bullets slides (60%, well over 30%): bullets is the
+        // fallback layout itself, so thinRepeats must not rewrite bullets into
+        // bullets, strip subBullets, or emit a self-downgrade warning.
+        var slides = [IRSlide(id: "s1", layout: "title", title: "Opener")]
+        for i in 2...7 {
+            slides.append(IRSlide(
+                id: "b\(i)", layout: "bullets", title: "Bullets \(i)",
+                body: Body(bullets: [
+                    Bullet(text: "Main point \(i)", subBullets: ["detail a", "detail b"]),
+                ])
+            ))
+        }
+        for i in 8...10 {
+            slides.append(IRSlide(id: "q\(i)", layout: "quote", title: "Q\(i)",
+                                  body: Body(quote: "quoted")))
+        }
+        let result = try DeckValidator().validate(
+            DeckIR(meta: Meta(title: "Nested Bullets"), slides: slides),
+            notesRequired: false
+        )
+        let bulletSlides = result.deck.slides.filter { $0.layout == "bullets" }
+        #expect(bulletSlides.count == 6)
+        for slide in bulletSlides {
+            #expect(slide.body?.bullets?.first?.subBullets == ["detail a", "detail b"])
+        }
+        #expect(!result.warnings.contains { $0.contains("bullets used") })
+
+        // Thinning a bullet-backed bands slide past its share also preserves subBullets.
+        var bandSlides = [IRSlide(id: "s1", layout: "title", title: "Opener")]
+        for i in 2...6 {
+            bandSlides.append(IRSlide(
+                id: "band\(i)", layout: "bands", title: "Band \(i)",
+                body: Body(bullets: [
+                    Bullet(text: "Band point \(i)", subBullets: ["kept detail"]),
+                ])
+            ))
+        }
+        for i in 7...10 {
+            bandSlides.append(IRSlide(id: "q\(i)", layout: "quote", title: "Q\(i)",
+                                      body: Body(quote: "quoted")))
+        }
+        let thinnedBands = try DeckValidator().validate(
+            DeckIR(meta: Meta(title: "Thinned Bands"), slides: bandSlides),
+            notesRequired: false
+        )
+        let converted = thinnedBands.deck.slides.filter { $0.layout == "bullets" }
+        #expect(converted.count == 2)
+        for slide in converted {
+            #expect(slide.body?.bullets?.first?.subBullets == ["kept detail"])
+        }
+        #expect(!thinnedBands.warnings.contains { $0.contains("bullets used") })
+    }
+
     @Test func slideDecodesOptionalImageBrief() throws {
         let withImage = #"{"id":"s1","layout":"title","image":{"prompt":"a lighthouse at dawn","aspect":"16:9"}}"#
         let slide = try JSONDecoder().decode(IRSlide.self, from: Data(withImage.utf8))

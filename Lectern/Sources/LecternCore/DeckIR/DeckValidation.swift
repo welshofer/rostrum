@@ -148,10 +148,12 @@ public struct DeckValidator: Sendable {
     /// How many slides in a row, and in a deck, a strong layout may take.
     ///
     /// A diagram of five numbered circles is a device: striking once, furniture
-    /// twice, wallpaper by the third. Bullets are the opposite problem — never
-    /// striking, and endless if nothing stops them.
+    /// twice, wallpaper by the third. `bullets` is intentionally omitted here
+    /// because it is the fallback layout `thinRepeats` rewrites excess layouts
+    /// into — downgrading `bullets` into `bullets` would be a no-op that strips
+    /// `subBullets` and emits a self-contradictory warning.
     private static let deckShare: [(layout: String, share: Double)] = [
-        ("diagram", 0.17), ("bands", 0.25), ("bullets", 0.30),
+        ("diagram", 0.17), ("bands", 0.25),
         ("quadrant", 0.17), ("timeline", 0.17),
     ]
 
@@ -169,27 +171,27 @@ public struct DeckValidator: Sendable {
             let allowed = Swift.max(1, Int((Double(out.count) * share).rounded()))
             guard indices.count > allowed else { continue }
             for index in indices.dropFirst(allowed) {
-                guard let items = bulletsFor(out[index]) else { continue }
+                guard let bullets = bulletsFor(out[index]) else { continue }
                 warnings.append("slide \"\(out[index].id)\": \(out[index].layout) used "
                                 + "\(indices.count) times in \(out.count) slides — "
                                 + "this one laid out as bullets")
-                out[index].body?.bullets = items.map { Bullet(text: $0) }
+                out[index].body?.bullets = bullets
                 out[index].layout = "bullets"
             }
         }
         return out
     }
 
-    /// Bullet-compatible text already on a slide, or nil when there is none.
-    private static func bulletsFor(_ slide: IRSlide) -> [String]? {
-        if let bullets = slide.body?.bullets, !bullets.isEmpty { return bullets.map(\.text) }
-        if let items = slide.body?.items, !items.isEmpty { return items }
-        if let steps = slide.body?.diagram?.items, !steps.isEmpty { return steps }
+    /// Bullet-compatible content already on a slide, or nil when there is none.
+    private static func bulletsFor(_ slide: IRSlide) -> [Bullet]? {
+        if let bullets = slide.body?.bullets, !bullets.isEmpty { return bullets }
+        if let items = slide.body?.items, !items.isEmpty { return items.map { Bullet(text: $0) } }
+        if let steps = slide.body?.diagram?.items, !steps.isEmpty { return steps.map { Bullet(text: $0) } }
         if let cells = slide.body?.quadrants, !cells.isEmpty {
-            return cells.map { "\($0.heading) — \($0.detail)" }
+            return cells.map { Bullet(text: "\($0.heading) — \($0.detail)") }
         }
         if let marks = slide.body?.milestones, !marks.isEmpty {
-            return marks.map { "\($0.label) — \($0.detail)" }
+            return marks.map { Bullet(text: "\($0.label) — \($0.detail)") }
         }
         return nil
     }
