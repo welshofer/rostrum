@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Rostrum
 @testable import LecternCore
 
 /// Concurrency deduplication, parse-gate capping, and waiter cancellation for `DeckCardIndex`.
@@ -198,5 +199,69 @@ import Testing
         #expect(await probe.count(for: "F") == 0)
         // Stale builds A and B must not recreate the cleared cache directory.
         #expect(!FileManager.default.fileExists(atPath: dir.path))
+    }
+
+    @Test func buildResolvesOfficeDocumentRelationshipAndNamespaceVariants() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+
+        func writeZip(_ name: String, entries: [(String, String)]) throws -> URL {
+            var writer = ZipWriter()
+            for (entryName, xml) in entries {
+                writer.addFile(name: entryName, data: Data(xml.utf8))
+            }
+            let url = dir.appendingPathComponent(name)
+            try writer.finalize().write(to: url)
+            return url
+        }
+
+        // Case 1: non-standard presentation part via _rels/.rels + default namespace (no p: prefix).
+        let defaultNS = try writeZip("default-ns.pptx", entries: [
+            ("_rels/.rels", """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId1" Type="\(RelType.officeDocument)" Target="custom/deck.xml"/>
+            </Relationships>
+            """),
+            ("custom/deck.xml", """
+            <presentation xmlns="http://schemas.openxmlformats.org/presentationml/2006/main">
+              <sldIdLst>
+                <sldId id="256"/><sldId id="257"/><sldId id="258"/>
+              </sldIdLst>
+            </presentation>
+            """),
+        ])
+        #expect(DeckCardIndex.build(from: defaultNS) == DeckCard(slideCount: 3))
+
+        // Case 2: _rels/.rels overrides decoy ppt/presentation.xml, supports percent-decoded
+        // fallback target, and counts aliased namespace prefix (pml:).
+        let aliasedPrefix = try writeZip("aliased-prefix.pptx", entries: [
+            ("_rels/.rels", """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId1" Type="\(RelType.officeDocument)" Target="/custom/slides%20main.xml"/>
+            </Relationships>
+            """),
+            ("ppt/presentation.xml", """
+            <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+              <p:sldIdLst/>
+            </p:presentation>
+            """),
+            ("custom/slides main.xml", """
+            <pml:presentation xmlns:pml="http://schemas.openxmlformats.org/presentationml/2006/main">
+              <pml:sldIdLst>
+                <pml:sldId id="256"/><pml:sldId id="257"/>
+              </pml:sldIdLst>
+            </pml:presentation>
+            """),
+        ])
+        #expect(DeckCardIndex.build(from: aliasedPrefix) == DeckCard(slideCount: 2))
+
+        // Case 3: fallback without _rels/.rels still reads standard ppt/presentation.xml.
+        let fallback = try writeZip("fallback.pptx", entries: [
+            ("ppt/presentation.xml", """
+            <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+              <p:sldIdLst><p:sldId id="256"/></p:sldIdLst>
+            </p:presentation>
+            """),
+        ])
+        #expect(DeckCardIndex.build(from: fallback) == DeckCard(slideCount: 1))
     }
 }

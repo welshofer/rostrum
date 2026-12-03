@@ -443,6 +443,64 @@ import Rostrum
         }
     }
 
+    @Test func cancellationDuringIllustrateStopsImageCallsAndSkipsSnapshotAndRender() async throws {
+        var deck = try fixtureDeck()
+        let sectionId = deck.slides[1].sectionId
+        let illustrated = (0..<5).map { i in
+            IRSlide(id: "cancel-img-\(i)", sectionId: sectionId, layout: "sectionHeader",
+                    title: "Part \(i)", body: Body(kicker: "Part \(i)"),
+                    image: ImageBrief(prompt: "a lighthouse in fog, take \(i)"))
+        }
+        deck.slides.insert(contentsOf: illustrated, at: 1)
+        if var sections = deck.sections, let idx = sections.firstIndex(where: { $0.id == sectionId }) {
+            sections[idx].slideIds.insert(contentsOf: illustrated.map(\.id), at: 0)
+            deck.sections = sections
+        }
+        let json = String(decoding: try JSONEncoder().encode(deck), as: UTF8.self)
+
+        for returnBytesInsteadOfThrowing in [false, true] {
+            let probe = CancellationImageProbe(returnBytesOnCancel: returnBytesInsteadOfThrowing)
+            let events = EventBox()
+            let dir = tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+            let diagDir = tempDir(); defer { try? FileManager.default.removeItem(at: diagDir) }
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: diagDir, withIntermediateDirectories: true)
+
+            let request = DeckRequest(prompt: "lighthouse", slideCount: deck.slides.count, notes: false)
+            let task = Task {
+                try await DeckGenerator(
+                    provider: FixtureProvider(validJSON: json),
+                    imageProvider: CancellingImageProvider(id: .gemini, probe: probe),
+                    quality: false
+                ).generate(request, designURL: nil, into: dir, diagnostics: diagDir) {
+                    events.record($0)
+                }
+            }
+
+            await probe.waitForFirstStart()
+            task.cancel()
+            await probe.releaseFirst()
+
+            do {
+                _ = try await task.value
+                Issue.record("Expected CancellationError when cancelled during illustrate")
+            } catch is CancellationError {
+                // Expected.
+            }
+
+            #expect(await probe.started == 1,
+                    "Expected only the in-flight image request to run after cancellation")
+            let stages = events.stages
+            #expect(!stages.contains("rendering"))
+            #expect(!stages.contains("recoveryAvailable"))
+            #expect(!stages.contains("finished"))
+            let diagContents = try FileManager.default.contentsOfDirectory(atPath: diagDir.path)
+            let outContents = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            #expect(diagContents.isEmpty, "Cancelled run must not write RenderSnapshot diagnostics")
+            #expect(outContents.isEmpty, "Cancelled run must not render a .pptx deck")
+        }
+    }
+
     // MARK: - Sections (Rostrum enforces its contract with `precondition`)
 
     /// Two sections sharing a first slide used to **abort the process**.
@@ -1524,6 +1582,60 @@ import Rostrum
         #expect(result.deck.slides.filter { $0.layout == "diagram" }.count == 2)
     }
 
+    @Test func bulletsSlidesAreNotSelfDowngradedAndPreserveSubBullets() throws {
+        // 10 slides with 6 bullets slides (60%, well over 30%): bullets is the
+        // fallback layout itself, so thinRepeats must not rewrite bullets into
+        // bullets, strip subBullets, or emit a self-downgrade warning.
+        var slides = [IRSlide(id: "s1", layout: "title", title: "Opener")]
+        for i in 2...7 {
+            slides.append(IRSlide(
+                id: "b\(i)", layout: "bullets", title: "Bullets \(i)",
+                body: Body(bullets: [
+                    Bullet(text: "Main point \(i)", subBullets: ["detail a", "detail b"]),
+                ])
+            ))
+        }
+        for i in 8...10 {
+            slides.append(IRSlide(id: "q\(i)", layout: "quote", title: "Q\(i)",
+                                  body: Body(quote: "quoted")))
+        }
+        let result = try DeckValidator().validate(
+            DeckIR(meta: Meta(title: "Nested Bullets"), slides: slides),
+            notesRequired: false
+        )
+        let bulletSlides = result.deck.slides.filter { $0.layout == "bullets" }
+        #expect(bulletSlides.count == 6)
+        for slide in bulletSlides {
+            #expect(slide.body?.bullets?.first?.subBullets == ["detail a", "detail b"])
+        }
+        #expect(!result.warnings.contains { $0.contains("bullets used") })
+
+        // Thinning a bullet-backed bands slide past its share also preserves subBullets.
+        var bandSlides = [IRSlide(id: "s1", layout: "title", title: "Opener")]
+        for i in 2...6 {
+            bandSlides.append(IRSlide(
+                id: "band\(i)", layout: "bands", title: "Band \(i)",
+                body: Body(bullets: [
+                    Bullet(text: "Band point \(i)", subBullets: ["kept detail"]),
+                ])
+            ))
+        }
+        for i in 7...10 {
+            bandSlides.append(IRSlide(id: "q\(i)", layout: "quote", title: "Q\(i)",
+                                      body: Body(quote: "quoted")))
+        }
+        let thinnedBands = try DeckValidator().validate(
+            DeckIR(meta: Meta(title: "Thinned Bands"), slides: bandSlides),
+            notesRequired: false
+        )
+        let converted = thinnedBands.deck.slides.filter { $0.layout == "bullets" }
+        #expect(converted.count == 2)
+        for slide in converted {
+            #expect(slide.body?.bullets?.first?.subBullets == ["kept detail"])
+        }
+        #expect(!thinnedBands.warnings.contains { $0.contains("bullets used") })
+    }
+
     @Test func slideDecodesOptionalImageBrief() throws {
         let withImage = #"{"id":"s1","layout":"title","image":{"prompt":"a lighthouse at dawn","aspect":"16:9"}}"#
         let slide = try JSONDecoder().decode(IRSlide.self, from: Data(withImage.utf8))
@@ -1676,6 +1788,70 @@ private struct ProbeImageProvider: ImageProvider {
         await probe.enter()
         try? await Task.sleep(nanoseconds: 20_000_000)
         await probe.leave()
+        return Data("image-bytes".utf8)
+    }
+}
+
+/// Coordinates deterministic cancellation while the first image request is in flight.
+private actor CancellationImageProbe {
+    let returnBytesOnCancel: Bool
+    private(set) var started = 0
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(returnBytesOnCancel: Bool) {
+        self.returnBytesOnCancel = returnBytesOnCancel
+    }
+
+    func beginRequest() async -> Int {
+        started += 1
+        let index = started
+        if index == 1 {
+            let waiters = startWaiters
+            startWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+            if !released {
+                await withCheckedContinuation { continuation in
+                    if released {
+                        continuation.resume()
+                    } else {
+                        releaseWaiters.append(continuation)
+                    }
+                }
+            }
+        }
+        return index
+    }
+
+    func waitForFirstStart() async {
+        if started >= 1 { return }
+        await withCheckedContinuation { continuation in
+            if started >= 1 {
+                continuation.resume()
+            } else {
+                startWaiters.append(continuation)
+            }
+        }
+    }
+
+    func releaseFirst() {
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+}
+
+private struct CancellingImageProvider: ImageProvider {
+    let id: ImageProviderID
+    let probe: CancellationImageProbe
+
+    func image(prompt: String, style: String?, aspect: ImageAspect, role: ImageRole) async throws -> Data {
+        _ = await probe.beginRequest()
+        if !probe.returnBytesOnCancel {
+            try Task.checkCancellation()
+        }
         return Data("image-bytes".utf8)
     }
 }

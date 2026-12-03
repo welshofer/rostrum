@@ -259,14 +259,55 @@ public actor DeckCardIndex {
               let root = try? XML.parse(part)
         else { return nil }
 
-        let list = root.firstChild(named: "p:sldIdLst")
-        let slideCount = list?.children(named: "p:sldId").count ?? 0
+        let list = root.childElements.first { Self.localName($0.name) == "sldIdLst" }
+        let slideCount = list?.childElements.filter { Self.localName($0.name) == "sldId" }.count ?? 0
         return DeckCard(slideCount: slideCount)
     }
 
-    /// Almost always `ppt/presentation.xml`, but the part name is a convention
-    /// rather than a rule, so fall back to finding it.
+    private static let strictOfficeDocumentRelType =
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"
+
+    private static func localName(_ name: String) -> Substring {
+        if let colon = name.firstIndex(of: ":") {
+            return name[name.index(after: colon)...]
+        }
+        return name[...]
+    }
+
+    private static func percentDecodedMemberName(_ memberName: String) -> String? {
+        guard memberName.contains("%") else { return nil }
+        var decodedSegments: [String] = []
+        for segment in memberName.split(separator: "/", omittingEmptySubsequences: false) {
+            guard !segment.isEmpty,
+                  let decoded = String(segment).removingPercentEncoding,
+                  !decoded.isEmpty,
+                  decoded != ".",
+                  decoded != "..",
+                  !decoded.contains("/") else {
+                return nil
+            }
+            decodedSegments.append(decoded)
+        }
+        let candidate = decodedSegments.joined(separator: "/")
+        return candidate == memberName ? nil : candidate
+    }
+
+    /// Resolve the presentation part via package `_rels/.rels` first (ECMA-376
+    /// Part 2), falling back to `ppt/presentation.xml` or a suffix scan when
+    /// package relationships are absent.
     static func presentationPartName(in zip: ZipReader) -> String? {
+        if let relsData = try? zip.data(forEntry: PackURI.packageRels.memberName),
+           let rels = try? Relationships.parse(relsData),
+           let rel = rels.first(ofType: RelType.officeDocument, includeExternal: false)
+               ?? rels.first(ofType: strictOfficeDocumentRelType, includeExternal: false),
+           !rel.isExternal {
+            let resolved = PackURI.resolve(target: rel.target, relativeTo: "/")
+            if zip.contains(resolved.memberName) { return resolved.memberName }
+            if let decoded = Self.percentDecodedMemberName(resolved.memberName),
+               zip.contains(decoded) {
+                return decoded
+            }
+        }
         if zip.contains("ppt/presentation.xml") { return "ppt/presentation.xml" }
         return zip.entryNames.first {
             $0.hasSuffix("/presentation.xml") || $0 == "presentation.xml"

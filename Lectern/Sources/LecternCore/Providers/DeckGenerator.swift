@@ -151,7 +151,8 @@ public actor DeckGenerator {
     /// Images are an enhancement: a failed one is skipped (not fatal), but the
     /// failure is reported as a warning so "0 images" is never silent.
     private func illustrate(_ deck: DeckIR, template: PowerPointTemplate?,
-                            emit: @Sendable @escaping (GenerationEvent) -> Void) async -> (images: [String: Data], warnings: [String]) {
+                            emit: @Sendable @escaping (GenerationEvent) -> Void) async throws -> (images: [String: Data], warnings: [String]) {
+        try Task.checkCancellation()
         guard let imageProvider else { return ([:], []) }
         if let template {
             let source = try? Presentation.fromTemplate(data: template.data)
@@ -181,6 +182,7 @@ public actor DeckGenerator {
         }
         guard !briefed.isEmpty else { return ([:], discarded) }
 
+        try Task.checkCancellation()
         emit(.illustrating(completed: 0, total: briefed.count))
         let style = imageStyle
         // Honour the provider's own burst policy instead of starting everything
@@ -196,9 +198,13 @@ public actor DeckGenerator {
         var images: [String: Data] = [:]
         var failures: [String] = []
         var done = 0
-        await withTaskGroup(of: (String, Result<Data, Error>).self) { group in
-            func record(_ outcome: (String, Result<Data, Error>)) {
-                let (id, result) = outcome
+        await withTaskGroup(of: (String, Result<Data, Error>)?.self) { group in
+            func record(_ outcome: (String, Result<Data, Error>)?) {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    return
+                }
+                guard let (id, result) = outcome else { return }
                 done += 1
                 emit(.illustrating(completed: done, total: briefed.count))
                 switch result {
@@ -208,18 +214,29 @@ public actor DeckGenerator {
             }
             var next = 0
             while next < briefed.count {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
                 // At the ceiling, wait for one to land before starting another,
                 // so the number in flight never exceeds it.
                 if next >= inFlightLimit, let finished = await group.next() {
                     record(finished)
                 }
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
                 let (id, brief, aspect, role) = briefed[next]
                 next += 1
                 group.addTask {
                     do {
+                        try Task.checkCancellation()
                         let data = try await imageProvider.image(prompt: brief.prompt, style: style,
                                                                  aspect: aspect, role: role)
                         return (id, .success(data))
+                    } catch is CancellationError where Task.isCancelled {
+                        return nil
                     } catch {
                         return (id, .failure(error))
                     }
@@ -227,6 +244,7 @@ public actor DeckGenerator {
             }
             while let finished = await group.next() { record(finished) }
         }
+        try Task.checkCancellation()
         var warnings: [String] = discarded
         if !failures.isEmpty {
             let reason = failures.first ?? "unknown error"
@@ -321,7 +339,8 @@ public actor DeckGenerator {
         // are the priciest thing this pipeline does after the draft itself.
         try Task.checkCancellation()
         let shaped = normalizeIfValid(result, request)
-        let (images, imageWarnings) = await illustrate(shaped.deck, template: template, emit: emit)   // no-op without an image provider
+        let (images, imageWarnings) = try await illustrate(shaped.deck, template: template, emit: emit)   // no-op without an image provider
+        try Task.checkCancellation()
         emit(.rendering)
         let snapshot = RenderSnapshot(deck: shaped.deck, images: images,
             design: try (template == nil ? designURL : nil).map { try String(contentsOf: $0, encoding: .utf8) },

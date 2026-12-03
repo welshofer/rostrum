@@ -182,4 +182,17 @@ import RostrumLayout
             #expect(underlying.contains("255"))
         }
     }
+
+    @Test func bandsWithEmptyItemsFallsBackToBulletsInStructuredContent() throws {
+        let slide = IRSlide(
+            id: "b1", layout: "bands", title: "Phases",
+            body: Body(
+                items: [],
+                bullets: [Bullet(text: "Alpha — first"), Bullet(text: "Beta — second")]
+            )
+        )
+        let structured = try #require(TemplateRendering.structuredContent(slide))
+        #expect(structured.0 == .bands)
+        #expect(structured.1.map(\.heading) == ["Alpha — first", "Beta — second"])
+    }
 }

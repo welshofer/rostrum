@@ -116,6 +116,28 @@ import Rostrum
         #expect(!n.normalize(DeckIR(meta: Meta(title: "T"), slides: slides)).report.changed)
     }
 
+    @Test func capsExcessBandsWithEmptyItemsPreservesBulletsInConvertedDiagram() throws {
+        var slides = [IRSlide(id: "s0", layout: "title", title: "Opener")]
+        for i in 0..<8 {
+            slides.append(IRSlide(
+                id: "b\(i)", layout: "bands", title: "Band \(i)",
+                body: Body(
+                    items: [],
+                    bullets: [Bullet(text: "A — x"), Bullet(text: "B — y"), Bullet(text: "C — z")]
+                )
+            ))
+        }
+        for i in 0..<3 { slides.append(IRSlide(id: "h\(i)", layout: "sectionHeader", title: "Break \(i)")) }
+        let out = n.normalize(DeckIR(meta: Meta(title: "T"), slides: slides))
+        let converted = out.deck.slides.filter { $0.kind == .diagram }
+        #expect(converted.count == 5)
+        for slide in converted {
+            #expect(slide.body?.diagram?.items == ["A — x", "B — y", "C — z"])
+        }
+        // Re-validation must accept the normalized deck instead of failing diagram emptiness.
+        _ = try DeckValidator().validate(out.deck, notesRequired: false)
+    }
+
     // MARK: - Rule 3: promote figures
 
     @Test func promotesNumericBulletsToMetrics() throws {
