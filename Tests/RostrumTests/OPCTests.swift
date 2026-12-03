@@ -71,6 +71,49 @@ import Testing
         // Deterministic output.
         #expect(map.serialized() == map.serialized())
     }
+
+    @Test func parseDoesNotFabricateUndeclaredXmlOrRelsDefaults() throws {
+        let raw = Data("""
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+        </Types>
+        """.utf8)
+
+        var parsed = try ContentTypesMap.parse(raw)
+        #expect(parsed.defaults.isEmpty)
+        #expect(parsed.declaredContentType(for: PackURI("/ppt/stray.xml")) == nil)
+        #expect(parsed.declaredContentType(for: PackURI("/ppt/_rels/presentation.xml.rels")) == nil)
+        #expect(throws: RostrumError.self) {
+            try parsed.contentType(for: PackURI("/ppt/stray.xml"))
+        }
+        // Untouched parsed map still re-emits pristine bytes verbatim.
+        #expect(parsed.serialized() == raw)
+
+        // Explicitly adding the xml Default must dirty pristine state and emit only xml (not fabricated rels).
+        parsed.setDefault(extension: "xml", contentType: "application/xml")
+        let rebuilt = parsed.serialized()
+        #expect(rebuilt != raw)
+        let rebuiltText = String(decoding: rebuilt, as: UTF8.self)
+        #expect(rebuiltText.contains(#"<Default Extension="xml" ContentType="application/xml"/>"#))
+        #expect(!rebuiltText.contains(#"Extension="rels""#))
+
+        // End-to-end OPCPackage.read must carry an undeclared .xml entry in untypedEntries, not fabricate a Part.
+        var zip = ZipWriter()
+        zip.addFile(name: "[Content_Types].xml", data: raw)
+        zip.addFile(name: "ppt/presentation.xml", data: Data("<p:presentation xmlns:p=\"x\"/>".utf8))
+        zip.addFile(name: "ppt/stray.xml", data: Data("<stray/>".utf8))
+        let package = try OPCPackage.read(data: try zip.finalize())
+        #expect(package.parts[PackURI("/ppt/presentation.xml")] != nil)
+        #expect(package.parts[PackURI("/ppt/stray.xml")] == nil)
+        #expect(package.untypedEntries.contains { $0.name == "ppt/stray.xml" })
+        #expect(package.readWarnings.contains { $0.contains("ppt/stray.xml") })
+
+        // New packages constructed via ContentTypesMap() still seed rels and xml defaults.
+        let fresh = ContentTypesMap()
+        #expect(fresh.defaults["rels"] == ContentType.opcRelationships)
+        #expect(fresh.defaults["xml"] == "application/xml")
+    }
 }
 
 @Suite struct RelationshipsTests {

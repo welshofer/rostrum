@@ -35,6 +35,11 @@ public struct ContentTypesMap {
         overrides = [:]
     }
 
+    private init(empty: ()) {
+        defaults = [:]
+        overrides = [:]
+    }
+
     public mutating func setDefault(extension ext: String, contentType: String) {
         defaults[ext.lowercased()] = contentType
     }
@@ -67,7 +72,7 @@ public struct ContentTypesMap {
         guard root.name == "Types" else {
             throw RostrumError.packageInvalid("[Content_Types].xml root is <\(root.name)>, expected <Types>")
         }
-        var map = ContentTypesMap()
+        var map = ContentTypesMap(empty: ())
         for child in root.childElements {
             switch child.name {
             case "Default":
