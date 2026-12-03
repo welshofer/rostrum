@@ -559,6 +559,13 @@ public struct RichTextLayout: Sendable {
                        let font = choice(["a:buFontTx", "a:buFont"])?[attribute: "typeface"] {
                         bullet?.fontFamily = font == "+mj-lt" ? theme?.majorFont : font == "+mn-lt" ? theme?.minorFont : font
                     }
+                    if let markerColor = choice(["a:buClrTx", "a:buClr"]),
+                       markerColor.name == "a:buClr",
+                       let resolved = DrawingColor.resolve(in: markerColor, theme: theme) {
+                        bullet?.color = resolved.alpha < 1
+                            ? "rgba(\(resolved.color.red),\(resolved.color.green),\(resolved.color.blue),\(resolved.alpha))"
+                            : "#" + resolved.color.hex
+                    }
                     markerSize = choice(["a:buSzTx", "a:buSzPct", "a:buSzPts"])
                     if let size = markerSize {
                         if size.name == "a:buSzPct" { bullet?.fontSize *= Self.bounded(Self.number(size, "val", 100000), 0...400000) / 100000 }
@@ -1094,7 +1101,7 @@ public struct RichTextLayout: Sendable {
     }
 
     private static let inheritedMarkerChoices: Set<String> = ["a:buNone", "a:buChar", "a:buAutoNum", "a:buBlip",
-        "a:buFont", "a:buFontTx", "a:buSzPct", "a:buSzPts", "a:buSzTx"]
+        "a:buClr", "a:buClrTx", "a:buFont", "a:buFontTx", "a:buSzPct", "a:buSzPts", "a:buSzTx"]
 
     private static func validNativeMarkerSize(_ size: XML.Element?) -> Bool {
         guard let size else { return true }
