@@ -356,31 +356,38 @@ public enum XML {
     /// than scanned into — a `<?t?>` inside a comment is comment text, and
     /// rewriting it would change bytes the round trip promises to preserve.
     static func neutralizingDatalessInstructions(_ data: Data) -> (data: Data, token: String)? {
-        let bytes = [UInt8](data)
-        guard Self.containsDatalessInstruction(bytes) else { return nil }
+        // Shortest possible dataless PI is `<?x?>` (5 bytes).
+        guard data.count >= 5 else { return nil }
+        return data.withUnsafeBytes { raw -> (data: Data, token: String)? in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard Self.hasPIStart(bytes), Self.containsDatalessInstruction(bytes) else { return nil }
 
-        var token = ""
-        repeat {
-            // U+E000 is private use: valid XML, and absent from real documents.
-            token = "\u{E000}" + String(UInt64.random(in: .min ... .max), radix: 16)
-        } while data.range(of: Data(token.utf8)) != nil
-        let tokenBytes = [UInt8](token.utf8)
+            var token = ""
+            repeat {
+                // U+E000 is private use: valid XML, and absent from real documents.
+                token = "\u{E000}" + String(UInt64.random(in: .min ... .max), radix: 16)
+            } while data.range(of: Data(token.utf8)) != nil
+            let tokenBytes = [UInt8](token.utf8)
 
-        var out: [UInt8] = []
-        out.reserveCapacity(bytes.count + tokenBytes.count * 4)
-        Self.scanInstructions(bytes) { span in
-            switch span {
-            case .verbatim(let range):
-                out.append(contentsOf: bytes[range])
-            case .datalessInstruction(let range):
-                // `<?target` … then the payload that makes it survive the parser.
-                out.append(contentsOf: bytes[range.lowerBound..<(range.upperBound - 2)])
-                out.append(0x20)
-                out.append(contentsOf: tokenBytes)
-                out.append(contentsOf: [0x3F, 0x3E])  // ?>
+            var out = Data()
+            out.reserveCapacity(bytes.count + tokenBytes.count * 4)
+            guard let base = bytes.baseAddress else { return nil }
+            Self.scanInstructions(bytes) { span in
+                switch span {
+                case .verbatim(let range):
+                    out.append(base + range.lowerBound, count: range.count)
+                case .datalessInstruction(let range):
+                    // `<?target` … then the payload that makes it survive the parser.
+                    out.append(base + range.lowerBound, count: range.count - 2)
+                    out.append(0x20)
+                    out.append(contentsOf: tokenBytes)
+                    out.append(0x3F) // ?
+                    out.append(0x3E) // >
+                }
+                return true
             }
+            return (out, token)
         }
-        return (Data(out), token)
     }
 
     private enum InstructionSpan {
@@ -388,36 +395,79 @@ public enum XML {
         case datalessInstruction(Range<Int>)
     }
 
-    private static func containsDatalessInstruction(_ bytes: [UInt8]) -> Bool {
+    private static func hasPIStart(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+        let limit = bytes.count - 1
+        var i = 0
+        while i < limit {
+            if bytes[i] == 0x3C && bytes[i + 1] == 0x3F { return true }
+            i += 1
+        }
+        return false
+    }
+
+    private static func containsDatalessInstruction(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
         var found = false
         Self.scanInstructions(bytes) { span in
-            if case .datalessInstruction = span { found = true }
+            if case .datalessInstruction = span {
+                found = true
+                return false
+            }
+            return true
         }
         return found
     }
 
     /// Walk the document handing out spans, stepping over comments and CDATA so
-    /// only real processing instructions are classified.
-    private static func scanInstructions(_ bytes: [UInt8], _ emit: (InstructionSpan) -> Void) {
+    /// only real processing instructions are classified. Returning `false` from
+    /// `emit` stops scanning immediately.
+    private static func scanInstructions(
+        _ bytes: UnsafeBufferPointer<UInt8>,
+        _ emit: (InstructionSpan) -> Bool
+    ) {
         let n = bytes.count
         var i = 0
         var copyFrom = 0
-        func flush(upTo end: Int) {
-            if end > copyFrom { emit(.verbatim(copyFrom..<end)) }
+        func flush(upTo end: Int) -> Bool {
+            if end > copyFrom { return emit(.verbatim(copyFrom..<end)) }
+            return true
         }
         while i < n {
             guard bytes[i] == 0x3C else { i += 1; continue }  // <
-            if Self.matches(bytes, at: i, "<!--") {
-                i = Self.index(of: "-->", in: bytes, from: i + 4) ?? n
-            } else if Self.matches(bytes, at: i, "<![CDATA[") {
-                i = Self.index(of: "]]>", in: bytes, from: i + 9) ?? n
-            } else if Self.matches(bytes, at: i, "<?") {
-                guard let close = Self.index(of: "?>", in: bytes, from: i + 2) else { i = n; break }
-                let content = (i + 2)..<close
-                let hasData = bytes[content].contains { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
-                if !hasData && !content.isEmpty {
-                    flush(upTo: i)
-                    emit(.datalessInstruction(i..<(close + 2)))
+            if i + 3 < n && bytes[i + 1] == 0x21 && bytes[i + 2] == 0x2D && bytes[i + 3] == 0x2D {
+                // <!-- ... -->
+                if let close = Self.indexOf3(bytes, from: i + 4, 0x2D, 0x2D, 0x3E) {
+                    i = close + 3
+                } else {
+                    i = n
+                }
+            } else if i + 8 < n
+                && bytes[i + 1] == 0x21 && bytes[i + 2] == 0x5B
+                && bytes[i + 3] == 0x43 && bytes[i + 4] == 0x44
+                && bytes[i + 5] == 0x41 && bytes[i + 6] == 0x54
+                && bytes[i + 7] == 0x41 && bytes[i + 8] == 0x5B {
+                // <![CDATA[ ... ]]>
+                if let close = Self.indexOf3(bytes, from: i + 9, 0x5D, 0x5D, 0x3E) {
+                    i = close + 3
+                } else {
+                    i = n
+                }
+            } else if i + 1 < n && bytes[i + 1] == 0x3F {
+                // <? ... ?>
+                guard let close = Self.indexOf2(bytes, from: i + 2, 0x3F, 0x3E) else { i = n; break }
+                let contentStart = i + 2
+                var hasData = false
+                var j = contentStart
+                while j < close {
+                    let b = bytes[j]
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                        hasData = true
+                        break
+                    }
+                    j += 1
+                }
+                if !hasData && contentStart < close {
+                    if !flush(upTo: i) { return }
+                    if !emit(.datalessInstruction(i..<(close + 2))) { return }
                     copyFrom = close + 2
                 }
                 i = close + 2
@@ -425,22 +475,30 @@ public enum XML {
                 i += 1
             }
         }
-        flush(upTo: n)
+        _ = flush(upTo: n)
     }
 
-    private static func matches(_ bytes: [UInt8], at index: Int, _ literal: String) -> Bool {
-        let pattern = [UInt8](literal.utf8)
-        guard index + pattern.count <= bytes.count else { return false }
-        for (offset, byte) in pattern.enumerated() where bytes[index + offset] != byte { return false }
-        return true
-    }
-
-    private static func index(of literal: String, in bytes: [UInt8], from start: Int) -> Int? {
-        let pattern = [UInt8](literal.utf8)
-        guard start >= 0, bytes.count >= pattern.count else { return nil }
+    private static func indexOf2(
+        _ bytes: UnsafeBufferPointer<UInt8>, from start: Int, _ b0: UInt8, _ b1: UInt8
+    ) -> Int? {
+        guard start >= 0, bytes.count >= 2 else { return nil }
+        let limit = bytes.count - 1
         var i = start
-        while i + pattern.count <= bytes.count {
-            if Self.matches(bytes, at: i, literal) { return i }
+        while i < limit {
+            if bytes[i] == b0 && bytes[i + 1] == b1 { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func indexOf3(
+        _ bytes: UnsafeBufferPointer<UInt8>, from start: Int, _ b0: UInt8, _ b1: UInt8, _ b2: UInt8
+    ) -> Int? {
+        guard start >= 0, bytes.count >= 3 else { return nil }
+        let limit = bytes.count - 2
+        var i = start
+        while i < limit {
+            if bytes[i] == b0 && bytes[i + 1] == b1 && bytes[i + 2] == b2 { return i }
             i += 1
         }
         return nil
