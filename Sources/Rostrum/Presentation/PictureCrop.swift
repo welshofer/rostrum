@@ -72,22 +72,27 @@ public extension Picture {
             throw RostrumError.packageInvalid("picture replacement needs a package, blip and recognized PNG/JPEG/GIF data")
         }
         let relationshipsNamespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-        var bindings = ["r": relationshipsNamespace]
+        var explicitBindings: [String: String] = [:]
         // Prefixes belong to namespace bindings, not to attribute spelling.
         // Resolve the blip's inherited declarations without parent pointers.
-        var ancestors: [(XML.Element, [String: String])] = [(try part.dom(), bindings)]
+        var ancestors: [(XML.Element, [String: String])] = [(try part.dom(), explicitBindings)]
         while let (node, inherited) = ancestors.popLast() {
             var current = inherited
             for attribute in node.attributes where attribute.name.hasPrefix("xmlns:") {
                 current[String(attribute.name.dropFirst(6))] = attribute.value
             }
-            if node === blip { bindings = current; break }
+            if node === blip { explicitBindings = current; break }
             for child in node.childElements { ancestors.append((child, current)) }
         }
-        let linkedSource = blip.attributes.contains { attribute in
-            let name = attribute.name.split(separator: ":", maxSplits: 1)
-            return name.count == 2 && name[1] == "link" && bindings[String(name[0])] == relationshipsNamespace
+        var bindings = explicitBindings
+        if bindings["r"] == nil && !bindings.values.contains(relationshipsNamespace) {
+            bindings["r"] = relationshipsNamespace
         }
+        func isRelationshipsAttribute(_ name: String, localName: String) -> Bool {
+            let parts = name.split(separator: ":", maxSplits: 1)
+            return parts.count == 2 && parts[1] == localName && bindings[String(parts[0])] == relationshipsNamespace
+        }
+        let linkedSource = blip.attributes.contains { isRelationshipsAttribute($0.name, localName: "link") }
         var stack = [blip]
         while let node = stack.popLast() {
             let localName = node.name.split(separator: ":").last.map(String.init) ?? node.name
@@ -97,10 +102,36 @@ public extension Picture {
             }
             stack.append(contentsOf: node.childElements)
         }
-        if imageData == data { return }
+        let embedAttributes = blip.attributes.filter { isRelationshipsAttribute($0.name, localName: "embed") }
+        let currentImageData: Data? = embedAttributes.first.flatMap { attr in
+            guard let rel = part.rels.relationship(withId: attr.value) else { return nil }
+            let uri = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
+            return try? package.part(at: uri).decodedData()
+        }
+        if currentImageData == data { return }
         let media = package.imagePart(for: data, info: info)
         let relationship = part.rels.add(type: RelType.image, target: part.uri.relativeReference(to: media.uri))
-        blip[attribute: "r:embed"] = relationship
+        let targetAttribute: String
+        if let existing = embedAttributes.first {
+            targetAttribute = existing.name
+            for duplicate in embedAttributes.dropFirst() {
+                blip.attributes.removeAll { $0.name == duplicate.name }
+            }
+        } else if explicitBindings["r"] == relationshipsNamespace {
+            targetAttribute = "r:embed"
+        } else if let existingPrefix = explicitBindings.filter({ $0.value == relationshipsNamespace }).map(\.key).sorted().first {
+            targetAttribute = "\(existingPrefix):embed"
+        } else {
+            var prefix = "r"
+            if explicitBindings[prefix] != nil {
+                var index = 1
+                while explicitBindings["r\(index)"] != nil { index += 1 }
+                prefix = "r\(index)"
+            }
+            blip[attribute: "xmlns:\(prefix)"] = relationshipsNamespace
+            targetAttribute = "\(prefix):embed"
+        }
+        blip[attribute: targetAttribute] = relationship
         part.markDirty()
     }
 }
