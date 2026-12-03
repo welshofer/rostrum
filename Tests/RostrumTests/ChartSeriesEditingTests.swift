@@ -624,4 +624,50 @@ import Testing
         // structure, indices and formulas must.
         #expect(try chart.part.dom().serialized() == before)
     }
+
+    @Test func gappedAndReorderedSeriesIndicesStayUniqueAndRemapLegendEntries() throws {
+        // 1. Gapped c:idx/c:order [0, 2] — addSeries must allocate next unused index (3), not duplicate 2.
+        let gappedDeck = try deckWithChart()
+        let gappedChart = try #require(gappedDeck.charts.first)
+        gappedChart.seriesElements[1].firstChild(named: "c:idx")?[attribute: "val"] = "2"
+        gappedChart.seriesElements[1].firstChild(named: "c:order")?[attribute: "val"] = "2"
+        gappedChart.part.markDirty()
+
+        try gappedChart.addSeries(name: "Margin", values: [5, 12, 19])
+        let addedIndices = gappedChart.seriesElements.compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] }
+        let addedOrders = gappedChart.seriesElements.compactMap { $0.firstChild(named: "c:order")?[attribute: "val"] }
+        #expect(addedIndices == ["0", "2", "3"])
+        #expect(addedOrders == ["0", "2", "3"])
+        #expect(try gappedDeck.validate().isEmpty)
+
+        // 2. Gapped c:idx [0, 2] with legendEntry for idx=2 — removing series 0 remaps survivor 2 -> 0 (not 1).
+        let gappedRemoveDeck = try deckWithChart()
+        let gappedRemoveChart = try #require(gappedRemoveDeck.charts.first)
+        gappedRemoveChart.seriesElements[1].firstChild(named: "c:idx")?[attribute: "val"] = "2"
+        gappedRemoveChart.seriesElements[1].firstChild(named: "c:order")?[attribute: "val"] = "2"
+        let gappedChartEl = try #require(gappedRemoveChart.part.dom().firstChild(named: "c:chart"))
+        let gappedLegend = gappedChartEl.getOrAddChild("c:legend", beforeAnyOf: ["c:plotVisOnly", "c:dispBlanksAs", "c:extLst"])
+        gappedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"2\"/><c:delete val=\"1\"/></c:legendEntry>".utf8)))
+        gappedRemoveChart.part.markDirty()
+
+        try gappedRemoveChart.removeSeries(at: 0)
+        let remapped = gappedLegend.children(named: "c:legendEntry").compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] }
+        #expect(remapped == ["0"])
+
+        // 3. Reordered c:idx [1, 0] with legendEntry hiding deleted series 0 (idx=1) and another entry on survivor (idx=0).
+        let reorderedDeck = try deckWithChart()
+        let reorderedChart = try #require(reorderedDeck.charts.first)
+        reorderedChart.seriesElements[0].firstChild(named: "c:idx")?[attribute: "val"] = "1"
+        reorderedChart.seriesElements[0].firstChild(named: "c:order")?[attribute: "val"] = "1"
+        reorderedChart.seriesElements[1].firstChild(named: "c:idx")?[attribute: "val"] = "0"
+        reorderedChart.seriesElements[1].firstChild(named: "c:order")?[attribute: "val"] = "0"
+        let reorderedChartEl = try #require(reorderedChart.part.dom().firstChild(named: "c:chart"))
+        let reorderedLegend = reorderedChartEl.getOrAddChild("c:legend", beforeAnyOf: ["c:plotVisOnly", "c:dispBlanksAs", "c:extLst"])
+        reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"1\"/><c:delete val=\"1\"/></c:legendEntry>".utf8)))
+        reorderedChart.part.markDirty()
+
+        try reorderedChart.removeSeries(at: 0)
+        #expect(reorderedLegend.children(named: "c:legendEntry").isEmpty,
+                "legendEntry deleting removed series (old idx=1) must be dropped, not shifted onto surviving series 0")
+    }
 }
