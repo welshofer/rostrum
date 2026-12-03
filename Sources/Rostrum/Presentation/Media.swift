@@ -65,6 +65,11 @@ public extension ShapeCollection {
                 "unrecognized poster image format (PNG, JPEG and GIF are supported)")
         }
 
+        // Preflight slide DOM, shape ID, and target container before mutating the package.
+        let slideDOM = try part.dom()
+        let id = try Slide.nextShapeID(of: part)
+        let container = try mutableContainer()
+
         // The media part. Numbering spans every media clip regardless of
         // extension — PowerPoint numbers them sequentially, and a per-extension
         // counter would produce a confusing media1.mp4 next to a media1.mov.
@@ -77,16 +82,22 @@ public extension ShapeCollection {
         if let existing {
             mediaURI = existing
         } else {
-            let used = package.parts.keys.compactMap { uri -> Int? in
+            var usedStems: Set<Int> = []
+            var highestBounded = 0
+            for uri in package.parts.keys {
                 let name = uri.filename
-                guard uri.value.hasPrefix("/ppt/media/media"), name.hasPrefix("media") else { return nil }
+                guard uri.value.hasPrefix("/ppt/media/media"), name.hasPrefix("media") else { continue }
                 let stem = name.prefix(while: { $0 != "." }).dropFirst("media".count)
-                // Bounded: the stem comes from a zip entry name in the opened
-                // file, and `(used.max() ?? 0) + 1` below traps on Int.max.
-                guard let n = Int(stem), n >= 0, n < 1_000_000 else { return nil }
-                return n
+                // Bounded: stems come from zip entry names, so keep the max
+                // search below 1_000_000 to avoid Int.max overflow while still
+                // tracking every existing numeric stem to prevent collisions.
+                guard let n = Int(stem), n >= 0 else { continue }
+                usedStems.insert(n)
+                if n < 1_000_000, n > highestBounded { highestBounded = n }
             }
-            mediaURI = PackURI("/ppt/media/media\((used.max() ?? 0) + 1).\(format.fileExtension)")
+            var candidate = highestBounded + 1
+            while usedStems.contains(candidate) { candidate += 1 }
+            mediaURI = PackURI("/ppt/media/media\(candidate).\(format.fileExtension)")
             package.addPart(uri: mediaURI, contentType: format.contentType, blob: data)
             // A Default covers it; an Override would be redundant and is not
             // what PowerPoint writes.
@@ -105,7 +116,6 @@ public extension ShapeCollection {
         let posterID = part.rels.add(
             type: RelType.image, target: part.uri.relativeReference(to: image.uri))
 
-        let id = try Slide.nextShapeID(of: part)
         let pic = XML.Element("p:pic")
 
         let nvPicPr = XML.Element("p:nvPicPr")
@@ -169,8 +179,8 @@ public extension ShapeCollection {
         }
         pic.appendElement(spPr)
 
-        try Slide.spTree(of: part).appendElement(pic)
-        try registerMediaTiming(shapeID: id, isAudio: format.isAudio)
+        container.insertChild(pic, beforeAnyOf: ["p:extLst"])
+        registerMediaTiming(in: slideDOM, shapeID: id, isAudio: format.isAudio)
         part.markDirty()
         return Picture(element: pic, part: part, package: package)
     }
@@ -193,8 +203,7 @@ public extension ShapeCollection {
     /// click-sequence play effect; that wants implementing against the observed
     /// shape and then opening in PowerPoint, which is the part nothing here can
     /// do. See ROADMAP.
-    private func registerMediaTiming(shapeID: Int, isAudio: Bool) throws {
-        let slide = try part.dom()
+    private func registerMediaTiming(in slide: XML.Element, shapeID: Int, isAudio: Bool) {
         // p:timing precedes p:extLst in CT_Slide schema order.
         let timing = slide.getOrAddChild("p:timing", beforeAnyOf: ["p:extLst"])
         let tnLst = timing.getOrAddChild("p:tnLst")

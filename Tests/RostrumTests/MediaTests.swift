@@ -185,6 +185,57 @@ import Testing
         #expect(MediaFormat.forExtension("wav")?.isAudio == true)
         #expect(MediaFormat.forExtension("xyz") == nil)
     }
+
+    @Test func addMediaIsAtomicCollisionFreeHonorsGroupAndInsertsBeforeExtLst() throws {
+        // 1. Corrupt slide XML throws atomically without leaking media/poster parts, rels, or content types.
+        let corruptDeck = try Presentation()
+        let corruptPart = corruptDeck.package.addPart(
+            uri: PackURI("/ppt/slides/slide99.xml"),
+            contentType: ContentType.slide,
+            blob: Data("<p:sld".utf8)
+        )
+        let corruptShapes = ShapeCollection(part: corruptPart, package: corruptDeck.package)
+        let partsBefore = Set(corruptDeck.package.parts.keys)
+        let relsBefore = corruptPart.rels.items
+        let mp4Before = corruptDeck.package.contentTypes.defaults["mp4"]
+        #expect(throws: RostrumError.self) {
+            try corruptShapes.addMedia(clip, format: .mp4, frame: frame, poster: png())
+        }
+        #expect(Set(corruptDeck.package.parts.keys) == partsBefore)
+        #expect(corruptPart.rels.items == relsBefore)
+        #expect(corruptDeck.package.contentTypes.defaults["mp4"] == mp4Before)
+
+        // 2. Existing media999999.mp4 + media1000000.mp4 must not be overwritten; allocates media1000001.mp4.
+        let collisionDeck = try Presentation()
+        let existing999999 = Data("existing-999999".utf8)
+        let existing1000000 = Data("existing-1000000".utf8)
+        collisionDeck.package.addPart(uri: PackURI("/ppt/media/media999999.mp4"), contentType: MediaFormat.mp4.contentType, blob: existing999999)
+        collisionDeck.package.addPart(uri: PackURI("/ppt/media/media1000000.mp4"), contentType: MediaFormat.mp4.contentType, blob: existing1000000)
+        let added = try collisionDeck.slides[0].shapes.addMedia(Data("brand-new-clip".utf8), format: .mp4, frame: frame)
+        #expect(collisionDeck.package.parts[PackURI("/ppt/media/media1000000.mp4")]?.blob == existing1000000)
+        #expect(added.mediaPart?.uri == PackURI("/ppt/media/media1000001.mp4"))
+
+        // 3. p:pic must be inserted before trailing p:extLst in p:spTree, and group.contents.addMedia targets p:grpSp.
+        let layoutDeck = try Presentation()
+        let slide = try layoutDeck.slides[0]
+        let spTree = try Slide.spTree(of: slide.part)
+        spTree.appendElement(XML.Element("p:extLst", children: [
+            .element(XML.Element("p:ext", attributes: [("uri", "{12345678-1234-1234-1234-1234567890AB}")]))
+        ]))
+        _ = try slide.shapes.addMedia(clip, format: .mp4, frame: frame)
+        let topNames = spTree.childElements.map(\.name)
+        let picIndex = try #require(topNames.lastIndex(of: "p:pic"))
+        let extLstIndex = try #require(topNames.firstIndex(of: "p:extLst"))
+        #expect(picIndex < extLstIndex)
+
+        let topCountBeforeGroup = slide.shapes.count
+        let group = try slide.shapes.addGroup(frame)
+        #expect(slide.shapes.count == topCountBeforeGroup + 1)
+        let groupedMedia = try group.contents.addMedia(Data("grouped-clip".utf8), format: .mp4, frame: frame)
+        #expect(slide.shapes.count == topCountBeforeGroup + 1)
+        #expect(group.contents.count == 1)
+        #expect(group.element.children(named: "p:pic").contains { $0 === groupedMedia.element })
+    }
 }
 
 /// What PowerPoint actually writes for a video, measured against what Rostrum
