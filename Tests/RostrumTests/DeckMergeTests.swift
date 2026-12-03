@@ -384,4 +384,76 @@ import Testing
         #expect(sectioned.slides.count == 2)
         #expect(try sectioned.serializedData() == before)
     }
+
+    @Test func importAllocatesUnique32BitBigIdsAtMaxAndAcrossNonCanonicalMasterURI() throws {
+        // Case 1: existing layout ID at UInt32.max (4294967295) must wrap around
+        // to unused 32-bit IDs rather than colliding or emitting 4294967296+.
+        let source = try Presentation()
+        let destAtMax = try Presentation()
+        let master1DOM = try destAtMax.slideMasters[0].part.dom()
+        let layoutList = try #require(master1DOM.firstChild(named: "p:sldLayoutIdLst"))
+        layoutList.childElements[0][attribute: "id"] = String(UInt32.max)
+        destAtMax.slideMasters[0].part.markDirty()
+
+        try destAtMax.slides.import(from: source, at: 0)
+
+        let reopenedMax = try Presentation(data: try destAtMax.serializedData())
+        let presMaxDOM = try reopenedMax.presentationPart.dom()
+        let masterMaxIDs = (presMaxDOM.firstChild(named: "p:sldMasterIdLst")?.childElements ?? [])
+            .compactMap { $0[attribute: "id"] }
+        let layoutMaxIDs = try reopenedMax.package.parts.values
+            .filter { $0.contentType == ContentType.slideMaster }
+            .flatMap { part in
+                (try part.dom().firstChild(named: "p:sldLayoutIdLst")?.childElements ?? [])
+                    .compactMap { $0[attribute: "id"] }
+            }
+        let allMaxIDs = masterMaxIDs + layoutMaxIDs
+        #expect(Set(allMaxIDs).count == allMaxIDs.count, "Duplicate IDs at UInt32.max: \(allMaxIDs)")
+        for raw in allMaxIDs {
+            let parsed = try #require(UInt64(raw))
+            #expect(parsed >= 2_147_483_648 && parsed <= UInt64(UInt32.max), "Out-of-range ID: \(raw)")
+        }
+
+        // Case 2: destination slide master stored at a non-canonical OPC URI
+        // (/ppt/customMaster.xml) must still have its layout IDs included in collision avoidance.
+        let destCustom = try Presentation()
+        let origMaster = destCustom.slideMasters[0].part
+        let customURI = PackURI("/ppt/customMaster.xml")
+        // Assign high IDs 2147483649..2147483652 on the custom master; master ID is 2147483648.
+        // If custom master is ignored, allocBigId starts at 2147483649 and collides!
+        origMaster.flushIfDirty()
+        let addedMaster = destCustom.package.addPart(
+            uri: customURI, contentType: ContentType.slideMaster, blob: origMaster.blob)
+        for rel in origMaster.rels.items {
+            let resolved = PackURI.resolve(target: rel.target, relativeTo: origMaster.uri.baseURI)
+            addedMaster.rels.add(rId: rel.rId, type: rel.type, target: customURI.relativeReference(to: resolved), isExternal: rel.isExternal)
+        }
+        destCustom.package.removePart(at: origMaster.uri)
+        // Retarget presentation.xml.rels and all slideLayouts' slideMaster rels to /ppt/customMaster.xml.
+        for rel in destCustom.presentationPart.rels.all(ofType: RelType.slideMaster) {
+            destCustom.presentationPart.rels.remove(rId: rel.rId)
+            destCustom.presentationPart.rels.add(rId: rel.rId, type: rel.type,
+                                                 target: destCustom.presentationPart.uri.relativeReference(to: customURI))
+        }
+        for part in destCustom.package.parts.values where part.contentType == ContentType.slideLayout {
+            for rel in part.rels.all(ofType: RelType.slideMaster) {
+                part.rels.remove(rId: rel.rId)
+                part.rels.add(rId: rel.rId, type: rel.type, target: part.uri.relativeReference(to: customURI))
+            }
+        }
+
+        try destCustom.slides.import(from: source, at: 0)
+        let reopenedCustom = try Presentation(data: try destCustom.serializedData())
+        let presCustomDOM = try reopenedCustom.presentationPart.dom()
+        let masterCustomIDs = (presCustomDOM.firstChild(named: "p:sldMasterIdLst")?.childElements ?? [])
+            .compactMap { $0[attribute: "id"] }
+        let layoutCustomIDs = try reopenedCustom.package.parts.values
+            .filter { $0.contentType == ContentType.slideMaster }
+            .flatMap { part in
+                (try part.dom().firstChild(named: "p:sldLayoutIdLst")?.childElements ?? [])
+                    .compactMap { $0[attribute: "id"] }
+            }
+        let allCustomIDs = masterCustomIDs + layoutCustomIDs
+        #expect(Set(allCustomIDs).count == allCustomIDs.count, "Duplicate IDs with custom master URI: \(allCustomIDs)")
+    }
 }
