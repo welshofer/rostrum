@@ -142,7 +142,7 @@ struct FontLayoutTables: Sendable {
                 diagnostics.append("\(tag) layout expansion exceeds the parsing budget")
             }
             catch {
-                if tag == "GPOS" { pairLookups = []; markLookups = [] }
+                if tag == "GSUB" { ligatureLookups = [] } else { pairLookups = []; markLookups = [] }
                 diagnostics.append("Malformed or unsupported \(tag) Latin layout table")
             }
         }

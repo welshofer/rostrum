@@ -188,10 +188,23 @@ struct ArabicLayoutTables: Sendable {
                            sets: [0: [rule]], coverages: (back, input, look))
         }
         guard format == 1 || format == 2 else { throw invalid() }
-        let coverage = try FontLayoutTables.coverage(r, sub + r.u16(sub + 2), budget: &budget, ordered: true)
-        let backClasses = format == 2 ? try FontLayoutTables.classes(r, sub + r.u16(sub + 4), budget: &budget, ordered: true) : nil
-        let inputClasses = format == 2 ? try FontLayoutTables.classes(r, sub + r.u16(sub + 6), budget: &budget, ordered: true) : nil
-        let lookClasses = format == 2 ? try FontLayoutTables.classes(r, sub + r.u16(sub + 8), budget: &budget, ordered: true) : nil
+        let coverageOffset = try r.u16(sub + 2)
+        guard coverageOffset != 0 else { throw invalid() }
+        let coverage = try FontLayoutTables.coverage(r, sub + coverageOffset, budget: &budget, ordered: true)
+        let backClasses: [Int: Int]?
+        let inputClasses: [Int: Int]?
+        let lookClasses: [Int: Int]?
+        if format == 2 {
+            let backOffset = try r.u16(sub + 4)
+            let inputOffset = try r.u16(sub + 6)
+            let lookOffset = try r.u16(sub + 8)
+            guard inputOffset != 0 else { throw invalid() }
+            backClasses = backOffset == 0 ? [:] : try FontLayoutTables.classes(r, sub + backOffset, budget: &budget, ordered: true)
+            inputClasses = try FontLayoutTables.classes(r, sub + inputOffset, budget: &budget, ordered: true)
+            lookClasses = lookOffset == 0 ? [:] : try FontLayoutTables.classes(r, sub + lookOffset, budget: &budget, ordered: true)
+        } else {
+            backClasses = nil; inputClasses = nil; lookClasses = nil
+        }
         let countOffset = sub + (format == 1 ? 4 : 10), count = try r.u16(countOffset)
         try budget.consume(count)
         if format == 1, count != coverage.count { throw invalid() }

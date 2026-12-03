@@ -143,4 +143,61 @@ import Testing
         #expect(shaper.shape("سلام", pointSize: .nan).diagnostics == [.invalidPointSize])
         #expect(!TextShaper(try FontMetrics(data: TestFont.standard())).shape("سلام", pointSize: 12).isSupported)
     }
+
+    @Test func format2ContextAllowsNullBacktrackAndLookaheadClassDefOffsets() {
+        let u = TestFont.be16
+        func buildGSUB(coverageOffset: Int, backOffset: Int, inputOffset: Int, lookOffset: Int) -> [UInt8] {
+            var bytes: [UInt8] = []
+            // GSUB Header (10): ScriptList=10, FeatureList=30, LookupList=44
+            bytes += u(1); bytes += u(0); bytes += u(10); bytes += u(30); bytes += u(44)
+            // ScriptList at 10 (20): "arab" -> defaultLangSys -> feature 0
+            bytes += u(1); bytes += Array("arab".utf8); bytes += u(8)
+            bytes += u(4); bytes += u(0); bytes += u(0); bytes += u(65535); bytes += u(1); bytes += u(0)
+            // FeatureList at 30 (14): "ccmp" -> lookup 0
+            bytes += u(1); bytes += Array("ccmp".utf8); bytes += u(8)
+            bytes += u(0); bytes += u(1); bytes += u(0)
+            // LookupList at 44: 2 lookups at +6 (Type 6 Format 2) and +64 (Type 1 Format 1)
+            bytes += u(2); bytes += u(6); bytes += u(64)
+            // Lookup 0 at +6 (58 bytes): Type 6, flags 0, 1 subtable at +8
+            bytes += u(6); bytes += u(0); bytes += u(1); bytes += u(8)
+            // Subtable 0 (50 bytes): format=2, coverage, back, input, look, setCount=2, setOffsets=[0, 32]
+            bytes += u(2); bytes += u(coverageOffset); bytes += u(backOffset)
+            bytes += u(inputOffset); bytes += u(lookOffset)
+            bytes += u(2); bytes += u(0); bytes += u(32)
+            // Coverage at +16 (6 bytes): format=1, count=1, glyph=5
+            bytes += u(1); bytes += u(1); bytes += u(5)
+            // Input ClassDef at +22 (10 bytes): format=1, startGlyph=5, glyphCount=2, classes=[1, 1]
+            bytes += u(1); bytes += u(5); bytes += u(2); bytes += u(1); bytes += u(1)
+            // ChainedClassSeqRuleSet at +32 (4 bytes): ruleCount=1, ruleOffset=4
+            bytes += u(1); bytes += u(4)
+            // Rule at +36 (14 bytes): back=0, inputCount=2, input=[1], look=0, seqCount=1, seq=0, lookup=1
+            bytes += u(0); bytes += u(2); bytes += u(1); bytes += u(0); bytes += u(1); bytes += u(0); bytes += u(1)
+            // Lookup 1 at +64: Type 1, flags 0, 1 subtable at +8
+            bytes += u(1); bytes += u(0); bytes += u(1); bytes += u(8)
+            // Subtable (12 bytes): format=1, cov=+6, delta=+10
+            bytes += u(1); bytes += u(6); bytes += u(10)
+            bytes += u(1); bytes += u(1); bytes += u(5)
+            return bytes
+        }
+
+        let valid = buildGSUB(coverageOffset: 16, backOffset: 0, inputOffset: 22, lookOffset: 0)
+        let parsed = ArabicLayoutTables(bytes: valid, definitions: .init())
+        #expect(parsed.diagnostics.isEmpty)
+        guard case .context(let ctx)? = parsed.lookups[0]?.subtables.first else {
+            Issue.record("expected parsed Format 2 context subtable"); return
+        }
+        #expect(ctx.backClasses == [:])
+        #expect(ctx.lookClasses == [:])
+        #expect(ctx.inputClasses == [5: 1, 6: 1])
+
+        // NULL coverageOffset or NULL inputClassDefOffset must be rejected cleanly.
+        for bad in [
+            buildGSUB(coverageOffset: 0, backOffset: 0, inputOffset: 22, lookOffset: 0),
+            buildGSUB(coverageOffset: 16, backOffset: 0, inputOffset: 0, lookOffset: 0),
+        ] {
+            let rejected = ArabicLayoutTables(bytes: bad, definitions: .init())
+            #expect(rejected.lookups.isEmpty)
+            #expect(!rejected.diagnostics.isEmpty)
+        }
+    }
 }

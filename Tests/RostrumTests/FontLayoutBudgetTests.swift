@@ -68,4 +68,37 @@ import Testing
         #expect(shaped.diagnostics.contains(.unsupportedLayoutFeature("GSUB layout expansion exceeds the parsing budget")))
         #expect(!shaped.isSupported)
     }
+
+    @Test func malformedSecondGSUBLookupClearsEarlierLigatureLookups() {
+        let u16 = TestFont.be16
+        // Header (10) + ScriptList (20) + FeatureList (16) + LookupList (offset 46)
+        var bytes: [UInt8] = []
+        bytes += u16(1); bytes += u16(0) // majorVersion=1, minorVersion=0
+        bytes += u16(10); bytes += u16(30); bytes += u16(46) // ScriptList=10, FeatureList=30, LookupList=46
+        // ScriptList at 10 (20 bytes): 1 script "latn" at +8 -> LangSys at +4 with 1 feature (0)
+        bytes += u16(1); bytes += Array("latn".utf8); bytes += u16(8)
+        bytes += u16(4); bytes += u16(0) // defaultLangSys=+4, langSysCount=0
+        bytes += u16(0); bytes += u16(65535); bytes += u16(1); bytes += u16(0) // required=none, featureCount=1, [0]
+        // FeatureList at 30 (16 bytes): 1 feature "liga" at +8 referencing lookups [0, 1]
+        bytes += u16(1); bytes += Array("liga".utf8); bytes += u16(8)
+        bytes += u16(0); bytes += u16(2); bytes += u16(0); bytes += u16(1)
+        // LookupList at 46: 2 lookups at +6 (valid Type 4) and +38 (malformed Type 4)
+        bytes += u16(2); bytes += u16(6); bytes += u16(38)
+        // Lookup 0 at +6 (32 bytes): Type 4, flag 0, 1 subtable at +8
+        bytes += u16(4); bytes += u16(0); bytes += u16(1); bytes += u16(8)
+        // Subtable 0 (24 bytes): format=1, cov=+8, ligSetCount=1, ligSet=+14
+        bytes += u16(1); bytes += u16(8); bytes += u16(1); bytes += u16(14)
+        // Coverage at +8 (6 bytes): format=1, count=1, glyph=1
+        bytes += u16(1); bytes += u16(1); bytes += u16(1)
+        // LigatureSet at +14 (10 bytes): count=1, lig=+4 -> ligGlyph=3, compCount=2, comp=[2]
+        bytes += u16(1); bytes += u16(4)
+        bytes += u16(3); bytes += u16(2); bytes += u16(2)
+        // Lookup 1 at +38: Type 4, flag 0, 1 subtable at +8 with invalid format=99 (throws corrupt, not budget)
+        bytes += u16(4); bytes += u16(0); bytes += u16(1); bytes += u16(8)
+        bytes += u16(99); bytes += u16(0); bytes += u16(0)
+
+        let parsed = FontLayoutTables(tables: ["GSUB": bytes])
+        #expect(parsed.diagnostics.contains("Malformed or unsupported GSUB Latin layout table"))
+        #expect(parsed.ligatureLookups.isEmpty)
+    }
 }
