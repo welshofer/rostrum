@@ -38,4 +38,55 @@ import Rostrum
         #expect(try deck.serializedData() == before)
         #expect(throws: LayoutError.self) { try PanelLayout.frames(kind: kind, count: 1, in: region) }
     }
+
+    @Test func oddEMURegionFramesStayWithinRegionBounds() throws {
+        // Odd-EMU region at origin matching the exact acceptance boundary.
+        let compactOdd = Rect(x: .zero, y: .zero, width: EMU(6_000_001), height: EMU(3_000_001))
+        let compactCases: [(PanelKind, [Int])] = [
+            (.cards, [2, 3, 4]),
+            (.threeColumn, [3]),
+            (.numberedSteps, [2, 3]),
+        ]
+        for (kind, counts) in compactCases {
+            for count in counts {
+                let frames = try PanelLayout.frames(kind: kind, count: count, in: compactOdd, scale: 1)
+                #expect(frames.count == count)
+                for frame in frames {
+                    #expect(frame.width == frames[0].width && frame.height == frames[0].height)
+                    #expect(frame.x >= compactOdd.x && frame.y >= compactOdd.y)
+                    #expect(frame.maxX <= compactOdd.maxX)
+                    #expect(frame.maxY <= compactOdd.maxY)
+                }
+            }
+        }
+
+        // Offset odd-EMU region across all kinds, counts, and scales (including fractional EMU gaps).
+        let offsetOdd = Rect(x: EMU(123_457), y: EMU(76_543), width: EMU(6_000_001), height: EMU(4_000_001))
+        for scale in [0.75, 1.0, 1.25] {
+            for kind in PanelKind.allCases {
+                let counts = kind == .threeColumn ? [3] : [2, 3, 4]
+                for count in counts {
+                    let frames = try PanelLayout.frames(kind: kind, count: count, in: offsetOdd, scale: scale)
+                    #expect(frames.count == count)
+                    for frame in frames {
+                        #expect(frame.width == frames[0].width && frame.height == frames[0].height)
+                        #expect(frame.width > .zero && frame.height > .zero)
+                        #expect(frame.x >= offsetOdd.x && frame.y >= offsetOdd.y)
+                        #expect(frame.maxX <= offsetOdd.maxX)
+                        #expect(frame.maxY <= offsetOdd.maxY)
+                    }
+                }
+            }
+        }
+
+        // Evenly divisible region keeps exact uniform sizes, uniform 18pt gaps, and flush outer edges.
+        let exact = Rect(x: .points(40), y: .points(100), width: .points(618), height: .points(318))
+        let cards = try PanelLayout.frames(kind: .cards, count: 4, in: exact, scale: 1)
+        #expect(cards[0] == Rect(x: .points(40), y: .points(100), width: .points(300), height: .points(150)))
+        #expect(cards[1] == Rect(x: .points(358), y: .points(100), width: .points(300), height: .points(150)))
+        #expect(cards[2] == Rect(x: .points(40), y: .points(268), width: .points(300), height: .points(150)))
+        #expect(cards[3] == Rect(x: .points(358), y: .points(268), width: .points(300), height: .points(150)))
+        #expect(cards[1].maxX == exact.maxX)
+        #expect(cards[3].maxY == exact.maxY)
+    }
 }
