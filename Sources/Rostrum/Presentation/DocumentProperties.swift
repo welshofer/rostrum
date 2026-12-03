@@ -153,7 +153,7 @@ public final class DocumentProperties {
 
     /// Every custom property, in document order.
     public var custom: [(name: String, value: CustomValue)] {
-        guard let part = package.parts[Self.customURI],
+        guard let part = existingPart(relType: RelType.customProperties, fallbackURI: Self.customURI),
               let root = try? part.dom() else { return [] }
         return root.children(named: "property").compactMap { property in
             guard let name = property[attribute: "name"],
@@ -214,8 +214,32 @@ public final class DocumentProperties {
         "dcterms:created", "dcterms:modified", "cp:category", "cp:contentStatus",
     ]
 
+    private func existingPart(relType: String, fallbackURI: PackURI) -> Part? {
+        for rel in package.rels.all(ofType: relType) where !rel.isExternal {
+            let uri = PackURI.resolve(target: rel.target, relativeTo: "/")
+            if let part = package.parts[uri] { return part }
+        }
+        return package.parts[fallbackURI]
+    }
+
+    private func ensurePackageRelationship(type: String, uri: PackURI) {
+        let alreadyLinked = package.rels.all(ofType: type).contains {
+            !$0.isExternal && PackURI.resolve(target: $0.target, relativeTo: "/") == uri
+        }
+        for stale in package.rels.all(ofType: type) where !stale.isExternal {
+            let resolved = PackURI.resolve(target: stale.target, relativeTo: "/")
+            if package.parts[resolved] == nil {
+                package.rels.remove(rId: stale.rId)
+            }
+        }
+        if !alreadyLinked {
+            let target = uri.value.hasPrefix("/") ? String(uri.value.dropFirst()) : uri.value
+            package.rels.add(type: type, target: target)
+        }
+    }
+
     private func core(_ name: String) -> String? {
-        guard let part = package.parts[Self.coreURI],
+        guard let part = existingPart(relType: RelType.coreProperties, fallbackURI: Self.coreURI),
               let root = try? part.dom(),
               let element = root.firstChild(named: name) else { return nil }
         let text = element.textContent
@@ -237,7 +261,7 @@ public final class DocumentProperties {
     }
 
     private func extended(_ name: String) -> String? {
-        guard let part = package.parts[Self.appURI],
+        guard let part = existingPart(relType: RelType.extendedProperties, fallbackURI: Self.appURI),
               let root = try? part.dom(),
               let element = root.firstChild(named: name) else { return nil }
         let text = element.textContent
@@ -261,7 +285,10 @@ public final class DocumentProperties {
     /// `properties.company = "X"` mean something on such a deck instead of
     /// silently vanishing.
     private func corePart(creatingIfNeeded create: Bool) -> Part? {
-        if let existing = package.parts[Self.coreURI] { return existing }
+        if let existing = existingPart(relType: RelType.coreProperties, fallbackURI: Self.coreURI) {
+            if create { ensurePackageRelationship(type: RelType.coreProperties, uri: existing.uri) }
+            return existing
+        }
         guard create else { return nil }
         let part = package.addPart(
             uri: Self.coreURI,
@@ -270,12 +297,15 @@ public final class DocumentProperties {
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <cp:coreProperties \(Self.coreNamespaces)></cp:coreProperties>
                 """.utf8))
-        package.rels.add(type: RelType.coreProperties, target: "docProps/core.xml")
+        ensurePackageRelationship(type: RelType.coreProperties, uri: Self.coreURI)
         return part
     }
 
     private func appPart(creatingIfNeeded create: Bool) -> Part? {
-        if let existing = package.parts[Self.appURI] { return existing }
+        if let existing = existingPart(relType: RelType.extendedProperties, fallbackURI: Self.appURI) {
+            if create { ensurePackageRelationship(type: RelType.extendedProperties, uri: existing.uri) }
+            return existing
+        }
         guard create else { return nil }
         let part = package.addPart(
             uri: Self.appURI,
@@ -284,7 +314,7 @@ public final class DocumentProperties {
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <Properties \(Self.appNamespaces)></Properties>
                 """.utf8))
-        package.rels.add(type: RelType.extendedProperties, target: "docProps/app.xml")
+        ensurePackageRelationship(type: RelType.extendedProperties, uri: Self.appURI)
         return part
     }
 
@@ -302,7 +332,10 @@ public final class DocumentProperties {
     /// The custom-properties part, created (with its content-type override
     /// and package relationship) only when a value is being written.
     private func customPart(creatingIfNeeded create: Bool) -> Part? {
-        if let existing = package.parts[Self.customURI] { return existing }
+        if let existing = existingPart(relType: RelType.customProperties, fallbackURI: Self.customURI) {
+            if create { ensurePackageRelationship(type: RelType.customProperties, uri: existing.uri) }
+            return existing
+        }
         guard create else { return nil }
         let namespaces = "xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\""
             + " xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\""
@@ -313,7 +346,7 @@ public final class DocumentProperties {
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <Properties \(namespaces)></Properties>
                 """.utf8))
-        package.rels.add(type: RelType.customProperties, target: "docProps/custom.xml")
+        ensurePackageRelationship(type: RelType.customProperties, uri: Self.customURI)
         return part
     }
 
