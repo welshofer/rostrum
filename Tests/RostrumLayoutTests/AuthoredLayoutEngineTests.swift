@@ -235,4 +235,34 @@ import RostrumLayout
         #expect(requests.allSatisfy { $0.width == 300 - 2 * inset })
         #expect(try deck.serializedData() == before)
     }
+
+    @Test func failureOnLaterShapeLeavesEarlierShapesUnchanged() throws {
+        // Shape 1 can shrink; shape 2 overflows at the 17pt floor and must throw LayoutError.
+        let shrinkableXML = "<a:p>" + run("Small ", size: 24) + run("LARGE", size: 48) + "</a:p>"
+        let unfitXML = "<a:p>" + run("Small ", size: 17) + run("LARGE", size: 48) + "</a:p>"
+        let (deck, slide, first) = try specimen(shrinkableXML, height: 45)
+
+        let second = try slide.shapes.addTextBox(Rect(x: .points(20), y: .points(90), width: .points(300), height: .points(30)))
+        let secondBody = try XML.parse(Data("""
+        <p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:lstStyle/>\(unfitXML)</p:txBody>
+        """.utf8))
+        second.element.removeChildren(named: "p:txBody")
+        second.element.appendElement(secondBody)
+        slide.part.markDirty()
+
+        #expect(try !layout(first, deck: deck).fits)
+        #expect(try !layout(second, deck: deck).fits)
+
+        let before = try deck.serializedData()
+        let engine = AuthoredLayoutEngine(presentation: deck)
+        // Fresh-search path: shape 1 computes autofit, then shape 2 fails.
+        #expect(throws: LayoutError.self) { try engine.fitText(in: slide) }
+        #expect(try deck.serializedData() == before)
+        #expect(first.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") == nil)
+
+        // Cached-fit path: second call hits cache for shape 1, then shape 2 fails again — must stay atomic.
+        #expect(throws: LayoutError.self) { try engine.fitText(in: slide) }
+        #expect(try deck.serializedData() == before)
+        #expect(first.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") == nil)
+    }
 }
