@@ -42,8 +42,8 @@ public struct SlideTransition: Hashable, Sendable {
         case split(orientation: Orientation = .horizontal, direction: InOutDirection = .outward)
         case cover(EightWayDirection = .left)
         case pull(EightWayDirection = .left)
-        case strips(CornerDirection = .leftDown)
-        case blinds(Orientation = .vertical)
+        case strips(CornerDirection = .leftUp)
+        case blinds(Orientation = .horizontal)
         case checker(Orientation = .horizontal)
         case comb(Orientation = .horizontal)
         case randomBar(Orientation = .horizontal)
@@ -86,15 +86,15 @@ public struct SlideTransition: Hashable, Sendable {
             case .pull(let dir):
                 return XML.Element("p:pull", attributes: dir == .left ? [] : [("dir", dir.rawValue)])
             case .strips(let dir):
-                return XML.Element("p:strips", attributes: dir == .leftDown ? [] : [("dir", dir.rawValue)])
+                return XML.Element("p:strips", attributes: dir == .leftUp ? [] : [("dir", dir.rawValue)])
             case .blinds(let orient):
-                return XML.Element("p:blinds", attributes: orient == .vertical ? [] : [("orient", orient.rawValue)])
+                return XML.Element("p:blinds", attributes: orient == .horizontal ? [] : [("dir", orient.rawValue)])
             case .checker(let orient):
-                return XML.Element("p:checker", attributes: orient == .horizontal ? [] : [("orient", orient.rawValue)])
+                return XML.Element("p:checker", attributes: orient == .horizontal ? [] : [("dir", orient.rawValue)])
             case .comb(let orient):
-                return XML.Element("p:comb", attributes: orient == .horizontal ? [] : [("orient", orient.rawValue)])
+                return XML.Element("p:comb", attributes: orient == .horizontal ? [] : [("dir", orient.rawValue)])
             case .randomBar(let orient):
-                return XML.Element("p:randomBar", attributes: orient == .horizontal ? [] : [("orient", orient.rawValue)])
+                return XML.Element("p:randomBar", attributes: orient == .horizontal ? [] : [("dir", orient.rawValue)])
             case .circle:
                 return XML.Element("p:circle")
             case .diamond:
@@ -139,15 +139,15 @@ public struct SlideTransition: Hashable, Sendable {
             case "p:pull":
                 self = .pull(element[attribute: "dir"].flatMap(EightWayDirection.init(rawValue:)) ?? .left)
             case "p:strips":
-                self = .strips(element[attribute: "dir"].flatMap(CornerDirection.init(rawValue:)) ?? .leftDown)
+                self = .strips(element[attribute: "dir"].flatMap(CornerDirection.init(rawValue:)) ?? .leftUp)
             case "p:blinds":
-                self = .blinds(element[attribute: "orient"].flatMap(Orientation.init(rawValue:)) ?? .vertical)
+                self = .blinds(element[attribute: "dir"].flatMap(Orientation.init(rawValue:)) ?? .horizontal)
             case "p:checker":
-                self = .checker(element[attribute: "orient"].flatMap(Orientation.init(rawValue:)) ?? .horizontal)
+                self = .checker(element[attribute: "dir"].flatMap(Orientation.init(rawValue:)) ?? .horizontal)
             case "p:comb":
-                self = .comb(element[attribute: "orient"].flatMap(Orientation.init(rawValue:)) ?? .horizontal)
+                self = .comb(element[attribute: "dir"].flatMap(Orientation.init(rawValue:)) ?? .horizontal)
             case "p:randomBar":
-                self = .randomBar(element[attribute: "orient"].flatMap(Orientation.init(rawValue:)) ?? .horizontal)
+                self = .randomBar(element[attribute: "dir"].flatMap(Orientation.init(rawValue:)) ?? .horizontal)
             case "p:circle": self = .circle
             case "p:diamond": self = .diamond
             case "p:dissolve": self = .dissolve

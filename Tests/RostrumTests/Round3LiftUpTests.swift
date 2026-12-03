@@ -282,6 +282,61 @@ import Testing
         }
     }
 
+    @Test func orientationAndCornerTransitionsMatchECMA376AttributesAndDefaults() throws {
+        // 1. Reading ECMA-376 CT_OrientationTransition (@dir, default horz),
+        //    CT_CornerDirectionTransition (@dir, default lu), and CT_SplitTransition (@orient + @dir).
+        let parseCases: [(String, SlideTransition.Effect)] = [
+            ("<p:transition><p:blinds/></p:transition>", .blinds(.horizontal)),
+            ("<p:transition><p:blinds dir=\"vert\"/></p:transition>", .blinds(.vertical)),
+            ("<p:transition><p:checker/></p:transition>", .checker(.horizontal)),
+            ("<p:transition><p:checker dir=\"vert\"/></p:transition>", .checker(.vertical)),
+            ("<p:transition><p:comb/></p:transition>", .comb(.horizontal)),
+            ("<p:transition><p:comb dir=\"vert\"/></p:transition>", .comb(.vertical)),
+            ("<p:transition><p:randomBar/></p:transition>", .randomBar(.horizontal)),
+            ("<p:transition><p:randomBar dir=\"vert\"/></p:transition>", .randomBar(.vertical)),
+            ("<p:transition><p:strips/></p:transition>", .strips(.leftUp)),
+            ("<p:transition><p:strips dir=\"ld\"/></p:transition>", .strips(.leftDown)),
+            ("<p:transition><p:split orient=\"vert\" dir=\"in\"/></p:transition>", .split(orientation: .vertical, direction: .inward)),
+        ]
+        for (xml, expected) in parseCases {
+            let parsed = SlideTransition(element: try XML.parse(Data(xml.utf8)))
+            #expect(parsed.effect == expected, "parsed \(xml) as \(String(describing: parsed.effect)), expected \(expected)")
+        }
+
+        // 2. Default associated values match ECMA-376 XSD defaults.
+        #expect(SlideTransition.Effect.blinds() == .blinds(.horizontal))
+        #expect(SlideTransition.Effect.strips() == .strips(.leftUp))
+
+        // 3. Serialization uses @dir (never @orient) on CT_OrientationTransition and omits XSD defaults.
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let writeCases: [(SlideTransition.Effect, String, String?, String?)] = [
+            (.blinds(.horizontal), "p:blinds", nil, nil),
+            (.blinds(.vertical), "p:blinds", "vert", nil),
+            (.checker(.horizontal), "p:checker", nil, nil),
+            (.checker(.vertical), "p:checker", "vert", nil),
+            (.comb(.horizontal), "p:comb", nil, nil),
+            (.comb(.vertical), "p:comb", "vert", nil),
+            (.randomBar(.horizontal), "p:randomBar", nil, nil),
+            (.randomBar(.vertical), "p:randomBar", "vert", nil),
+            (.strips(.leftUp), "p:strips", nil, nil),
+            (.strips(.leftDown), "p:strips", "ld", nil),
+            (.split(orientation: .vertical, direction: .inward), "p:split", "in", "vert"),
+        ]
+        for (effect, tag, expectedDir, expectedOrient) in writeCases {
+            slide.transition = SlideTransition(effect)
+            let child = try #require(slide.part.dom().firstChild(named: "p:transition")?.firstChild(named: tag))
+            #expect(child[attribute: "dir"] == expectedDir, "\(tag) dir mismatch for \(effect)")
+            #expect(child[attribute: "orient"] == expectedOrient, "\(tag) orient mismatch for \(effect)")
+            #expect(slide.transition?.effect == effect, "round-trip mismatch for \(effect)")
+        }
+
+        slide.transition = SlideTransition(.blinds(.vertical))
+        let reopened = try Presentation(data: deck.serializedData())
+        #expect(try reopened.validate().isEmpty)
+        #expect(try reopened.slides[0].transition?.effect == .blinds(.vertical))
+    }
+
     // MARK: - Track 3: Parenthesized Chart Workbook Formulas & Non-Mutating Export
 
     @Test func parenthesizedExcelChartFormulasAndCachelessDeckExportStayClean() throws {
