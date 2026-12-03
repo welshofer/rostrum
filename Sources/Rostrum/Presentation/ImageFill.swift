@@ -38,7 +38,8 @@ extension Fill {
             stretch.appendElement(XML.Element("a:fillRect"))
             blipFill.appendElement(stretch)
         case .tile(let scale):
-            let s = String(Int((scale * 100_000).rounded()))
+            let clamped = scale.isNaN ? 1.0 : min(max(scale, 0.00001), 10_000.0)
+            let s = String(Int((clamped * 100_000).rounded()))
             blipFill.appendElement(XML.Element("a:tile", attributes: [
                 ("sx", s), ("sy", s), ("algn", "tl"),
             ]))

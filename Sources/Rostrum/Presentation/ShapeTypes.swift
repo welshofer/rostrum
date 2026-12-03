@@ -71,7 +71,7 @@ public final class Picture: Shape {
     public func setOpacity(_ value: Double?) {
         guard let blip = element.firstChild(named: "p:blipFill")?.firstChild(named: "a:blip") else { return }
         blip.removeChildren(named: "a:alphaModFix")
-        if let value {
+        if let value, !value.isNaN {
             let clamped = min(max(value, 0.0), 1.0)
             let amt = Int((clamped * 100_000).rounded())
             let alpha = blip.getOrAddChild("a:alphaModFix", beforeAnyOf: ["a:extLst"])
@@ -110,7 +110,7 @@ public final class Picture: Shape {
     public func setBiLevel(threshold: Double?) {
         guard let blip = element.firstChild(named: "p:blipFill")?.firstChild(named: "a:blip") else { return }
         blip.removeChildren(named: "a:biLevel")
-        if let threshold {
+        if let threshold, !threshold.isNaN {
             let clamped = min(max(threshold, 0.0), 1.0)
             let biLevel = blip.getOrAddChild("a:biLevel", beforeAnyOf: ["a:extLst"])
             biLevel[attribute: "thresh"] = String(Int((clamped * 100_000).rounded()))
@@ -132,8 +132,10 @@ public final class Picture: Shape {
     public func setBrightnessContrast(brightness: Double, contrast: Double) {
         guard let blip = element.firstChild(named: "p:blipFill")?.firstChild(named: "a:blip") else { return }
         blip.removeChildren(named: "a:lum")
-        let b = Int((min(max(brightness, -1.0), 1.0) * 100_000).rounded())
-        let c = Int((min(max(contrast, -1.0), 1.0) * 100_000).rounded())
+        let clampedBrightness = brightness.isNaN ? 0.0 : min(max(brightness, -1.0), 1.0)
+        let clampedContrast = contrast.isNaN ? 0.0 : min(max(contrast, -1.0), 1.0)
+        let b = Int((clampedBrightness * 100_000).rounded())
+        let c = Int((clampedContrast * 100_000).rounded())
         if b != 0 || c != 0 {
             let lum = blip.getOrAddChild("a:lum", beforeAnyOf: ["a:extLst"])
             if b != 0 { lum[attribute: "bright"] = String(b) }

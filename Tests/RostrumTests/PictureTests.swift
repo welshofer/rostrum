@@ -222,4 +222,56 @@ private enum Fixture {
         #expect(serialized.contains("Extension=\"png\""))
         #expect(!serialized.contains("Override PartName=\"/ppt/media/"))
     }
+
+    @Test func nonFinitePictureEffectsAndTiledImageFillsDoNotTrap() throws {
+        let deck = try Presentation()
+        let pic = try deck.slides[0].shapes.addPicture(Fixture.png, x: .zero, y: .zero)
+
+        // Opacity: NaN clears cleanly; ±infinity clamps to 0.0...1.0.
+        pic.setOpacity(0.5)
+        #expect(pic.opacity == 0.5)
+        pic.setOpacity(.nan)
+        #expect(pic.opacity == nil)
+        pic.setOpacity(.infinity)
+        #expect(pic.opacity == 1.0)
+        pic.setOpacity(-.infinity)
+        #expect(pic.opacity == 0.0)
+
+        // Bi-level threshold: NaN clears cleanly; ±infinity clamps to 0.0...1.0.
+        pic.setBiLevel(threshold: 0.25)
+        #expect(pic.biLevelThreshold == 0.25)
+        pic.setBiLevel(threshold: .nan)
+        #expect(pic.biLevelThreshold == nil)
+        pic.setBiLevel(threshold: .infinity)
+        #expect(pic.biLevelThreshold == 1.0)
+        pic.setBiLevel(threshold: -.infinity)
+        #expect(pic.biLevelThreshold == 0.0)
+
+        // Brightness/contrast: NaN maps to neutral 0; ±infinity clamps to -1.0...1.0.
+        pic.setBrightnessContrast(brightness: .nan, contrast: .nan)
+        #expect(pic.luminanceEffect == nil)
+        pic.setBrightnessContrast(brightness: .nan, contrast: 0.5)
+        #expect(pic.luminanceEffect?.brightness == 0.0)
+        #expect(pic.luminanceEffect?.contrast == 0.5)
+        pic.setBrightnessContrast(brightness: .infinity, contrast: -.infinity)
+        #expect(pic.luminanceEffect?.brightness == 1.0)
+        #expect(pic.luminanceEffect?.contrast == -1.0)
+
+        // Tiled image fill scale: NaN defaults to native 1.0 (100000); extreme values clamp safely.
+        func tileScale(_ scale: Double) throws -> (String?, String?) {
+            let blip = Fill.blipFill(rId: "rId1", fit: .tile(scale: scale))
+            let tile = try #require(blip.firstChild(named: "a:tile"))
+            return (tile[attribute: "sx"], tile[attribute: "sy"])
+        }
+        #expect(try tileScale(.nan) == ("100000", "100000"))
+        #expect(try tileScale(.infinity) == ("1000000000", "1000000000"))
+        #expect(try tileScale(.greatestFiniteMagnitude) == ("1000000000", "1000000000"))
+        #expect(try tileScale(-.infinity) == ("1", "1"))
+        #expect(try tileScale(-.greatestFiniteMagnitude) == ("1", "1"))
+        #expect(try tileScale(0.0) == ("1", "1"))
+        #expect(try tileScale(-5.0) == ("1", "1"))
+        #expect(try tileScale(2.0) == ("200000", "200000"))
+
+        _ = try deck.serializedData()
+    }
 }
