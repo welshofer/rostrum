@@ -20,10 +20,20 @@ public enum PanelLayout {
         guard width >= 96 * scale, height >= 48 * scale else {
             throw LayoutError.cannotFit("The content region is too small for readable panels.")
         }
+        let gapEMU = EMU.points(gap).rawValue
+        let cellWidth = (region.width.rawValue - (columns - 1) * gapEMU) / columns
+        let cellHeight = (region.height.rawValue - (rows - 1) * gapEMU) / rows
+        guard cellWidth > 0, cellHeight > 0 else {
+            throw LayoutError.cannotFit("The content region is too small for readable panels.")
+        }
         return (0..<count).map { index in
-            Rect(x: region.x + .points(Double(index % columns) * (width + gap)),
-                 y: region.y + .points(Double(index / columns) * (height + gap)),
-                 width: .points(width), height: .points(height))
+            let column = index % columns
+            let row = index / columns
+            let xOffset = column == 0 ? 0 : column * (cellWidth + gapEMU)
+            let yOffset = row == 0 ? 0 : row * (cellHeight + gapEMU)
+            return Rect(x: region.x + EMU(xOffset),
+                        y: region.y + EMU(yOffset),
+                        width: EMU(cellWidth), height: EMU(cellHeight))
         }
     }
 
