@@ -45,9 +45,21 @@ public struct OpenAIImageProvider: ImageProvider {
     /// interpolation makes `URL(string:)` nil — and a force-unwrap a crash —
     /// on the first identifier with a space or `#` in it.
     static func endpoint(model: String) throws -> URL {
-        let encoded = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
-        guard !encoded.isEmpty, let url = URL(
-            string: "https://api.openai.com/v1/models/\(encoded)") else {
+        let disallowed = CharacterSet(charactersIn: "/\\")
+        let allowed = CharacterSet.urlPathAllowed.subtracting(disallowed)
+        guard !model.isEmpty,
+              model != ".",
+              model != "..",
+              model.rangeOfCharacter(from: disallowed) == nil,
+              !model.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+              let encoded = model.addingPercentEncoding(withAllowedCharacters: allowed),
+              !encoded.isEmpty,
+              let url = URL(string: "https://api.openai.com/v1/models/\(encoded)"),
+              url.host == "api.openai.com",
+              url.query == nil,
+              url.fragment == nil,
+              url.standardized.path.hasPrefix("/v1/models/"),
+              url.standardized.path != "/v1/models/" else {
             throw LecternError.providerError(
                 status: 0, message: "\"\(model)\" is not a usable model identifier")
         }
