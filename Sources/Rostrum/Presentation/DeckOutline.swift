@@ -318,14 +318,13 @@ extension SlideOutline {
             part = media
             kind = picture.isAudio ? .audio : .video
         } else if let image = picture.imagePart {
-            if !picture.isMedia {
-                // Invalid ordinary-picture references are diagnosed by the
-                // owner-aware collector; they must not export an unrelated part.
-                guard let id = picture.imageRelationshipID,
-                      let relationship = picture.part.rels.relationship(withId: id),
-                      !relationship.isExternal, relationship.type == RelType.image,
-                      !relationship.target.isEmpty, image.contentType.hasPrefix("image/") else { return nil }
-            }
+            // Invalid image references — including media poster fallbacks — are
+            // diagnosed by the owner-aware collector; they must not export an
+            // unrelated or non-image part.
+            guard let id = picture.imageRelationshipID,
+                  let relationship = picture.part.rels.relationship(withId: id),
+                  !relationship.isExternal, relationship.type == RelType.image,
+                  !relationship.target.isEmpty, image.contentType.hasPrefix("image/") else { return nil }
             part = image
             kind = .image
         } else {

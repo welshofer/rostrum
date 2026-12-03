@@ -390,5 +390,85 @@ import Testing
         let mediaParts = deck.package.parts.keys.filter { $0.value.hasPrefix("/ppt/media/media") }
         #expect(mediaParts.count == 1)
     }
+
+    @Test func mediaFallbackImageRequiresValidInternalImageRelationship() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let mp4 = Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32])
+
+        // 1. Crafted broken-link media picture whose a:blip@r:embed points to slideLayout1.xml.
+        let crafted = try slide.shapes.addMedia(mp4, format: .mp4, frame: frame, poster: Self.png)
+        let brokenMediaRel = slide.part.rels.add(
+            type: RelType.video,
+            target: "https://example.invalid/missing.mp4",
+            isExternal: true
+        )
+        let layoutRel = try #require(slide.part.rels.first(ofType: RelType.slideLayout))
+        let craftedVideoFile = try #require(
+            crafted.element.firstChild(named: "p:nvPicPr")?
+                .firstChild(named: "p:nvPr")?
+                .firstChild(named: "a:videoFile")
+        )
+        craftedVideoFile[attribute: "r:link"] = brokenMediaRel
+        let craftedBlip = try #require(
+            crafted.element.firstChild(named: "p:blipFill")?.firstChild(named: "a:blip")
+        )
+        craftedBlip[attribute: "r:embed"] = layoutRel.rId
+
+        // 2. Crafted broken-link media picture with RelType.image pointing at an XML part (non-image content-type).
+        _ = deck.package.addPart(
+            uri: PackURI("/ppt/media/secret.xml"),
+            contentType: "application/xml",
+            blob: Data("<secret/>".utf8)
+        )
+        let fakeImageRel = slide.part.rels.add(type: RelType.image, target: "../media/secret.xml")
+        let craftedXML = try slide.shapes.addMedia(
+            Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x30]),
+            format: .mp4,
+            frame: frame,
+            poster: Self.png
+        )
+        let craftedXMLVideo = try #require(
+            craftedXML.element.firstChild(named: "p:nvPicPr")?
+                .firstChild(named: "p:nvPr")?
+                .firstChild(named: "a:videoFile")
+        )
+        craftedXMLVideo[attribute: "r:link"] = brokenMediaRel
+        let craftedXMLBlip = try #require(
+            craftedXML.element.firstChild(named: "p:blipFill")?.firstChild(named: "a:blip")
+        )
+        craftedXMLBlip[attribute: "r:embed"] = fakeImageRel
+
+        // 3. Control: broken-link media picture with a valid internal image/png poster fallback.
+        let validFallback = try slide.shapes.addMedia(
+            Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x31]),
+            format: .mp4,
+            frame: frame,
+            poster: Self.png
+        )
+        let validVideoFile = try #require(
+            validFallback.element.firstChild(named: "p:nvPicPr")?
+                .firstChild(named: "p:nvPr")?
+                .firstChild(named: "a:videoFile")
+        )
+        validVideoFile[attribute: "r:link"] = brokenMediaRel
+        slide.part.markDirty()
+
+        let assets = deck.outline().slides[0].assets
+        #expect(!assets.contains { $0.partName.contains("slideLayout") },
+                "media fallback must not export non-image OPC parts such as slideLayout1.xml")
+        #expect(!assets.contains { $0.partName.contains("secret.xml") },
+                "media fallback must not export non-image/* parts even under RelType.image")
+        #expect(assets.count == 1)
+        #expect(assets.first?.kind == .image)
+
+        let root = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try DeckExport.write(deck, to: root, named: "Deck")
+        #expect(summary.assetsWritten == 1)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("slide-01/slideLayout1.xml").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("slide-01/secret.xml").path))
+    }
 }
+
 
