@@ -196,17 +196,19 @@ public final class TemplateLayoutEngine {
                     failures.append("\(layout.name): cover text exceeds its placeholder"); continue
                 }
                 candidates.append(TemplateSlidePlan(layout: layout, title: titleSlot, textSlots: [], objectSlot: nil,
-                    pictureSlot: picture ? slots.first(where: { $0.type == "pic" }) : nil, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
+                    pictureSlot: picture ? slots.first(where: { $0.type == "pic" && $0.index != titleSlot.index }) : nil, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
                 continue
             }
-            let body = slots.filter { !$0.isTitle && ["body", "obj", "subTitle"].contains($0.type) }
+            var seenIndices: Set<Int> = [titleSlot.index]
+            let distinctSlots = slots.filter { !$0.isTitle && seenIndices.insert($0.index).inserted }
+            let body = distinctSlots.filter { ["body", "obj", "subTitle"].contains($0.type) }
                 .sorted { a, b in
                     guard let af = a.frame, let bf = b.frame else { return a.index < b.index }
                     return af.x == bf.x ? af.y < bf.y : af.x < bf.x
                 }
-            let objectSlot = object.flatMap { kind in slots.first { $0.type == kind } ?? body.first { $0.type == "obj" } }
+            let objectSlot = object.flatMap { kind in distinctSlots.first { $0.type == kind } ?? body.first { $0.type == "obj" } }
             if object != nil && objectSlot == nil { continue }
-            let pictureSlot = picture ? slots.first(where: { $0.type == "pic" }) : nil
+            let pictureSlot = picture ? distinctSlots.first { $0.type == "pic" && $0.index != objectSlot?.index } : nil
             let available = body.filter { $0.index != objectSlot?.index && $0.index != pictureSlot?.index }
             // A subtitle above a real content region is not a body column.
             let content = available.filter { $0.type != "subTitle" }
