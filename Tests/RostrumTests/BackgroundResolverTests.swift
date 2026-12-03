@@ -277,4 +277,41 @@ import Testing
 
         #expect(layout.effectiveBackgroundColor == Color("2A0E3F"))
     }
+
+    @Test func aLayoutRespectsItsColorMapOverrideAndMasterFallback() throws {
+        let deck = try Presentation()
+        deck.theme.setAccent(1, Color("112233"))
+        deck.theme.setAccent(2, Color("AA5500"))
+        let layout = try #require(deck.layouts.first)
+        let dom = try layout.part.dom()
+
+        let cSld = dom.getOrAddChild("p:cSld", beforeAnyOf: ["p:clrMapOvr", "p:timing"])
+        cSld.removeChildren(named: "p:bg")
+        cSld.children.insert(.element(try XML.parse(Data("""
+        <p:bg><p:bgPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></p:bgPr></p:bg>
+        """.utf8))), at: 0)
+
+        dom.removeChildren(named: "p:clrMapOvr")
+        dom.insertChild(try XML.parse(Data("""
+        <p:clrMapOvr><a:overrideClrMapping bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent2" accent2="accent1" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr>
+        """.utf8)), beforeAnyOf: ["p:transition", "p:timing", "p:hf", "p:extLst"])
+        layout.part.markDirty()
+
+        let slide = try deck.slides.add(clonedFrom: layout)
+        try slide.part.dom().removeChildren(named: "p:clrMapOvr")
+        slide.part.markDirty()
+        #expect(slide.effectiveBackgroundColor == Color("AA5500"))
+        #expect(layout.effectiveBackgroundColor == Color("AA5500"))
+        #expect(layout.effectiveBackgroundColor == slide.effectiveBackgroundColor)
+
+        // Switching back to masterClrMapping inherits the master color map (accent1 -> accent1).
+        dom.removeChildren(named: "p:clrMapOvr")
+        dom.insertChild(try XML.parse(Data("""
+        <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+        """.utf8)), beforeAnyOf: ["p:transition", "p:timing", "p:hf", "p:extLst"])
+        layout.part.markDirty()
+
+        #expect(layout.effectiveBackgroundColor == Color("112233"))
+        #expect(slide.effectiveBackgroundColor == Color("112233"))
+    }
 }

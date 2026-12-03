@@ -194,6 +194,8 @@ public extension SlideLayout {
 
     internal var resolvedTheme: Theme {
         let master = inheritanceParts.count > 1 ? inheritanceParts[1] : nil
+        let colorMap = (try? part.dom())?.firstChild(named: "p:clrMapOvr")?
+            .firstChild(named: "a:overrideClrMapping")
         let themePart: Part? = {
             if let master, let rel = master.rels.first(ofType: RelType.theme) {
                 return try? package.part(
@@ -201,7 +203,7 @@ public extension SlideLayout {
             }
             return package.parts[PackURI("/ppt/theme/theme1.xml")]
         }()
-        return Theme(part: themePart ?? part, master: master)
+        return Theme(part: themePart ?? part, master: master, colorMap: colorMap)
     }
 }
 
