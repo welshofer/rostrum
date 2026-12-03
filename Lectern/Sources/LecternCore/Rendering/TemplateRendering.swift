@@ -282,7 +282,10 @@ enum TemplateRendering {
         case .quadrant: return (.quadrant, (b.quadrants ?? []).map { StructuredItem($0.heading, detail: $0.detail) })
         case .diagram: return (StructuredKind(rawValue: b.diagram?.kind ?? "process") ?? .process,
                               (b.diagram?.items ?? []).map { StructuredItem($0) })
-        case .bands: return (.bands, (b.items ?? b.bullets?.map(\.text) ?? []).map { StructuredItem($0) })
+        case .bands:
+            let declared = b.items ?? []
+            let items = declared.isEmpty ? (b.bullets?.map(\.text) ?? []) : declared
+            return (.bands, items.map { StructuredItem($0) })
         default: return nil
         }
     }
