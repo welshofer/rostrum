@@ -231,6 +231,27 @@ enum XMLFastParser {
             return nil
         }
 
+        /// A raw quoted literal for an XML declaration pseudo-attribute. Per
+        /// XML 1.0 §2.8 / §4.3.3, entity and character references are forbidden
+        /// inside `<?xml ...?>`, so any `&` must decline to XMLParser.
+        private mutating func declarationValue() -> String? {
+            guard i < count, bytes[i] == 0x22 || bytes[i] == 0x27 else { return nil }
+            let quote = bytes[i]
+            i += 1
+            let start = i
+            while i < count {
+                let byte = bytes[i]
+                if byte == quote {
+                    let value = string(start, i)
+                    i += 1
+                    return value
+                }
+                if byte == 0x26 || byte == 0x3C || byte < 0x20 { return nil }
+                i += 1
+            }
+            return nil
+        }
+
         /// `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` in its
         /// usual spellings. Any other declaration is left to XMLParser.
         private mutating func declaration() -> Bool {
@@ -246,7 +267,7 @@ enum XMLFastParser {
                 i = end
                 guard i < count, bytes[i] == 0x3D else { return false }
                 i += 1
-                guard let value = attributeValue() else { return false }
+                guard let value = declarationValue() else { return false }
                 switch (name, seen.count) {
                 case ("version", 0): guard value == "1.0" else { return false }
                 case ("encoding", 1): guard value.lowercased() == "utf-8" else { return false }

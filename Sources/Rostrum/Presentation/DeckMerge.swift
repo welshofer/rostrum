@@ -31,6 +31,7 @@ final class SlideCopier {
     /// Running allocator for the shared sldMasterId/sldLayoutId id namespace
     /// (2147483648+), which must be globally unique across the presentation.
     private var _nextBigId: Int?
+    private var _usedBigIds: Set<Int> = []
 
     /// Extensions whose content type rides an extension-level Default (never an
     /// Override). XML parts are NOT here — slides/layouts/masters/charts/themes
@@ -186,32 +187,42 @@ final class SlideCopier {
     /// Allocate a fresh id in the sldMasterId/sldLayoutId namespace, unique
     /// across every master, layout, and the presentation's master list.
     func allocBigId() -> Int {
+        let validRange = 2_147_483_648...Int(UInt32.max)
         if _nextBigId == nil {
             // This namespace starts above ST_SlideId's ceiling and runs to
             // UINT_MAX. Ids are bounded on the way in: a file-supplied
-            // 9223372036854775807 would make the `+ 1` below an overflow trap.
-            let namespace = 2_147_483_647...Int(UInt32.max)
-            var maxId = namespace.lowerBound
+            // 9223372036854775807 would make arithmetic overflow.
+            var maxId = validRange.lowerBound - 1
             if let pres = try? destPresentation.dom(),
                let list = pres.firstChild(named: "p:sldMasterIdLst") {
                 for e in list.childElements {
-                    maxId = Swift.max(maxId, e.boundedInt("id", in: namespace) ?? 0)
-                }
-            }
-            for (uri, part) in dest.parts where uri.value.hasPrefix("/ppt/slideMasters/") {
-                if let list = try? part.dom().firstChild(named: "p:sldLayoutIdLst") {
-                    for e in list.childElements {
-                        maxId = Swift.max(maxId, e.boundedInt("id", in: namespace) ?? 0)
+                    if let id = e.boundedInt("id", in: validRange) {
+                        _usedBigIds.insert(id)
+                        maxId = Swift.max(maxId, id)
                     }
                 }
             }
-            // Saturate rather than trap: this allocator has no throwing path,
-            // and a deck that has genuinely exhausted the namespace is beyond
-            // anything a merge can repair.
-            _nextBigId = Swift.min(maxId, namespace.upperBound - 1) + 1
+            for part in dest.parts.values where part.contentType == ContentType.slideMaster {
+                if let list = try? part.dom().firstChild(named: "p:sldLayoutIdLst") {
+                    for e in list.childElements {
+                        if let id = e.boundedInt("id", in: validRange) {
+                            _usedBigIds.insert(id)
+                            maxId = Swift.max(maxId, id)
+                        }
+                    }
+                }
+            }
+            _nextBigId = maxId < validRange.upperBound ? maxId + 1 : validRange.lowerBound
         }
-        defer { _nextBigId! += 1 }
-        return _nextBigId!
+        let start = _nextBigId!
+        var candidate = start
+        while _usedBigIds.contains(candidate) {
+            candidate = candidate < validRange.upperBound ? candidate + 1 : validRange.lowerBound
+            if candidate == start { break }
+        }
+        _usedBigIds.insert(candidate)
+        _nextBigId = candidate < validRange.upperBound ? candidate + 1 : validRange.lowerBound
+        return candidate
     }
 
     // MARK: - Naming & content types

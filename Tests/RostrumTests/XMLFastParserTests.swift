@@ -117,6 +117,23 @@ import Testing
         #expect(XMLFastParser.parse(Data(allowed.utf8)) != nil)
     }
 
+    @Test func xmlDeclarationRejectsEntityAndCharacterReferences() {
+        let malformed = [
+            "<?xml version=\"1&#46;0\"?><a/>",
+            "<?xml version='1&#x2e;0'?><a/>",
+            "<?xml version=\"1.0\" encoding=\"utf&#45;8\"?><a/>",
+            "<?xml version=\"1.0\" standalone=\"&#121;es\"?><a/>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"n&#111;\"?><a/>",
+        ]
+        for document in malformed {
+            let data = Data(document.utf8)
+            #expect(XMLFastParser.parse(data) == nil, "fast parser accepted malformed declaration: \(document)")
+            #expect(throws: RostrumError.self, "parseDocument accepted malformed declaration: \(document)") {
+                _ = try XML.parseDocument(data)
+            }
+        }
+    }
+
     @Test func mutatedPartsNeverDisagreeWithTheReference() throws {
         // Deterministic mutations of real parts: whatever the fast parser
         // still accepts, XMLParser must accept and build identically.
