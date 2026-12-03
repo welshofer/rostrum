@@ -178,4 +178,28 @@ import Testing
         let lastGraphicFrameIndex = try #require(names.lastIndex(of: "p:graphicFrame"))
         #expect(lastGraphicFrameIndex < extLstIndex)
     }
+
+    @Test func failedChartInsertionLeavesNoOrphanPartsOrRelationships() throws {
+        let deck = try Presentation()
+        let corruptPart = deck.package.addPart(
+            uri: PackURI("/ppt/slides/slide99.xml"),
+            contentType: ContentType.slide,
+            blob: Data("<p:sld".utf8)
+        )
+        let shapes = ShapeCollection(part: corruptPart, package: deck.package)
+        let partsBefore = Set(deck.package.parts.keys)
+        let relsBefore = corruptPart.rels.items
+        let xlsxBefore = deck.package.contentTypes.defaults["xlsx"]
+
+        #expect(throws: RostrumError.self) {
+            try shapes.addChart(
+                .barClustered,
+                data: ChartData(categories: ["A", "B"], name: "S1", values: [1, 2]),
+                frame: Rect(x: .inches(1), y: .inches(1), width: .inches(4), height: .inches(3))
+            )
+        }
+        #expect(Set(deck.package.parts.keys) == partsBefore)
+        #expect(corruptPart.rels.items == relsBefore)
+        #expect(deck.package.contentTypes.defaults["xlsx"] == xlsxBefore)
+    }
 }

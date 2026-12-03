@@ -86,6 +86,10 @@ extension ShapeCollection {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
 
+        // Preflight slide DOM, shape ID, and target container before mutating the package.
+        let id = try Slide.nextShapeID(of: part)
+        let container = try mutableContainer()
+
         // Package-wide numbering for chart and workbook parts.
         var n = 1
         while package.parts[PackURI("/ppt/charts/chart\(n).xml")] != nil { n += 1 }
@@ -111,7 +115,6 @@ extension ShapeCollection {
             type: RelType.chart,
             target: part.uri.relativeReference(to: chartURI))
 
-        let id = try Slide.nextShapeID(of: part)
         let graphicFrame = XML.Element("p:graphicFrame")
         let nvPr = XML.Element("p:nvGraphicFramePr")
         nvPr.appendElement(XML.Element("p:cNvPr", attributes: [
@@ -142,7 +145,7 @@ extension ShapeCollection {
         graphic.appendElement(graphicData)
         graphicFrame.appendElement(graphic)
 
-        try appendShapeElement(graphicFrame)
+        container.insertChild(graphicFrame, beforeAnyOf: ["p:extLst"])
         part.markDirty()
         return Shape(element: graphicFrame, part: part)
     }

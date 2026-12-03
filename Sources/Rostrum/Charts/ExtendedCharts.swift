@@ -553,6 +553,10 @@ extension ShapeCollection {
             kind: kind, data: data, colors: colors, title: title, subtotals: subtotals)
         let workbookBytes = try ChartWorkbook.make(data: data)
 
+        // Preflight slide DOM, shape ID, and target container before mutating the package.
+        let id = try Slide.nextShapeID(of: part)
+        let container = try mutableContainer()
+
         let chartPart = package.addPart(
             uri: chartURI, contentType: ContentType.extendedChart, blob: chartBytes)
         package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
@@ -566,7 +570,6 @@ extension ShapeCollection {
             type: RelType.extendedChart,
             target: part.uri.relativeReference(to: chartURI))
 
-        let id = try Slide.nextShapeID(of: part)
         let graphicFrame = XML.Element("p:graphicFrame")
         let nvPr = XML.Element("p:nvGraphicFramePr")
         nvPr.appendElement(XML.Element("p:cNvPr", attributes: [
@@ -599,7 +602,7 @@ extension ShapeCollection {
         graphic.appendElement(graphicData)
         graphicFrame.appendElement(graphic)
 
-        try appendShapeElement(graphicFrame)
+        container.insertChild(graphicFrame, beforeAnyOf: ["p:extLst"])
         part.markDirty()
         return GraphicFrame(element: graphicFrame, part: part, package: package)
     }
