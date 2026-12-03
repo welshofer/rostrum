@@ -52,8 +52,15 @@ public extension KeyedDecodingContainer {
     /// The strict decode is still tried first; this only rescues the shape that
     /// would otherwise be thrown away.
     func decodeArray<T: Decodable>(_ type: [T].Type, forKey key: Key) throws -> [T] {
-        if let array = try? decode([T].self, forKey: key) { return array }
-        let embedded = try decode(String.self, forKey: key)
+        let arrayError: any Error
+        do {
+            return try decode([T].self, forKey: key)
+        } catch {
+            arrayError = error
+        }
+        guard let embedded = try? decode(String.self, forKey: key) else {
+            throw arrayError
+        }
         guard let data = embedded.data(using: .utf8) else {
             throw DecodingError.dataCorruptedError(
                 forKey: key, in: self, debugDescription: "\(key.stringValue) was not decodable text")

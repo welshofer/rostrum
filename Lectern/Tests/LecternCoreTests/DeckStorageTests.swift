@@ -119,6 +119,22 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: destination.path))
     }
 
+    @Test func migrationSkipsHiddenFilesAndPptxDirectoriesMatchingDeckLibrary() throws {
+        let root = tempDir(); defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("legacy", isDirectory: true)
+        let destination = root.appendingPathComponent("Documents/Lectern", isDirectory: true)
+        write("real.pptx", "deck", in: legacy)
+        write(".hidden.pptx", "hidden", in: legacy)
+        write(".lectern-rename-temp.pptx", "hop", in: legacy)
+        write("~$real.pptx", "lock", in: legacy)
+        try FileManager.default.createDirectory(
+            at: legacy.appendingPathComponent("folder.pptx"), withIntermediateDirectories: true)
+
+        #expect(DeckStorage.migrateDecks(from: legacy, to: destination) == 1)
+        #expect(names(in: destination) == ["real.pptx"])
+        #expect(names(in: legacy) == [".hidden.pptx", ".lectern-rename-temp.pptx", "~$real.pptx", "folder.pptx"])
+    }
+
     // MARK: - Diagnostics retention
 
     @Test func oldRejectedDraftsArePrunedAndRecentOnesKept() {

@@ -66,12 +66,10 @@ public enum DeckLibrary {
     /// that migrated but never appeared.
     public static func isDeck(_ url: URL) -> Bool {
         guard url.pathExtension.lowercased() == "pptx" else { return false }
-        // PowerPoint drops an owner file named `~$deck.pptx` beside a deck it
-        // has open. It carries the .pptx extension and is not hidden, so
-        // nothing else excludes it — and a real Decks folder had one, which
-        // would have listed as a 165-byte deck the user never made and cannot
-        // open.
-        return !url.lastPathComponent.hasPrefix("~$")
+        let name = url.lastPathComponent
+        // Dot-hidden files (including our own `.lectern-rename-*` temp hops) and
+        // PowerPoint's owner file `~$deck.pptx` carry `.pptx` but are not user decks.
+        return !name.hasPrefix(".") && !name.hasPrefix("~$")
     }
 
     /// Move a deck to the trash where that exists, so a mis-tap is recoverable,
@@ -194,11 +192,22 @@ public enum DeckLibrary {
     static func sanitizedName(_ proposed: String) -> String {
         let illegal = CharacterSet(charactersIn: "/:\\")
             .union(.controlCharacters)
-        return proposed
+        var name = proposed
             .components(separatedBy: illegal)
             .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            // A leading dot would hide the deck from the very list it is in.
-            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        while true {
+            let previous = name
+            name = name
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                // A leading dot would hide the deck from the very list it is in.
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // A leading `~$` would hide the deck as a PowerPoint owner lock file.
+            while name.hasPrefix("~$") {
+                name.removeFirst(2)
+            }
+            if name == previous { break }
+        }
+        return name
     }
 }

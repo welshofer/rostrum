@@ -27,6 +27,45 @@ struct LecternIRTests {
         #expect(deck.slides.first?.kind == .quote)
     }
 
+    @Test("a real slides array with a nested schema error reports the nested error rather than String typeMismatch")
+    func invalidSlideInsideRealArrayPreservesNestedDecodingError() throws {
+        // 1. Missing required key `id` inside slides[0].
+        let missingIdJSON = #"{"meta": {"title": "Q3"}, "slides": [{"layout": "title"}]}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(missingIdJSON.utf8))
+            Issue.record("expected DecodingError for missing slide id")
+        } catch let DecodingError.keyNotFound(key, context) {
+            #expect(key.stringValue == "id")
+            #expect(context.codingPath.map(\.stringValue).contains("slides"))
+        } catch {
+            Issue.record("expected DecodingError.keyNotFound(id), got \(error)")
+        }
+
+        // 2. Wrong nested field type (`body` as integer) inside slides[0].
+        let wrongBodyJSON = #"{"meta": {"title": "Q3"}, "slides": [{"id": "s1", "layout": "title", "body": 42}]}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(wrongBodyJSON.utf8))
+            Issue.record("expected DecodingError for wrong slide body type")
+        } catch let DecodingError.typeMismatch(_, context) {
+            let path = context.codingPath.map(\.stringValue)
+            #expect(path.contains("slides"))
+            #expect(path.contains("body"), "expected nested body path, got \(path)")
+        } catch {
+            Issue.record("expected nested DecodingError.typeMismatch on body, got \(error)")
+        }
+
+        // 3. Malformed double-encoded stringified slides array still emits the quoted-string diagnostic.
+        let malformedStringJSON = #"{"meta": {"title": "Q3"}, "slides": "[{\"id\": bad}]"}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(malformedStringJSON.utf8))
+            Issue.record("expected DecodingError.dataCorrupted for malformed stringified slides")
+        } catch let DecodingError.dataCorrupted(context) {
+            #expect(context.debugDescription.contains("real JSON array"))
+        } catch {
+            Issue.record("expected DecodingError.dataCorrupted, got \(error)")
+        }
+    }
+
     @Test("every known layout name round-trips")
     func vocabulary() {
         for kind in SlideLayoutKind.knownCases { #expect(SlideLayoutKind(kind.name) == kind) }

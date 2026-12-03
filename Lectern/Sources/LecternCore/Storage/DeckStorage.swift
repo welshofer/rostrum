@@ -97,9 +97,15 @@ public enum DeckStorage {
     public static func migrateDecks(from legacy: URL, to destination: URL,
                                     fileManager: FileManager = .default) -> Int {
         guard legacy.standardizedFileURL != destination.standardizedFileURL else { return 0 }
+        let keys: [URLResourceKey] = [.isRegularFileKey]
         guard let contents = try? fileManager.contentsOfDirectory(
-            at: legacy, includingPropertiesForKeys: nil) else { return 0 }
-        let decks = contents.filter(DeckLibrary.isDeck)
+            at: legacy, includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { return 0 }
+        let decks = contents.filter { url in
+            guard DeckLibrary.isDeck(url) else { return false }
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            return values?.isRegularFile != false
+        }
         guard !decks.isEmpty else { return 0 }
 
         guard (try? fileManager.createDirectory(

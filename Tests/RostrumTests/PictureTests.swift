@@ -60,6 +60,97 @@ private enum Fixture {
         #expect(ImageSniffer.sniff(Data([1, 2, 3, 4])) == nil)
         #expect(ImageSniffer.sniff(Data()) == nil)
     }
+
+    @Test func largeHeadersRepeatedJPEGFFAndSignedBMPDPI() throws {
+        func be16(_ v: Int) -> [UInt8] { [UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+        func be32(_ v: Int) -> [UInt8] {
+            [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+        }
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)] }
+        func le32(_ v: UInt32) -> [UInt8] {
+            [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
+        }
+
+        // 1. JPEG with >64 KiB APP2 segments, TEM standalone marker (0x01), and repeated 0xFF fill bytes before SOF0.
+        var jpeg: [UInt8] = [0xFF, 0xD8]
+        jpeg += [0xFF, 0xE0, 0x00, 0x10]
+        jpeg += Array("JFIF\0".utf8)
+        jpeg += [1, 1, 1, 0, 150, 0, 150, 0, 0]
+        let pad40k = [UInt8](repeating: 0x11, count: 40_000)
+        for _ in 0..<2 {
+            jpeg += [0xFF, 0xE2]
+            jpeg += be16(40_002)
+            jpeg += pad40k
+        }
+        jpeg += [0xFF, 0x01] // standalone TEM marker
+        jpeg += [0xFF, 0xFF, 0xFF, 0xC0, 0x00, 0x0B, 8]
+        jpeg += be16(240)
+        jpeg += be16(320)
+        jpeg += [1, 1, 0x11, 0, 0xFF, 0xD9]
+        let jpegInfo = try #require(ImageSniffer.sniff(Data(jpeg)))
+        #expect(jpegInfo.format == .jpeg)
+        #expect(jpegInfo.pixelWidth == 320 && jpegInfo.pixelHeight == 240)
+        #expect(jpegInfo.dpiX == 150 && jpegInfo.dpiY == 150)
+
+        // JPEG hitting SOS before SOF must return nil cleanly.
+        let sosBeforeSOF = Data([0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 10, 0, 10, 1])
+        #expect(ImageSniffer.sniff(sosBeforeSOF) == nil)
+
+        // 2. TIFF whose IFD sits past 64 KiB (at byte offset 70_000).
+        let ifdOffset = 70_000
+        var tiff = [UInt8](repeating: 0, count: ifdOffset + 2 + 2 * 12)
+        tiff[0] = 0x49; tiff[1] = 0x49; tiff[2] = 0x2A; tiff[3] = 0x00
+        tiff.replaceSubrange(4..<8, with: le32(UInt32(ifdOffset)))
+        tiff.replaceSubrange(ifdOffset..<(ifdOffset + 2), with: le16(2))
+        // Entry 0: tag 256 (ImageWidth), type 4 (LONG), count 1, value 640
+        var entry0: [UInt8] = []
+        entry0 += le16(256); entry0 += le16(4); entry0 += le32(1); entry0 += le32(640)
+        let e0 = ifdOffset + 2
+        tiff.replaceSubrange(e0..<(e0 + 12), with: entry0)
+        // Entry 1: tag 257 (ImageLength), type 3 (SHORT), count 1, value 480
+        var entry1: [UInt8] = []
+        entry1 += le16(257); entry1 += le16(3); entry1 += le32(1); entry1 += le16(480); entry1 += [0, 0]
+        let e1 = e0 + 12
+        tiff.replaceSubrange(e1..<(e1 + 12), with: entry1)
+        let tiffInfo = try #require(ImageSniffer.sniff(Data(tiff)))
+        #expect(tiffInfo.format == .tiff)
+        #expect(tiffInfo.pixelWidth == 640 && tiffInfo.pixelHeight == 480)
+
+        // 3. BMP with signed negative DPI (-1 = 0xFFFFFFFF) falls back to 72 DPI with positive nativeSize.
+        var negBMP = [UInt8](repeating: 0, count: 54)
+        negBMP[0] = 0x42; negBMP[1] = 0x4D
+        negBMP.replaceSubrange(14..<18, with: le32(40)) // BITMAPINFOHEADER
+        negBMP.replaceSubrange(18..<22, with: le32(100))
+        negBMP.replaceSubrange(22..<26, with: le32(50))
+        negBMP.replaceSubrange(38..<42, with: le32(UInt32(bitPattern: Int32(-1))))
+        negBMP.replaceSubrange(42..<46, with: le32(UInt32(bitPattern: Int32(-1))))
+        let negBMPInfo = try #require(ImageSniffer.sniff(Data(negBMP)))
+        #expect(negBMPInfo.format == .bmp)
+        #expect(negBMPInfo.pixelWidth == 100 && negBMPInfo.pixelHeight == 50)
+        #expect(negBMPInfo.dpiX == 72 && negBMPInfo.dpiY == 72)
+        #expect(negBMPInfo.nativeSize.width > .zero && negBMPInfo.nativeSize.height > .zero)
+
+        // Control: BMP with valid positive DPI (~96 DPI = 3780 px/m) still computes ~96 DPI.
+        var posBMP = negBMP
+        posBMP.replaceSubrange(38..<42, with: le32(3780))
+        posBMP.replaceSubrange(42..<46, with: le32(3780))
+        let posBMPInfo = try #require(ImageSniffer.sniff(Data(posBMP)))
+        #expect(abs(posBMPInfo.dpiX - 96.0) < 0.5 && abs(posBMPInfo.dpiY - 96.0) < 0.5)
+
+        // 4. PNG with pHYs chunk located past 64 KiB after a 70 KiB iCCP chunk.
+        var png: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        png += be32(13); png += Array("IHDR".utf8); png += be32(40); png += be32(30)
+        png += [8, 6, 0, 0, 0]; png += be32(0)
+        png += be32(70_000); png += Array("iCCP".utf8)
+        png += [UInt8](repeating: 0, count: 70_000); png += be32(0)
+        let ppm144 = Int((144.0 / 0.0254).rounded())
+        png += be32(9); png += Array("pHYs".utf8); png += be32(ppm144); png += be32(ppm144)
+        png += [1]; png += be32(0)
+        png += be32(0); png += Array("IEND".utf8); png += be32(0)
+        let pngInfo = try #require(ImageSniffer.sniff(Data(png)))
+        #expect(pngInfo.format == .png)
+        #expect(abs(pngInfo.dpiX - 144.0) < 1.0 && abs(pngInfo.dpiY - 144.0) < 1.0)
+    }
 }
 
 @Suite struct PictureTests {
