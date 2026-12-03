@@ -689,4 +689,35 @@ struct XMLTests {
         #expect(shared.serialized() == "<shared>keep me</shared>")
     }
 
+    @Test func neutralizingDatalessInstructionsHandlesLargeCommentsAndCDATA() throws {
+        let commentBody = String(repeating: "a", count: 250_000) + "<?fake?>" + String(repeating: "b", count: 10_000)
+        let cdataBody = String(repeating: "c", count: 250_000) + "<?fake?>" + String(repeating: "d", count: 10_000)
+        let noPI = Data("<a><!--\(commentBody)--><![CDATA[\(cdataBody)]]></a>".utf8)
+        #expect(XML.neutralizingDatalessInstructions(noPI) == nil)
+        let parsedNoPI = try XML.parseDocument(noPI)
+        #expect(parsedNoPI.root.name == "a")
+        #expect(parsedNoPI.root.children.count == 2)
+
+        // With no `<?` anywhere in the payload, fast-exit must also return nil.
+        let noQuestionMark = Data("<a><!--\(String(repeating: "x", count: 250_000))--></a>".utf8)
+        #expect(XML.neutralizingDatalessInstructions(noQuestionMark) == nil)
+
+        // Adding a real dataless PI outside comment/CDATA must neutralize ONLY
+        // the real PI and leave the embedded fake PIs inside comment/CDATA verbatim.
+        let withPI = Data("<a><!--\(commentBody)--><?pi?><![CDATA[\(cdataBody)]]></a>".utf8)
+        let rewritten = try #require(XML.neutralizingDatalessInstructions(withPI))
+        let rewrittenText = String(decoding: rewritten.data, as: UTF8.self)
+        #expect(rewrittenText.contains("<!--\(commentBody)-->"))
+        #expect(rewrittenText.contains("<![CDATA[\(cdataBody)]]>"))
+        #expect(rewrittenText.contains("<?pi \(rewritten.token)?>"))
+        let parsedWithPI = try XML.parseDocument(withPI)
+        let hasDatalessPI = parsedWithPI.root.children.contains { node in
+            if case .processingInstruction(let target, let data) = node {
+                return target == "pi" && data == nil
+            }
+            return false
+        }
+        #expect(hasDatalessPI)
+    }
+
 }

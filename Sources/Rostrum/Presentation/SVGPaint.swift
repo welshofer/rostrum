@@ -50,10 +50,11 @@ struct SVGPaint {
     static func radialGradientAttributes(_ path: XML.Element?) -> String {
         guard let fillToRect = path?.firstChild(named: "a:fillToRect")
             ?? path?.firstChild(named: "a:path")?.firstChild(named: "a:fillToRect") else { return "" }
-        let l = Double(fillToRect.boundedInt("l", in: -100_000...200_000) ?? 50_000) / 100_000
-        let t = Double(fillToRect.boundedInt("t", in: -100_000...200_000) ?? 50_000) / 100_000
-        let r = Double(fillToRect.boundedInt("r", in: -100_000...200_000) ?? 50_000) / 100_000
-        let b = Double(fillToRect.boundedInt("b", in: -100_000...200_000) ?? 50_000) / 100_000
+        // Per ECMA-376 Part 1 §20.1.8.30 (CT_RelativeRect), omitted edges default to 0.
+        let l = Double(fillToRect.boundedInt("l", in: -100_000...200_000) ?? 0) / 100_000
+        let t = Double(fillToRect.boundedInt("t", in: -100_000...200_000) ?? 0) / 100_000
+        let r = Double(fillToRect.boundedInt("r", in: -100_000...200_000) ?? 0) / 100_000
+        let b = Double(fillToRect.boundedInt("b", in: -100_000...200_000) ?? 0) / 100_000
         let fx = (l + (1 - r)) / 2
         let fy = (t + (1 - b)) / 2
         if abs(fx - 0.5) < 1e-6 && abs(fy - 0.5) < 1e-6 { return "" }
