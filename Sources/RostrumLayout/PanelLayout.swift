@@ -29,8 +29,10 @@ public enum PanelLayout {
         return (0..<count).map { index in
             let column = index % columns
             let row = index / columns
-            return Rect(x: region.x + EMU(column * (cellWidth + gapEMU)),
-                        y: region.y + EMU(row * (cellHeight + gapEMU)),
+            let xOffset = column == 0 ? 0 : column * (cellWidth + gapEMU)
+            let yOffset = row == 0 ? 0 : row * (cellHeight + gapEMU)
+            return Rect(x: region.x + EMU(xOffset),
+                        y: region.y + EMU(yOffset),
                         width: EMU(cellWidth), height: EMU(cellHeight))
         }
     }
