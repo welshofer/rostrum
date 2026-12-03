@@ -174,4 +174,116 @@ import Testing
             #expect(saved.columnWidths == accepted.columnWidths)
         }
     }
+
+    @Test func pinnedColumnsAndInvalidReceiversAreNotStarvedInWideTables() throws {
+        // Case 1: 4 columns pinned at bounds.minimum with large spare width must not
+        // crowd out a movable 5th donor that can transfer width to a crowded 6th column.
+        do {
+            let deck = try fixture()
+            let slide = try deck.slides[0]
+            let table = try slide.shapes.addTable(
+                rows: 4, columns: 6,
+                frame: Rect(x: .zero, y: .zero, width: .points(810), height: .points(200))
+            )
+            let rows: [[String]] = [
+                ["A", "B", "C", "D", "Header label", "Notes"],
+                ["1", "2", "3", "4", "Alpha beta gamma", "Detailed multi-word observation requiring extra width to stop excessive wrapping across lines."],
+                ["1", "2", "3", "4", "Alpha beta gamma", "Another detailed multi-word observation requiring extra width to stop excessive wrapping across lines."],
+                ["1", "2", "3", "4", "Alpha beta gamma", "Third detailed multi-word observation requiring extra width to stop excessive wrapping across lines."],
+            ]
+            table.setLayoutContents(rows, font: "DejaVu Sans", size: 14)
+            let initial: [EMU] = [
+                .points(150), .points(150), .points(150), .points(150), .points(150), .points(60),
+            ]
+            let constraints: [TableColumnConstraint] = [
+                .init(minimum: .points(150)),
+                .init(minimum: .points(150)),
+                .init(minimum: .points(150)),
+                .init(minimum: .points(150)),
+                .init(minimum: .points(40)),
+                .init(minimum: .points(40)),
+            ]
+            let baseline = try TableLayoutEngine(presentation: deck).plan(
+                table, columnWidths: initial, minimumRowHeight: .points(30), theme: deck.theme
+            )
+            let optimized = try TableColumnOptimizer(
+                presentation: deck, table: table, theme: deck.theme,
+                pagination: false, availableHeight: nil
+            ).plan(initial: initial, constraints: constraints)
+            #expect(optimized.columnWidths[5] > initial[5])
+            #expect(optimized.columnWidths[4] < initial[4])
+            #expect(optimized.totalHeight < baseline.totalHeight)
+        }
+
+        // Case 2: 4 valid tall columns pinned at bounds.maximum must not crowd out
+        // a movable 6th receiver column when the donor fills its initial width.
+        do {
+            let deck = try fixture()
+            let slide = try deck.slides[0]
+            let table = try slide.shapes.addTable(
+                rows: 3, columns: 6,
+                frame: Rect(x: .zero, y: .zero, width: .points(530), height: .points(200))
+            )
+            let veryTall = "Repeated wrapped words fill many vertical lines inside this pinned column so its pressure stays highest across the table."
+            let medium = "Alpha beta gamma"
+            let rows: [[String]] = [
+                [veryTall, veryTall, veryTall, veryTall, medium, "X"],
+                ["1", "1", "1", "1", "1", "Detailed wrapped text needing extra width here."],
+                ["1", "1", "1", "1", "1", "More detailed wrapped text needing extra width."],
+            ]
+            table.setLayoutContents(rows, font: "DejaVu Sans", size: 14)
+            let initial: [EMU] = [
+                .points(80), .points(80), .points(80), .points(80), .points(150), .points(60),
+            ]
+            let constraints: [TableColumnConstraint] = [
+                .init(minimum: .points(80), maximum: .points(80)),
+                .init(minimum: .points(80), maximum: .points(80)),
+                .init(minimum: .points(80), maximum: .points(80)),
+                .init(minimum: .points(80), maximum: .points(80)),
+                .init(minimum: .points(40)),
+                .init(minimum: .points(40)),
+            ]
+            let baseline = try TableLayoutEngine(presentation: deck).plan(
+                table, columnWidths: initial, minimumRowHeight: .points(30), theme: deck.theme
+            )
+            let optimized = try TableColumnOptimizer(
+                presentation: deck, table: table, theme: deck.theme,
+                pagination: false, availableHeight: nil
+            ).plan(initial: initial, constraints: constraints)
+            #expect(optimized.columnWidths[5] > initial[5] + .points(20))
+            #expect(optimized.totalHeight < baseline.totalHeight)
+        }
+
+        // Case 3: 4 unpinned valid tall columns must not crowd out an invalid 6th column
+        // whose single-line nowrap cell overflows horizontally (lower height pressure, but invalid).
+        do {
+            let deck = try fixture()
+            let slide = try deck.slides[0]
+            let table = try slide.shapes.addTable(
+                rows: 2, columns: 6,
+                frame: Rect(x: .zero, y: .zero, width: .points(550), height: .points(200))
+            )
+            let tall = "Repeated wrapped words fill many vertical lines inside this valid column."
+            let rows: [[String]] = [
+                ["H0", "H1", "H2", "H3", "Donor", "Code"],
+                [tall, tall, tall, tall, "Alpha beta gamma delta", "CODE-123"],
+            ]
+            table.setLayoutContents(rows, font: "DejaVu Sans", size: 14)
+            try table.cell(1, 5).tc.firstChild(named: "a:txBody")?.firstChild(named: "a:bodyPr")?[attribute: "wrap"] = "none"
+            let initial: [EMU] = [
+                .points(80), .points(80), .points(80), .points(80), .points(180), .points(50),
+            ]
+            let constraints: [TableColumnConstraint] = Array(repeating: .init(minimum: .points(40)), count: 6)
+            let baseline = try TableLayoutEngine(presentation: deck).plan(
+                table, columnWidths: initial, minimumRowHeight: .points(30), theme: deck.theme
+            )
+            #expect(!baseline.fits)
+            let optimized = try TableColumnOptimizer(
+                presentation: deck, table: table, theme: deck.theme,
+                pagination: false, availableHeight: nil
+            ).plan(initial: initial, constraints: constraints)
+            #expect(optimized.fits)
+            #expect(optimized.columnWidths[5] > initial[5])
+        }
+    }
 }
