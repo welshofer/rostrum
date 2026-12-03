@@ -147,4 +147,34 @@ import Rostrum
         #expect(result.schemaIssues.isEmpty)
         #expect(result.droppedContent.isEmpty)
     }
+
+    @Test func recordWarningsMatchDeduplicatedDiagnosticsMessages() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let relationship = try #require(slide.part.rels.first(ofType: RelType.slideLayout))
+        slide.part.rels.remove(rId: relationship.rId)
+        var previews = DeckPreviews()
+        previews.append(slideAt: 0, from: deck)
+
+        let record = try #require(previews.records.first)
+        let diagnostics = try #require(previews.diagnostics.first)
+        #expect(record.warnings == diagnostics.messages)
+        #expect(record.warnings == ["The slide layout could not be loaded; its content is missing from this preview."])
+
+        let duplicated = SlidePreviewDiagnostics(
+            slideNumber: 1,
+            problems: SlideRenderProblems(
+                layoutUnresolved: true,
+                unsupportedContent: [
+                    "Custom preview limit",
+                    "Custom preview limit",
+                    "The slide layout could not be loaded; its content is missing from this preview.",
+                ]
+            )
+        )
+        #expect(duplicated.messages == [
+            "The slide layout could not be loaded; its content is missing from this preview.",
+            "Custom preview limit",
+        ])
+    }
 }
