@@ -47,6 +47,28 @@ public extension Presentation {
         guard slide.package === package, let master = slide.master else {
             throw RostrumError.packageInvalid("The slide must belong to this deck and have a master.")
         }
+        // Preflight all throwing DOM reads and global ID allocation before
+        // mutating the package, master relationships, or slide XML.
+        let masterDOM = try master.part.dom()
+        let presentationDOM = try presentationPart.dom()
+        let slideCSld = try slide.cSld()
+        let slideSpTree = try slide.spTree()
+        var used = Set<UInt32>(
+            (presentationDOM.firstChild(named: "p:sldMasterIdLst")?.childElements ?? [])
+                .compactMap { UInt32($0[attribute: "id"] ?? "") }
+        )
+        for existingMaster in slideMasters {
+            let dom = existingMaster.part === master.part ? masterDOM : (try? existingMaster.part.dom())
+            for child in dom?.firstChild(named: "p:sldLayoutIdLst")?.childElements ?? [] {
+                if let existingID = UInt32(child[attribute: "id"] ?? "") {
+                    used.insert(existingID)
+                }
+            }
+        }
+        var id: UInt32 = 2_147_483_649
+        while used.contains(id), id < UInt32.max { id += 1 }
+        guard !used.contains(id) else { throw RostrumError.packageInvalid("No layout IDs available.") }
+
         var number = 1
         while package.parts[PackURI("/ppt/slideLayouts/slideLayout\(number).xml")] != nil { number += 1 }
         let uri = PackURI("/ppt/slideLayouts/slideLayout\(number).xml")
@@ -57,10 +79,10 @@ public extension Presentation {
         let common = try Slide.cSld(of: layoutPart)
         common[attribute: "name"] = name
         let tree = try Slide.spTree(of: layoutPart)
-        if let background = try slide.cSld().firstChild(named: "p:bg"),
+        if let background = slideCSld.firstChild(named: "p:bg"),
            background.firstChild(named: "p:bgPr")?.firstChild(named: "a:blipFill") == nil {
             common.children.insert(.element(background.deepCopy()), at: 0)
-            try slide.cSld().removeChild(background)
+            slideCSld.removeChild(background)
         }
         var index = 1
         for shape in slide.shapes.all {
@@ -84,7 +106,7 @@ public extension Presentation {
                 }
                 if !hasRelationship(shape.element) {
                     tree.appendElement(shape.element.deepCopy())
-                    try slide.spTree().removeChild(shape.element)
+                    slideSpTree.removeChild(shape.element)
                 }
                 continue
             }
@@ -129,7 +151,8 @@ public extension Presentation {
                         if latin[attribute: "typeface"] == style.headingFont { latin[attribute: "typeface"] = "+mj-lt" }
                         else if latin[attribute: "typeface"] == style.bodyFont { latin[attribute: "typeface"] = "+mn-lt" }
                     }
-                    p.removeChildren(named: "a:defRPr"); p.appendElement(defaults)
+                    p.removeChildren(named: "a:defRPr")
+                    p.insertChild(defaults, beforeAnyOf: ["a:extLst"])
                 }
                 list.removeChildren(named: p.name); list.appendElement(p)
             }
@@ -164,14 +187,7 @@ public extension Presentation {
         }
         layoutPart.rels.add(type: RelType.slideMaster, target: uri.relativeReference(to: master.part.uri))
         let rId = master.part.rels.add(type: RelType.slideLayout, target: master.part.uri.relativeReference(to: uri))
-        let list = try master.part.dom().getOrAddChild("p:sldLayoutIdLst", beforeAnyOf: ["p:transition", "p:timing", "p:hf", "p:txStyles", "p:extLst"])
-        let used = Set(slideMasters.flatMap { master in
-            ((try? master.part.dom())?.firstChild(named: "p:sldLayoutIdLst")?.childElements ?? [])
-                .compactMap { UInt32($0[attribute: "id"] ?? "") }
-        })
-        var id: UInt32 = 2_147_483_649
-        while used.contains(id), id < UInt32.max { id += 1 }
-        guard !used.contains(id) else { throw RostrumError.packageInvalid("No layout IDs available.") }
+        let list = masterDOM.getOrAddChild("p:sldLayoutIdLst", beforeAnyOf: ["p:transition", "p:timing", "p:hf", "p:txStyles", "p:extLst"])
         list.appendElement(XML.Element("p:sldLayoutId", attributes: [("id", String(id)), ("r:id", rId)]))
         for rel in slide.part.rels.all(ofType: RelType.slideLayout) { slide.part.rels.remove(rId: rel.rId) }
         slide.part.rels.add(type: RelType.slideLayout, target: slide.part.uri.relativeReference(to: uri))
