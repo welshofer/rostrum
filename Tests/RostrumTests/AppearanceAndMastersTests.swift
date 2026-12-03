@@ -92,6 +92,54 @@ import Testing
         #expect(try readTable.cell(0, 0).fill == .solid(Color("18A999"), alpha: 1))
         #expect(try readTable.cell(1, 1).fill == nil)
     }
+
+    @Test func gradientFillUsesECMA376ZeroDefaultsForOmittedAngleAndFillToRectEdges() throws {
+        let deck = try Presentation()
+        let shapes = try deck.slides[0].shapes
+        let stops = """
+        <a:gsLst>
+          <a:gs pos="0"><a:srgbClr val="112233"/></a:gs>
+          <a:gs pos="100000"><a:srgbClr val="AABBCC"/></a:gs>
+        </a:gsLst>
+        """
+        func shapeWithGrad(_ inner: String) throws -> Shape {
+            let s = try shapes.addShape(.rectangle, frame: frame, fill: .none)
+            let spPr = try #require(s.element.firstChild(named: "p:spPr"))
+            for name in Fill.choiceNames { spPr.removeChildren(named: name) }
+            spPr.insertChild(try XML.parse(Data("<a:gradFill>\(stops)\(inner)</a:gradFill>".utf8)),
+                             beforeAnyOf: ["a:ln", "a:effectLst", "a:scene3d", "a:sp3d", "a:extLst"])
+            return s
+        }
+
+        let omittedLinAng = try shapeWithGrad("<a:lin scaled=\"1\"/>")
+        let omittedLin = try shapeWithGrad("")
+        let cornerRadial = try shapeWithGrad("<a:path path=\"circle\"><a:fillToRect r=\"100000\" b=\"100000\"/></a:path>")
+        let emptyFillToRect = try shapeWithGrad("<a:path path=\"circle\"><a:fillToRect/></a:path>")
+        let absentFillToRect = try shapeWithGrad("<a:path path=\"circle\"/>")
+
+        let g1 = try #require(omittedLinAng.gradientFill)
+        #expect(!g1.isRadial)
+        #expect(g1.angleDegrees == 0.0)
+
+        let g2 = try #require(omittedLin.gradientFill)
+        #expect(!g2.isRadial)
+        #expect(g2.angleDegrees == 0.0)
+
+        let g3 = try #require(cornerRadial.gradientFill)
+        #expect(g3.isRadial)
+        #expect(g3.focalCenterX == 0.0)
+        #expect(g3.focalCenterY == 0.0)
+
+        let g4 = try #require(emptyFillToRect.gradientFill)
+        #expect(g4.isRadial)
+        #expect(g4.focalCenterX == 0.5)
+        #expect(g4.focalCenterY == 0.5)
+
+        let g5 = try #require(absentFillToRect.gradientFill)
+        #expect(g5.isRadial)
+        #expect(g5.focalCenterX == nil)
+        #expect(g5.focalCenterY == nil)
+    }
 }
 
 @Suite struct SlideMasterTests {

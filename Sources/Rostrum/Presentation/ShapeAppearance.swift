@@ -155,16 +155,20 @@ public extension Shape {
             }
         guard stops.count >= 2 else { return nil }
         if let path = grad.firstChild(named: "a:path") {
-            let rect = path.firstChild(named: "a:fillToRect")
-            let l = rect?.boundedInt("l", in: -100_000...200_000).map { Double($0) / 100_000.0 }
-            let r = rect?.boundedInt("r", in: -100_000...200_000).map { Double($0) / 100_000.0 }
-            let t = rect?.boundedInt("t", in: -100_000...200_000).map { Double($0) / 100_000.0 }
-            let b = rect?.boundedInt("b", in: -100_000...200_000).map { Double($0) / 100_000.0 }
-            let fx = (l != nil && r != nil) ? ((l! + (1.0 - r!)) * 0.5) : l
-            let fy = (t != nil && b != nil) ? ((t! + (1.0 - b!)) * 0.5) : t
-            return GradientFill(stops: stops, isRadial: true, focalCenterX: fx, focalCenterY: fy)
+            if let rect = path.firstChild(named: "a:fillToRect") {
+                // Per ECMA-376 Part 1 §20.1.8.30 (CT_RelativeRect), omitted edges default to 0.
+                let l = Double(rect.boundedInt("l", in: -100_000...200_000) ?? 0) / 100_000.0
+                let r = Double(rect.boundedInt("r", in: -100_000...200_000) ?? 0) / 100_000.0
+                let t = Double(rect.boundedInt("t", in: -100_000...200_000) ?? 0) / 100_000.0
+                let b = Double(rect.boundedInt("b", in: -100_000...200_000) ?? 0) / 100_000.0
+                let fx = (l + (1.0 - r)) * 0.5
+                let fy = (t + (1.0 - b)) * 0.5
+                return GradientFill(stops: stops, isRadial: true, focalCenterX: fx, focalCenterY: fy)
+            }
+            return GradientFill(stops: stops, isRadial: true)
         }
-        let ang = Double(grad.firstChild(named: "a:lin")?.boundedInt("ang", in: 0...21_600_000) ?? 5_400_000) / 60_000.0
+        // Per ECMA-376 Part 1 §20.1.8.41 (CT_LinearShadeProperties), omitted ang defaults to 0.
+        let ang = Double(grad.firstChild(named: "a:lin")?.boundedInt("ang", in: 0...21_600_000) ?? 0) / 60_000.0
         return GradientFill(stops: stops, angleDegrees: ang, isRadial: false)
     }
 
