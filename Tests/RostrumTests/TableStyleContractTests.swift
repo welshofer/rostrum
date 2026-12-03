@@ -139,4 +139,39 @@ import Testing
         try copied.cell(1, 1).setFill(.image(png))
         #expect(reopened.package.parts.keys.filter { $0.value.hasPrefix("/ppt/media/") }.count == 1)
     }
+
+    @Test func fontRefNonePreservesInheritedFontWhileMajorAndMinorResolveThemeFonts() throws {
+        let deck = try Presentation()
+        let majorFont = try #require(deck.theme.majorFont)
+        let minorFont = try #require(deck.theme.minorFont)
+        #expect(majorFont != "Georgia" && minorFont != "Georgia")
+
+        let table = try deck.slides[0].shapes.addTable(rows: 3, columns: 2,
+            frame: Rect(x: EMU(0), y: EMU(0), width: EMU(3_000_000), height: EMU(1_500_000)))
+        table.clearBuiltInStyle()
+        table.firstRowHeader = true
+        table.lastRowFooter = true
+        table.firstColumnHeader = true
+
+        let customStyle = """
+        <a:tblStyle xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" styleId="{22222222-3333-4444-5555-666666666666}" styleName="FontRefContract">
+          <a:wholeTbl><a:tcTxStyle><a:font><a:latin typeface="Georgia"/></a:font></a:tcTxStyle></a:wholeTbl>
+          <a:firstRow><a:tcTxStyle b="on"><a:fontRef idx="none"/></a:tcTxStyle></a:firstRow>
+          <a:lastRow><a:tcTxStyle><a:fontRef idx="major"/></a:tcTxStyle></a:lastRow>
+          <a:firstCol><a:tcTxStyle><a:fontRef idx="minor"/></a:tcTxStyle></a:firstCol>
+        </a:tblStyle>
+        """
+        try table.setStyleDefinition(XML.parse(Data(customStyle.utf8)))
+        let resolver = TableStyleResolver(table: table, theme: deck.theme)
+
+        let headerText = resolver.effective(row: 0, column: 1).text
+        #expect(headerText.firstChild(named: "a:latin")?[attribute: "typeface"] == "Georgia")
+        #expect(headerText[attribute: "b"] == "1")
+
+        let totalText = resolver.effective(row: 2, column: 1).text
+        #expect(totalText.firstChild(named: "a:latin")?[attribute: "typeface"] == majorFont)
+
+        let firstColText = resolver.effective(row: 1, column: 0).text
+        #expect(firstColText.firstChild(named: "a:latin")?[attribute: "typeface"] == minorFont)
+    }
 }

@@ -568,7 +568,12 @@ public struct TableStyleResolver {
         if let font = source.firstChild(named: "a:font") {
             for child in font.childElements { target.removeChildren(named: child.name); target.appendElement(child.deepCopy()) }
         } else if let font = source.firstChild(named: "a:fontRef"), let index = font[attribute: "idx"] {
-            let name = index == "major" ? theme.majorFont : theme.minorFont
+            let name: String?
+            switch index {
+            case "major": name = theme.majorFont
+            case "minor": name = theme.minorFont
+            default: name = nil
+            }
             if let name { target.removeChildren(named: "a:latin"); target.appendElement(XML.Element("a:latin", attributes: [("typeface", name)])) }
         }
     }
