@@ -42,7 +42,16 @@ public enum ColorTransform: Hashable, Sendable {
         }
     }
     var element: XML.Element {
-        XML.Element("a:\(name)", attributes: [("val", String(Int((fraction * 100_000).rounded())))])
+        let clamped: Double
+        switch self {
+        case .tint(let v), .shade(let v), .alpha(let v):
+            clamped = v.isNaN ? 1.0 : min(max(v, 0.0), 1.0)
+        case .lumMod(let v), .satMod(let v):
+            clamped = v.isNaN ? 1.0 : min(max(v, 0.0), 10_000.0)
+        case .lumOff(let v):
+            clamped = v.isNaN ? 0.0 : min(max(v, -10_000.0), 10_000.0)
+        }
+        return XML.Element("a:\(name)", attributes: [("val", String(Int((clamped * 100_000).rounded())))])
     }
 }
 

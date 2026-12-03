@@ -97,26 +97,32 @@ final class TableColumnOptimizer {
         if !recipients.isEmpty { try evaluate(bounds.project(compact, preferredRecipients: recipients)) }
 
         // Coarse-to-fine transfers keep the search deterministic and bounded.
-        // Rank donors by spare measured width and recipients by wrapping height.
+        // Rank movable donors by spare measured width and movable receivers by
+        // invalid-cell count first, then wrapping height.
         for fraction in [0.08, 0.04, 0.02] where evaluated < 24 {
             let base = best.columnWidths
             var pressure = [Double](repeating: 0, count: base.count)
+            var invalid = [Int](repeating: 0, count: base.count)
             for cell in best.cells where !cell.isMergeContinuation {
-                if cell.columnSpan == 1 { pressure[cell.column] += cell.requiredHeight.points }
-                else {
+                if cell.columnSpan == 1 {
+                    pressure[cell.column] += cell.requiredHeight.points
+                    if !cell.issues.isEmpty { invalid[cell.column] += 1 }
+                } else {
                     let columns = cell.column..<(cell.column + cell.columnSpan)
                     let total = base[columns].reduce(.zero, +).points
                     for column in columns {
                         pressure[column] += cell.requiredHeight.points * base[column].points / total
+                        if !cell.issues.isEmpty { invalid[column] += 1 }
                     }
                 }
             }
-            let donors = base.indices.sorted {
+            let donors = base.indices.filter { base[$0] > bounds.minimum[$0] }.sorted {
                 let a = base[$0] - bestOccupied[$0], b = base[$1] - bestOccupied[$1]
                 return a == b ? $0 < $1 : a > b
             }.prefix(4)
-            let receivers = base.indices.sorted {
-                pressure[$0] == pressure[$1] ? $0 < $1 : pressure[$0] > pressure[$1]
+            let receivers = base.indices.filter { base[$0] < bounds.maximum[$0] }.sorted {
+                if invalid[$0] != invalid[$1] { return invalid[$0] > invalid[$1] }
+                return pressure[$0] == pressure[$1] ? $0 < $1 : pressure[$0] > pressure[$1]
             }.prefix(4)
             for donor in donors { for receiver in receivers where donor != receiver && evaluated < 24 {
                 let amount = min(bounds.total * fraction, best.columnWidths[donor] - bounds.minimum[donor],

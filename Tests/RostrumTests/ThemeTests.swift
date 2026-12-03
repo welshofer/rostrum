@@ -94,4 +94,45 @@ import Testing
         // Editing the theme recolors it: resolve accent3 → the brand blue.
         #expect(reopened.theme.resolve(.accent3) == Color("4262FF"))
     }
+
+    @Test func nonFiniteAndExtremeColorTransformsDoNotTrap() {
+        let hostile: [Double] = [
+            .nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude,
+        ]
+        for value in hostile {
+            let transforms: [ColorTransform] = [
+                .tint(value), .shade(value), .alpha(value),
+                .lumMod(value), .satMod(value), .lumOff(value),
+            ]
+            for transform in transforms {
+                let raw = transform.element[attribute: "val"]
+                #expect(raw.flatMap(Int.init) != nil)
+            }
+        }
+
+        #expect(ColorTransform.tint(.nan).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.tint(.infinity).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.tint(-.infinity).element[attribute: "val"] == "0")
+        #expect(ColorTransform.shade(.nan).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.shade(.infinity).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.shade(-.infinity).element[attribute: "val"] == "0")
+        #expect(ColorTransform.alpha(.nan).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.alpha(.infinity).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.alpha(-.infinity).element[attribute: "val"] == "0")
+
+        #expect(ColorTransform.lumMod(.nan).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.lumMod(.infinity).element[attribute: "val"] == "1000000000")
+        #expect(ColorTransform.lumMod(-.infinity).element[attribute: "val"] == "0")
+        #expect(ColorTransform.lumMod(1.8).element[attribute: "val"] == "180000")
+
+        #expect(ColorTransform.satMod(.nan).element[attribute: "val"] == "100000")
+        #expect(ColorTransform.satMod(.greatestFiniteMagnitude).element[attribute: "val"] == "1000000000")
+        #expect(ColorTransform.satMod(-.infinity).element[attribute: "val"] == "0")
+        #expect(ColorTransform.satMod(2.0).element[attribute: "val"] == "200000")
+
+        #expect(ColorTransform.lumOff(.nan).element[attribute: "val"] == "0")
+        #expect(ColorTransform.lumOff(.infinity).element[attribute: "val"] == "1000000000")
+        #expect(ColorTransform.lumOff(-.infinity).element[attribute: "val"] == "-1000000000")
+        #expect(ColorTransform.lumOff(-0.2).element[attribute: "val"] == "-20000")
+    }
 }
