@@ -237,32 +237,39 @@ import RostrumLayout
     }
 
     @Test func failureOnLaterShapeLeavesEarlierShapesUnchanged() throws {
-        // Shape 1 can shrink; shape 2 overflows at the 17pt floor and must throw LayoutError.
+        // Shapes 1 & 2 share identical text and dimensions so one fitText call
+        // exercises both fresh-search (shape 1) and cached-fit (shape 2) buffering
+        // before shape 3 overflows at the 17pt floor and throws LayoutError.
         let shrinkableXML = "<a:p>" + run("Small ", size: 24) + run("LARGE", size: 48) + "</a:p>"
         let unfitXML = "<a:p>" + run("Small ", size: 17) + run("LARGE", size: 48) + "</a:p>"
         let (deck, slide, first) = try specimen(shrinkableXML, height: 45)
 
-        let second = try slide.shapes.addTextBox(Rect(x: .points(20), y: .points(90), width: .points(300), height: .points(30)))
+        let second = try slide.shapes.addTextBox(Rect(x: .points(20), y: .points(75), width: .points(300), height: .points(45)))
         let secondBody = try XML.parse(Data("""
-        <p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:lstStyle/>\(unfitXML)</p:txBody>
+        <p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:lstStyle/>\(shrinkableXML)</p:txBody>
         """.utf8))
         second.element.removeChildren(named: "p:txBody")
         second.element.appendElement(secondBody)
+
+        let third = try slide.shapes.addTextBox(Rect(x: .points(20), y: .points(130), width: .points(300), height: .points(30)))
+        let thirdBody = try XML.parse(Data("""
+        <p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:lstStyle/>\(unfitXML)</p:txBody>
+        """.utf8))
+        third.element.removeChildren(named: "p:txBody")
+        third.element.appendElement(thirdBody)
         slide.part.markDirty()
 
         #expect(try !layout(first, deck: deck).fits)
         #expect(try !layout(second, deck: deck).fits)
+        #expect(try !layout(third, deck: deck).fits)
 
         let before = try deck.serializedData()
+        #expect(!slide.part.isDirty)
         let engine = AuthoredLayoutEngine(presentation: deck)
-        // Fresh-search path: shape 1 computes autofit, then shape 2 fails.
         #expect(throws: LayoutError.self) { try engine.fitText(in: slide) }
+        #expect(!slide.part.isDirty)
         #expect(try deck.serializedData() == before)
         #expect(first.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") == nil)
-
-        // Cached-fit path: second call hits cache for shape 1, then shape 2 fails again — must stay atomic.
-        #expect(throws: LayoutError.self) { try engine.fitText(in: slide) }
-        #expect(try deck.serializedData() == before)
-        #expect(first.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") == nil)
+        #expect(second.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") == nil)
     }
 }
