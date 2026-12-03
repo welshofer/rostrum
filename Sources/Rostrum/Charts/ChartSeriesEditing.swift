@@ -229,8 +229,10 @@ public extension Chart {
 
         let index = existing.count
         let column = seriesColumn(index)
-        element.firstChild(named: "c:idx")?[attribute: "val"] = String(index)
-        element.firstChild(named: "c:order")?[attribute: "val"] = String(index)
+        let nextIdx = Self.nextUnusedSeriesNumber(in: existing, childName: "c:idx")
+        let nextOrder = Self.nextUnusedSeriesNumber(in: existing, childName: "c:order")
+        element.firstChild(named: "c:idx")?[attribute: "val"] = String(nextIdx)
+        element.firstChild(named: "c:order")?[attribute: "val"] = String(nextOrder)
         Self.retarget(element, at: index, lastRow: current.categories.count + 1)
         if let tx = element.firstChild(named: "c:tx") {
             Self.setStrings([name], in: tx)
@@ -290,14 +292,28 @@ public extension Chart {
         }
         if let problem = Self.removalProblem(from: plot, at: index) { throw problem }
 
-        plot.removeChild(plot.children(named: "c:ser")[index])
+        let seriesBefore = plot.children(named: "c:ser")
+        let originalIndices = seriesBefore.map {
+            $0.firstChild(named: "c:idx")?[attribute: "val"].flatMap(UInt32.init)
+        }
+        let removedIdx = originalIndices[index]
+        var survivingMap: [UInt32: Int] = [:]
+        var nextPosition = 0
+        for (position, oldIdx) in originalIndices.enumerated() where position != index {
+            if let oldIdx {
+                survivingMap[oldIdx] = nextPosition
+            }
+            nextPosition += 1
+        }
+
+        plot.removeChild(seriesBefore[index])
         let lastRow = current.categories.count + 1
         for (position, element) in plot.children(named: "c:ser").enumerated() {
             element.firstChild(named: "c:idx")?[attribute: "val"] = String(position)
             element.firstChild(named: "c:order")?[attribute: "val"] = String(position)
             Self.retarget(element, at: position, lastRow: lastRow)
         }
-        shiftLegendEntries(removing: index, in: plot)
+        remapLegendEntries(removing: removedIdx, remapping: survivingMap, in: plot)
         part.markDirty()
 
         var series = current.series
@@ -489,24 +505,44 @@ extension Chart {
         }
     }
 
-    /// On most chart types a `c:legendEntry` addresses a series by index, so a
-    /// removal that does not shift them leaves formatting attached to the wrong
-    /// series — or to one that no longer exists.
+    private static func nextUnusedSeriesNumber(in series: [XML.Element], childName: String) -> UInt32 {
+        var used: Set<UInt32> = []
+        var highest: UInt32?
+        for element in series {
+            if let raw = element.firstChild(named: childName)?[attribute: "val"],
+               let value = UInt32(raw) {
+                used.insert(value)
+                highest = highest.map { max($0, value) } ?? value
+            }
+        }
+        if let highest, highest < UInt32.max {
+            return highest + 1
+        }
+        var candidate: UInt32 = 0
+        while used.contains(candidate) && candidate < UInt32.max {
+            candidate += 1
+        }
+        return candidate
+    }
+
+    /// On most chart types a `c:legendEntry` addresses a series by its `c:idx`,
+    /// so removal drops entries matching the removed `c:idx` and remaps each
+    /// surviving `c:idx` to its renumbered position.
     ///
     /// On the pie family (including doughnut) the legend enumerates the
     /// *categories* instead, and removing a series changes none of them; there
     /// the entries are left exactly as they are.
-    private func shiftLegendEntries(removing index: Int, in plot: XML.Element) {
+    private func remapLegendEntries(removing removedIdx: UInt32?, remapping map: [UInt32: Int], in plot: XML.Element) {
         guard !Self.pointLegendPlots.contains(plot.name) else { return }
         guard let legend = root?.firstChild(named: "c:chart")?
             .firstChild(named: "c:legend") else { return }
         for entry in legend.children(named: "c:legendEntry") {
             guard let idx = entry.firstChild(named: "c:idx"),
-                  let value = idx[attribute: "val"].flatMap({ Int($0) }) else { continue }
-            if value == index {
+                  let value = idx[attribute: "val"].flatMap({ UInt32($0) }) else { continue }
+            if value == removedIdx {
                 legend.removeChild(entry)
-            } else if value > index {
-                idx[attribute: "val"] = String(value - 1)
+            } else if let newPosition = map[value] {
+                idx[attribute: "val"] = String(newPosition)
             }
         }
     }

@@ -356,10 +356,10 @@ public final class Chart {
         return []
     }
 
-    /// The numbers cached in a `c:val` wrapper; omitted points are nil gaps.
+    /// The numbers cached in a `c:val` wrapper; omitted or non-finite points are nil gaps.
     static func numbers(in wrapper: XML.Element) -> [Double?] {
         guard let cache = numberCache(in: wrapper) else { return [] }
-        return points(in: cache).map { $0.flatMap(Double.init) }
+        return points(in: cache).map { $0.flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } }
     }
 
     /// The largest cache Rostrum will materialize from a file's own declared

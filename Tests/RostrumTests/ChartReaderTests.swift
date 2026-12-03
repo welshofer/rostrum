@@ -355,6 +355,43 @@ import Testing
     private static func colors(in dom: XML.Element) -> [String] {
         descendants(of: dom, named: "a:srgbClr").compactMap { $0[attribute: "val"] }
     }
+
+    @Test func nonFiniteCachedNumbersBecomeNilGapsAndNeverCorruptRewrittenWorkbooks() throws {
+        let deck = try deckWithChart(
+            data: ChartData(categories: ["Q1", "Q2", "Q3"],
+                            series: [.init(name: "Revenue", values: [10, 20, 42])]))
+        let chart = try #require(deck.charts.first)
+        let numCache = try #require(Self.descendants(of: try chart.part.dom(), named: "c:numCache").first)
+        let pts = numCache.children(named: "c:pt")
+        pts[0].firstChild(named: "c:v")?.children = [.text("NaN")]
+        pts[1].firstChild(named: "c:v")?.children = [.text("1e500")]
+        chart.part.markDirty()
+
+        // Non-finite cache entries must become nil gaps (matching ChartWorkbookReader), keeping length 3.
+        #expect(chart.series[0].values == [nil, nil, 42])
+
+        // Re-applying read-back data must succeed without failing on non-finite Doubles.
+        let readBack = try #require(chart.data)
+        try chart.replaceData(readBack)
+
+        // Adding a series while non-finite cache values exist must never emit <v>nan</v> or <v>inf</v> in sheet1.xml.
+        let deck2 = try deckWithChart(
+            data: ChartData(categories: ["Q1", "Q2", "Q3"],
+                            series: [.init(name: "Revenue", values: [10, 20, 42])]))
+        let chart2 = try #require(deck2.charts.first)
+        let numCache2 = try #require(Self.descendants(of: try chart2.part.dom(), named: "c:numCache").first)
+        let pts2 = numCache2.children(named: "c:pt")
+        pts2[0].firstChild(named: "c:v")?.children = [.text("NaN")]
+        pts2[1].firstChild(named: "c:v")?.children = [.text("-inf")]
+        chart2.part.markDirty()
+
+        try chart2.addSeries(name: "Cost", values: [1, 2, 3])
+        let workbook = try #require(chart2.workbookPart)
+        let sheetXML = String(decoding: try ZipReader(data: workbook.blob).data(forEntry: "xl/worksheets/sheet1.xml"), as: UTF8.self)
+        #expect(!sheetXML.lowercased().contains("<v>nan</v>"))
+        #expect(!sheetXML.lowercased().contains("<v>inf</v>"))
+        #expect(!sheetXML.lowercased().contains("<v>-inf</v>"))
+    }
 }
 
 /// Depth-first descendants by name — file-scope so both suites share it.

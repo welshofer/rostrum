@@ -49,6 +49,7 @@ public final class AuthoredLayoutEngine {
         var ordinaryStyles: [XML.Element]?
         var slideNumber: Int?
         var resolvedSlideNumber = false
+        var pending: [(text: XML.Element, fit: XML.Element)] = []
         for shape in slide.shapes.all {
             try Task.checkCancellation()
             if let selected, !selected.contains(shape.shapeID ?? -1) { continue }
@@ -100,7 +101,7 @@ public final class AuthoredLayoutEngine {
                 width: frame.width, height: frame.height,
                 title: ["title", "ctrTitle"].contains(shape.placeholder?.type ?? "")) : nil
             if let key, let cached = fits[key] {
-                if case .autofit(let fit) = cached { apply(fit, to: text); slide.part.markDirty() }
+                if case .autofit(let fit) = cached { pending.append((text, fit)) }
                 continue
             }
             func remember(_ change: FitChange) {
@@ -189,10 +190,17 @@ public final class AuthoredLayoutEngine {
                 }
                 scale = max(minimumScale, scale - 2500)
             }
-            // Apply only the measured edits. Retain paragraph/run identities so
+            // Buffer the measured edit; apply atomically only once every shape
+            // on the slide succeeds. Retain paragraph/run identities so
             // previously obtained facades still edit the document after fitting.
-            apply(fit, to: text)
+            pending.append((text, fit))
             remember(.autofit(fit))
+        }
+        try Task.checkCancellation()
+        for (text, fit) in pending {
+            apply(fit, to: text)
+        }
+        if !pending.isEmpty {
             slide.part.markDirty()
         }
     }
