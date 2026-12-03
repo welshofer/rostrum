@@ -476,4 +476,85 @@ import Testing
             _ = try reader.data(forEntry: "s.bin")
         }
     }
+
+    private func le64(_ v: UInt64) -> [UInt8] {
+        (0..<8).map { UInt8((v >> ($0 * 8)) & 0xFF) }
+    }
+
+    @Test func zip64CentralDirectoryEntryCannotOverlapZip64EOCD() throws {
+        // 1-entry Zip64 archive whose CD entry declares commentLength = 50,
+        // overflowing cdEnd (47 bytes of CD) into the 56-byte Zip64 EOCD +
+        // 20-byte locator while still staying below eocd.
+        let payload = Data("x".utf8)
+        let crc = CRC32.checksum(payload)
+        var out = [UInt8]()
+        let nameBytes = Array("a".utf8)
+        out += le32(0x0403_4B50) + le16(20) + le16(0) + le16(0) + le16(0) + le16(0x21)
+        out += le32(crc) + le32(1) + le32(1) + le16(nameBytes.count) + le16(0)
+        out += nameBytes + [UInt8](payload)
+
+        let cdOffset = out.count
+        out += le32(0x0201_4B50) + le16(45) + le16(20) + le16(0) + le16(0) + le16(0) + le16(0x21)
+        out += le32(crc) + le32(1) + le32(1)
+        out += le16(nameBytes.count) + le16(0) + le16(50) // commentLength overflows cdSize!
+        out += le16(0) + le16(0) + le32(0) + le32(0)
+        out += nameBytes
+        let cdSize = out.count - cdOffset // 47 bytes
+
+        let zip64EOCDOffset = out.count
+        out += le32(0x0606_4B50) + le64(44) + le16(45) + le16(45)
+        out += le32(0) + le32(0) + le64(1) + le64(1) + le64(UInt64(cdSize)) + le64(UInt64(cdOffset))
+
+        out += le32(0x0706_4B50) + le32(0) + le64(UInt64(zip64EOCDOffset)) + le32(1)
+
+        out += le32(0x0605_4B50) + le16(0) + le16(0) + le16(0xFFFF) + le16(0xFFFF)
+        out += le32(UInt32(cdSize)) + le32(UInt32(cdOffset)) + le16(0)
+
+        expectError("zip64 entry overlapping zip64 EOCD", { error in
+            if case .zipCorrupt(let msg) = error { return msg.contains("truncated central directory entry") }
+            return false
+        }) {
+            _ = try ZipReader(data: Data(out))
+        }
+    }
+
+    @Test func zip64EntryCountBoundedByCentralDirectoryEndNotEOCD() throws {
+        // 0-byte central directory followed by a Zip64 EOCD carrying a 460-byte
+        // extensible data sector claiming 10 entries: fits under eocd/46 but
+        // exceeds cdEnd (0 bytes) and must be rejected before reserving capacity.
+        let extensible = [UInt8](repeating: 0, count: 460)
+        var out = [UInt8]()
+        let cdOffset = 0
+        let cdSize = 0
+        let zip64EOCDOffset = out.count
+        out += le32(0x0606_4B50) + le64(UInt64(44 + extensible.count)) + le16(45) + le16(45)
+        out += le32(0) + le32(0) + le64(10) + le64(10) + le64(UInt64(cdSize)) + le64(UInt64(cdOffset))
+        out += extensible
+
+        out += le32(0x0706_4B50) + le32(0) + le64(UInt64(zip64EOCDOffset)) + le32(1)
+
+        out += le32(0x0605_4B50) + le16(0) + le16(0) + le16(0xFFFF) + le16(0xFFFF)
+        out += le32(UInt32(cdSize)) + le32(UInt32(cdOffset)) + le16(0)
+
+        expectError("zip64 count exceeds cdEnd", { error in
+            if case .zipCorrupt(let msg) = error { return msg.contains("more than the central directory holds") }
+            return false
+        }) {
+            _ = try ZipReader(data: Data(out))
+        }
+    }
+
+    @Test func commentContainingFakeZip64LocatorAndSentinelDoesNotMaskRealEOCD() throws {
+        let content = Data("the real record wins over fake zip64 comment bytes".utf8)
+        var fakeTail = [UInt8]()
+        fakeTail += le32(0x0706_4B50) + le32(0) + le64(0) + le32(1)
+        fakeTail += le32(0x0605_4B50) + le16(0) + le16(0) + le16(0xFFFF) + le16(0xFFFF)
+        fakeTail += le32(0xFFFF_FFFF) + le32(0xFFFF_FFFF) + le16(0)
+        let archive = buildZip(
+            [TestEntry(name: "real.txt", payload: content, crc: CRC32.checksum(content))],
+            comment: Data(fakeTail))
+        let reader = try ZipReader(data: archive)
+        #expect(reader.entryNames == ["real.txt"])
+        #expect(try reader.data(forEntry: "real.txt") == content)
+    }
 }

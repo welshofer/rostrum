@@ -171,6 +171,7 @@ public struct ZipReader {
         /// locator took the zip64 path and was rejected, and a hostile locator
         /// could aim the count read anywhere in the file.
         var zip64EOCD = -1
+        var sawUnsupportedZip64Sizes = false
         let lowestCandidate = max(0, size - 22 - 65535)
         var candidate = size - 22
         scan: while candidate >= lowestCandidate {
@@ -193,9 +194,13 @@ public struct ZipReader {
                             // an archive past 4 GB, which needs the per-entry
                             // zip64 extra field this reader does not parse —
                             // reporting that is honest, guessing at it is not.
-                            guard cdSize != 0xFFFF_FFFF, cdOffset != 0xFFFF_FFFF else {
-                                throw RostrumError.zipUnsupported(
-                                    "zip64 sizes/offsets (only the entry count is supported)")
+                            // Defer throwing until the scan finishes so a fake
+                            // locator + EOCD inside a valid archive's trailing
+                            // comment cannot mask the real earlier EOCD.
+                            if cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF {
+                                sawUnsupportedZip64Sizes = true
+                                candidate -= 1
+                                continue
                             }
                         }
                     }
@@ -237,8 +242,13 @@ public struct ZipReader {
             candidate -= 1
         }
         guard eocd >= 0 else {
+            if sawUnsupportedZip64Sizes {
+                throw RostrumError.zipUnsupported(
+                    "zip64 sizes/offsets (only the entry count is supported)")
+            }
             throw RostrumError.zipCorrupt("end-of-central-directory record not found")
         }
+        let cdEnd = zip64EOCD >= 0 ? zip64EOCD : eocd
 
         let diskNumber = Self.u16(bytes, eocd + 4)
         let cdStartDisk = Self.u16(bytes, eocd + 6)
@@ -277,7 +287,7 @@ public struct ZipReader {
             // is a lie; refuse before reserving anything. `max(0, ...)` because
             // cdOffset is file-derived too and can exceed eocd, where the
             // subtraction goes negative and the conversion would trap.
-            guard count <= UInt64(max(0, eocd - cdOffset) / 46) else {
+            guard count <= UInt64(max(0, cdEnd - cdOffset) / 46) else {
                 throw RostrumError.zipCorrupt(
                     "zip64 record claims \(count) entries, more than the central directory holds")
             }
@@ -295,7 +305,7 @@ public struct ZipReader {
 
         var offset = cdOffset
         for _ in 0..<realTotalEntries {
-            guard offset + 46 <= eocd else {
+            guard offset + 46 <= cdEnd else {
                 throw RostrumError.zipCorrupt("truncated central directory")
             }
             guard Self.u32(bytes, offset) == Self.centralSignature else {
@@ -315,7 +325,7 @@ public struct ZipReader {
                 || localHeaderOffset == 0xFFFF_FFFF {
                 throw RostrumError.zipUnsupported("zip64 sentinel in central directory entry")
             }
-            guard offset + 46 + nameLength + extraLength + commentLength <= eocd else {
+            guard offset + 46 + nameLength + extraLength + commentLength <= cdEnd else {
                 throw RostrumError.zipCorrupt("truncated central directory entry")
             }
 
