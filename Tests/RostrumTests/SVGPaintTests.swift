@@ -90,4 +90,38 @@ import Testing
         var second = SVGDefinitions()
         #expect(second.nextID("g") == "g0")
     }
+
+    @Test func radialGradientDefaultsOmittedFillToRectEdgesToZero() throws {
+        // ECMA-376 CT_RelativeRect defaults omitted l/t/r/b edges to 0.
+        // PowerPoint omits zero edges on all four corner radial presets.
+        let corners: [(String, String, String)] = [
+            ("top-left", "<a:path path=\"circle\"><a:fillToRect r=\"100000\" b=\"100000\"/></a:path>",
+             " cx=\"0\" cy=\"0\" fx=\"0\" fy=\"0\" r=\"1.4142\""),
+            ("top-right", "<a:path path=\"circle\"><a:fillToRect l=\"100000\" b=\"100000\"/></a:path>",
+             " cx=\"1\" cy=\"0\" fx=\"1\" fy=\"0\" r=\"1.4142\""),
+            ("bottom-left", "<a:path path=\"circle\"><a:fillToRect r=\"100000\" t=\"100000\"/></a:path>",
+             " cx=\"0\" cy=\"1\" fx=\"0\" fy=\"1\" r=\"1.4142\""),
+            ("bottom-right", "<a:path path=\"circle\"><a:fillToRect l=\"100000\" t=\"100000\"/></a:path>",
+             " cx=\"1\" cy=\"1\" fx=\"1\" fy=\"1\" r=\"1.4142\""),
+        ]
+        for (label, xml, expected) in corners {
+            let path = try XML.parse(Data(xml.utf8))
+            #expect(SVGPaint.radialGradientAttributes(path) == expected, "\(label)")
+            let fill = """
+            <a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs>
+            <a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs></a:gsLst>\(xml)</a:gradFill>
+            """
+            let svg = try deck(fill: fill).renderSVG(slideAt: 0)
+            #expect(svg.contains("<radialGradient id=\"g0\"\(expected)>"), "\(label) SVG missing expected radialGradient")
+        }
+
+        // Centered presets (empty fillToRect and explicit 50000 on all edges) keep default centered SVG.
+        for centeredXML in [
+            "<a:path path=\"circle\"><a:fillToRect/></a:path>",
+            "<a:path path=\"circle\"><a:fillToRect l=\"50000\" t=\"50000\" r=\"50000\" b=\"50000\"/></a:path>",
+        ] {
+            let path = try XML.parse(Data(centeredXML.utf8))
+            #expect(SVGPaint.radialGradientAttributes(path) == "")
+        }
+    }
 }
