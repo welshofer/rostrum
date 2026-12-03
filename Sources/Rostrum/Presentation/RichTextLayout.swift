@@ -75,6 +75,8 @@ public struct RichTextLayout: Sendable {
     /// Rendering preserves that existing fallback; rotated-height selection can
     /// instead provide more inline room before accepting a candidate.
     package let usedEmergencyLineBreak: Bool
+    /// At least one laid-out line exceeded the available inline width.
+    package let overflowsWidth: Bool
 
     /// Insets and verticalAnchor can override bodyPr for DrawingML table cells.
     /// Insets are ordered left/top/right/bottom; nil preserves the body value.
@@ -998,6 +1000,7 @@ public struct RichTextLayout: Sendable {
         for i in output.indices { output[i].baseline += offset }
         lines = output; contentHeight = cursor; truncated = didTruncate
         usedEmergencyLineBreak = emergencyLineBreak
+        overflowsWidth = overflowWidth
         fits = !didTruncate && !overflowWidth && cursor <= availableHeight + 0.01
         var unique: [ShapingDiagnostic] = [], seen: Set<ShapingDiagnostic> = []
         for warning in warnings where seen.insert(warning).inserted { unique.append(warning) }

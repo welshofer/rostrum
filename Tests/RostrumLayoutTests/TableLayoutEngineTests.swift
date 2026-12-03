@@ -202,4 +202,45 @@ import Testing
         #expect(try saved.cell(1, 1).text == content.rows[1][1])
         #expect(try TableLayoutEngine(presentation: deck).plan(saved, minimumRowHeight: .points(30)).rowHeights == measured.rowHeights)
     }
+
+    @Test func lineLimitAndHeightLimitAreNotReportedAsHorizontalOverflow() throws {
+        // 1. Truncated line-limit cell (> maxLines: 65) that fits horizontally must
+        //    report .lineLimit without .horizontalOverflow, while an actual
+        //    wrap="none" overwide cell still reports .horizontalOverflow.
+        let sixtySixLines = Array(repeating: "A", count: 66).joined(separator: "\n")
+        let (deck1, table1) = try fixture(rows: [
+            ["No wrap cannot fit inside narrow column", "OK"],
+            [sixtySixLines, "OK"],
+        ])
+        try table1.cell(0, 0).tc.firstChild(named: "a:txBody")?.firstChild(named: "a:bodyPr")?[attribute: "wrap"] = "none"
+        let linePlan = try TableLayoutEngine(presentation: deck1).plan(
+            table1, columnWidths: [.points(100), .points(200)]
+        )
+        #expect(!linePlan.fits)
+        #expect(linePlan.cells[0].issues.contains(.horizontalOverflow))
+        #expect(linePlan.cells[2].issues.contains(.lineLimit))
+        #expect(!linePlan.cells[2].issues.contains(.horizontalOverflow))
+
+        // 2. Height-limit cell (> 1,000,000 pt) that fits horizontally must report
+        //    .heightLimit without .horizontalOverflow.
+        let (deck2, table2) = try fixture(rows: [
+            ["Header", "Value"],
+            ["One\nTwo", "42"],
+        ])
+        let tallCell = try table2.cell(1, 0)
+        tallCell.setPadding(left: .points(7), top: .points(600_000), right: .points(7), bottom: .points(600_000))
+        let heightPlan = try TableLayoutEngine(presentation: deck2).plan(
+            table2, columnWidths: [.points(200), .points(100)]
+        )
+        #expect(!heightPlan.fits)
+        #expect(heightPlan.cells[2].issues.contains(.heightLimit))
+        #expect(!heightPlan.cells[2].issues.contains(.horizontalOverflow))
+
+        // 3. Margins wider than the column width still report .horizontalOverflow.
+        let narrowPlan = try TableLayoutEngine(presentation: deck2).plan(
+            table2, columnWidths: [.points(10), .points(200)]
+        )
+        #expect(!narrowPlan.fits)
+        #expect(narrowPlan.cells[0].issues.contains(.horizontalOverflow))
+    }
 }

@@ -195,7 +195,7 @@ public final class TableLayoutEngine {
                                 fonts: presentation.fonts, theme: theme, inheritedStyles: [input.style], maxLines: 65,
                                 insets: margins, verticalAnchor: "t", context: .tableCell, preparation: input.preparation)
                             if geometry.truncated || geometry.lines.count > 64 { issues.append(.lineLimit) }
-                            if !geometry.fits { issues.append(.horizontalOverflow) }
+                            if geometry.overflowsWidth { issues.append(.horizontalOverflow) }
                             if margins.left + margins.right >= cellWidth.points { issues.append(.horizontalOverflow) }
                             let required = geometry.contentHeight + margins.top + margins.bottom
                             if !required.isFinite || required > limit.points { issues.append(.heightLimit) }
