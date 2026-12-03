@@ -140,4 +140,58 @@ import Testing
         #expect(unknown.serialized().contains("unchanged"))
         #expect(first.lines.flatMap(\.spans).allSatisfy { $0.run.fontSize == 14 })
     }
+
+    @Test func bulletColorChoiceResolvesOverridesAndIsStrippedFromMasterOtherStyle() throws {
+        let (deck, box, _) = try fixture("""
+        <p:otherStyle>
+          <a:lvl1pPr>
+            <a:buClr><a:srgbClr val="EE1122"/></a:buClr>
+            <a:defRPr sz="1600"><a:solidFill><a:srgbClr val="222222"/></a:solidFill></a:defRPr>
+          </a:lvl1pPr>
+        </p:otherStyle>
+        """)
+        deck.theme.setAccent(1, Color("1166CC"))
+        let body = try XML.parse(Data("""
+        <p:txBody>
+          <a:bodyPr/>
+          <a:lstStyle>
+            <a:lvl1pPr marL="254000" indent="-127000">
+              <a:buClr><a:schemeClr val="accent1"/></a:buClr>
+              <a:buChar char="•"/>
+            </a:lvl1pPr>
+          </a:lstStyle>
+          <a:p><a:pPr lvl="0"/><a:r><a:rPr sz="1600"><a:solidFill><a:srgbClr val="222222"/></a:solidFill></a:rPr><a:t>Accent bullet</a:t></a:r></a:p>
+          <a:p><a:pPr lvl="0"><a:buClrTx/></a:pPr><a:r><a:rPr sz="1600"><a:solidFill><a:srgbClr val="222222"/></a:solidFill></a:rPr><a:t>Follow text bullet</a:t></a:r></a:p>
+          <a:p><a:pPr lvl="0"><a:buClr><a:srgbClr val="008844"><a:alpha val="50000"/></a:srgbClr></a:buClr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:rPr sz="1600"><a:solidFill><a:srgbClr val="222222"/></a:solidFill></a:rPr><a:t>Alpha numbered</a:t></a:r></a:p>
+        </p:txBody>
+        """.utf8))
+        box.element.removeChildren(named: "p:txBody")
+        box.element.appendElement(body)
+        box.part.markDirty()
+
+        let projected = RichTextLayout.inheritedStyles(for: box.element, owner: box.part, package: deck.package)
+        let projectedLevel = try #require(projected.last?.firstChild(named: "a:lvl1pPr"))
+        #expect(projectedLevel.firstChild(named: "a:buClr") == nil)
+
+        let measured = RichTextLayout(textBody: body, width: 180, height: 120, theme: deck.theme, inheritedStyles: projected)
+        #expect(measured.lines.count == 3)
+        #expect(measured.lines[0].spans.first?.run.color == "#1166CC")
+        #expect(measured.lines[1].spans.first?.run.color == "#222222")
+        #expect(measured.lines[2].spans.first?.run.color == "rgba(0,136,68,0.5)")
+
+        let svg = try deck.renderSVG(slideAt: 0)
+        #expect(svg.contains("fill=\"#1166CC\""))
+        #expect(svg.contains("fill=\"rgba(0,136,68,0.5)\""))
+
+        // Master p:otherStyle a:buClr must not leak into an ordinary shape whose own bullet sets no color.
+        let plain = try deck.slides[0].shapes.addTextBox(.init(x: .points(0), y: .points(130), width: .points(180), height: .points(60)))
+        let plainBody = try XML.parse(Data("""
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr lvl="0"><a:buChar char="•"/></a:pPr><a:r><a:rPr sz="1600"><a:solidFill><a:srgbClr val="222222"/></a:solidFill></a:rPr><a:t>Plain</a:t></a:r></a:p></p:txBody>
+        """.utf8))
+        plain.element.removeChildren(named: "p:txBody")
+        plain.element.appendElement(plainBody)
+        let plainLayout = RichTextLayout(textBody: plainBody, width: 180, height: 60, theme: deck.theme,
+            inheritedStyles: RichTextLayout.inheritedStyles(for: plain.element, owner: plain.part, package: deck.package))
+        #expect(plainLayout.lines.first?.spans.first?.run.color == "#222222")
+    }
 }

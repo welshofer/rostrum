@@ -49,17 +49,20 @@ public struct SlidePreviewDiagnostics: Sendable, Equatable, Identifiable {
     /// source location; repeated messages at many shapes need only one row.
     public var messages: [String] {
         var result: [String] = []
-        if failure != nil { result.append("Preview could not be rendered.") }
-        if layoutUnresolved { result.append("The slide layout could not be loaded; its content is missing from this preview.") }
-        if masterUnresolved { result.append("The slide master could not be loaded; its content is missing from this preview.") }
-        result += otherWarnings
-        var seen = Set(result)
+        var seen: Set<String> = []
+        func append(_ message: String) {
+            if seen.insert(message).inserted { result.append(message) }
+        }
+        if failure != nil { append("Preview could not be rendered.") }
+        if layoutUnresolved { append("The slide layout could not be loaded; its content is missing from this preview.") }
+        if masterUnresolved { append("The slide master could not be loaded; its content is missing from this preview.") }
+        for warning in otherWarnings { append(warning) }
         for issue in issues {
             // The specific broken-link messages above are more useful than
             // the renderer's combined layout/master finding, retained in issues.
             if issue.code == FidelityIssueCode.unresolvedInheritance.rawValue,
                layoutUnresolved || masterUnresolved { continue }
-            if seen.insert(issue.message).inserted { result.append(issue.message) }
+            append(issue.message)
         }
         return result
     }
@@ -141,9 +144,13 @@ struct DeckPreviews {
             let result = try PipelineTrace.measure("preview.svg", slideNumber: index + 1) {
                 try presentation.renderSVGReportingProblems(slideAt: index, pixelWidth: 640)
             }
-            records.append(.init(number: index + 1, title: title, svg: result.svg, geometry: geometry, warnings: result.problems.messages))
-            if !result.problems.isEmpty {
-                diagnostics.append(SlidePreviewDiagnostics(slideNumber: index + 1, problems: result.problems))
+            let slideDiagnostics = result.problems.isEmpty
+                ? nil
+                : SlidePreviewDiagnostics(slideNumber: index + 1, problems: result.problems)
+            records.append(.init(number: index + 1, title: title, svg: result.svg, geometry: geometry,
+                                 warnings: slideDiagnostics?.messages ?? []))
+            if let slideDiagnostics {
+                diagnostics.append(slideDiagnostics)
             }
         } catch {
             records.append(.init(number: index + 1, title: title, svg: nil, geometry: geometry, warnings: ["Preview unavailable."]))
