@@ -225,6 +225,33 @@ import Testing
         #expect(try Data(contentsOf: lower.url) == Data("deck".utf8))
         #expect(try Data(contentsOf: upperURL) == Data("other".utf8))
     }
+
+    @Test func sanitizedNameAndRenameRejectDotSlashAndStripLockPrefixes() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let deck = try makeDeck("Real", in: dir)
+
+        for emptyEquivalent in ["../..", ". .", "~$", ".~$ . ."] {
+            #expect(DeckLibrary.sanitizedName(emptyEquivalent).isEmpty, "expected empty for \(emptyEquivalent.debugDescription)")
+            #expect(throws: DeckLibrary.RenameProblem.empty) {
+                try DeckLibrary.rename(deck, to: emptyEquivalent)
+            }
+        }
+
+        // Renaming to a ~$ or dot-prefixed name strips the hiding prefix so the deck stays visible in decks(in:).
+        let renamed = try DeckLibrary.rename(deck, to: " . ~$Q3 Review")
+        #expect(renamed.name == "Q3 Review")
+        #expect(DeckLibrary.decks(in: dir).map(\.name) == ["Q3 Review"])
+
+        // isDeck excludes dot-hidden .pptx files just like decks(in:).
+        #expect(!DeckLibrary.isDeck(dir.appendingPathComponent(".hidden.pptx")))
+        #expect(!DeckLibrary.isDeck(dir.appendingPathComponent(".lectern-rename-temp.pptx")))
+        #expect(!DeckLibrary.isDeck(dir.appendingPathComponent("~$open.pptx")))
+        #expect(DeckLibrary.isDeck(dir.appendingPathComponent("Q3 Review.pptx")))
+
+        // Preserve existing slash-to-space sanitization behavior.
+        #expect(DeckLibrary.sanitizedName("Q3 / Q4 review") == "Q3   Q4 review")
+    }
 }
 
 /// Simulates a case-insensitive, case-preserving volume (like default macOS APFS)
