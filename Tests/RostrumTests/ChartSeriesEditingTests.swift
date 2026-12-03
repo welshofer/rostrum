@@ -654,7 +654,8 @@ import Testing
         let remapped = gappedLegend.children(named: "c:legendEntry").compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] }
         #expect(remapped == ["0"])
 
-        // 3. Reordered c:idx [1, 0] with legendEntry hiding deleted series 0 (idx=1) and another entry on survivor (idx=0).
+        // 3. Reordered c:idx [1, 0] with legendEntry hiding deleted series 0 (idx=1),
+        //    a non-delete entry on survivor (idx=0), and an unrelated entry (idx=99).
         let reorderedDeck = try deckWithChart()
         let reorderedChart = try #require(reorderedDeck.charts.first)
         reorderedChart.seriesElements[0].firstChild(named: "c:idx")?[attribute: "val"] = "1"
@@ -664,10 +665,25 @@ import Testing
         let reorderedChartEl = try #require(reorderedChart.part.dom().firstChild(named: "c:chart"))
         let reorderedLegend = reorderedChartEl.getOrAddChild("c:legend", beforeAnyOf: ["c:plotVisOnly", "c:dispBlanksAs", "c:extLst"])
         reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"1\"/><c:delete val=\"1\"/></c:legendEntry>".utf8)))
+        reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"0\"/></c:legendEntry>".utf8)))
+        reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"99\"/></c:legendEntry>".utf8)))
         reorderedChart.part.markDirty()
 
         try reorderedChart.removeSeries(at: 0)
-        #expect(reorderedLegend.children(named: "c:legendEntry").isEmpty,
-                "legendEntry deleting removed series (old idx=1) must be dropped, not shifted onto surviving series 0")
+        let remainingEntries = reorderedLegend.children(named: "c:legendEntry")
+        #expect(remainingEntries.compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] } == ["0", "99"])
+        #expect(remainingEntries.allSatisfy { $0.firstChild(named: "c:delete") == nil },
+                "legendEntry deleting removed series (old idx=1) must be dropped, not transferred onto survivor 0")
+
+        // 4. UInt32.max c:idx/c:order does not overflow on addSeries; picks lowest unused slot (1).
+        let maxDeck = try deckWithChart()
+        let maxChart = try #require(maxDeck.charts.first)
+        maxChart.seriesElements[1].firstChild(named: "c:idx")?[attribute: "val"] = String(UInt32.max)
+        maxChart.seriesElements[1].firstChild(named: "c:order")?[attribute: "val"] = String(UInt32.max)
+        maxChart.part.markDirty()
+
+        try maxChart.addSeries(name: "Margin", values: [5, 12, 19])
+        #expect(maxChart.seriesElements.compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] } == ["0", String(UInt32.max), "1"])
+        #expect(maxChart.seriesElements.compactMap { $0.firstChild(named: "c:order")?[attribute: "val"] } == ["0", String(UInt32.max), "1"])
     }
 }

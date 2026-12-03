@@ -294,10 +294,10 @@ public extension Chart {
 
         let seriesBefore = plot.children(named: "c:ser")
         let originalIndices = seriesBefore.map {
-            $0.firstChild(named: "c:idx")?[attribute: "val"].flatMap(Int.init)
+            $0.firstChild(named: "c:idx")?[attribute: "val"].flatMap(UInt32.init)
         }
         let removedIdx = originalIndices[index]
-        var survivingMap: [Int: Int] = [:]
+        var survivingMap: [UInt32: Int] = [:]
         var nextPosition = 0
         for (position, oldIdx) in originalIndices.enumerated() where position != index {
             if let oldIdx {
@@ -532,13 +532,13 @@ extension Chart {
     /// On the pie family (including doughnut) the legend enumerates the
     /// *categories* instead, and removing a series changes none of them; there
     /// the entries are left exactly as they are.
-    private func remapLegendEntries(removing removedIdx: Int?, remapping map: [Int: Int], in plot: XML.Element) {
+    private func remapLegendEntries(removing removedIdx: UInt32?, remapping map: [UInt32: Int], in plot: XML.Element) {
         guard !Self.pointLegendPlots.contains(plot.name) else { return }
         guard let legend = root?.firstChild(named: "c:chart")?
             .firstChild(named: "c:legend") else { return }
         for entry in legend.children(named: "c:legendEntry") {
             guard let idx = entry.firstChild(named: "c:idx"),
-                  let value = idx[attribute: "val"].flatMap({ Int($0) }) else { continue }
+                  let value = idx[attribute: "val"].flatMap({ UInt32($0) }) else { continue }
             if value == removedIdx {
                 legend.removeChild(entry)
             } else if let newPosition = map[value] {
