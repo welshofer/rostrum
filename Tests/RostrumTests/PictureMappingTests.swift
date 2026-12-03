@@ -165,6 +165,39 @@ import Testing
         #expect(copied.element.serialized().contains("image extension"))
     }
 
+    @Test func replacementPreservesAliasedRelationshipNamespacePrefix() throws {
+        let (deck, picture) = try picture()
+        let slideRoot = try picture.part.dom()
+        let relNS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        slideRoot.attributes.removeAll { $0.name == "xmlns:r" }
+        slideRoot[attribute: "xmlns:rel"] = relNS
+        let blip = try #require(picture.element.firstChild(named: "p:blipFill")?.firstChild(named: "a:blip"))
+        let originalRId = try #require(blip[attribute: "r:embed"])
+        blip.attributes.removeAll { $0.name == "r:embed" }
+        blip[attribute: "rel:embed"] = originalRId
+        picture.part.markDirty()
+        _ = try deck.serializedData()
+        #expect(!picture.part.isDirty)
+
+        // Identical image bytes must short-circuit without mutating relationships or dirtying the part.
+        let relCountBefore = picture.part.rels.items.count
+        try picture.replaceImage(quadrants)
+        #expect(picture.part.rels.items.count == relCountBefore)
+        #expect(!picture.part.isDirty)
+        #expect(blip[attribute: "rel:embed"] == originalRId)
+        #expect(blip[attribute: "r:embed"] == nil)
+
+        // New image bytes must update rel:embed in place without introducing an unbound r:embed attribute.
+        let replacement = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==")!
+        try picture.replaceImage(replacement)
+        let newRId = try #require(blip[attribute: "rel:embed"])
+        #expect(newRId != originalRId)
+        #expect(blip[attribute: "r:embed"] == nil)
+        let rel = try #require(picture.part.rels.relationship(withId: newRId))
+        let targetURI = PackURI.resolve(target: rel.target, relativeTo: picture.part.uri.baseURI)
+        #expect(try deck.package.part(at: targetURI).decodedData() == replacement)
+    }
+
     @Test func tiledCellAndShapeFillsUseNativeSizeAndMirrorOffsets() throws {
         let deck = try Presentation()
         let shape = try deck.slides[0].shapes.addShape(.rectangle, frame: frame, fill: .image(quadrants, fit: .tile(scale: 2)))

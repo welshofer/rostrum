@@ -167,4 +167,70 @@ import Testing
              properties.company, properties.custom)
         #expect(try reopened.serializedData() == original)
     }
+
+    @Test func resolvesDocPropsThroughPackageRelationshipsWithoutDuplicatingRels() throws {
+        // 1. Non-default docProps URIs routed through /_rels/.rels (core, app, custom).
+        let deck = try Presentation()
+        deck.documentProperties.title = "Original Title"
+        deck.documentProperties.company = "Original Co"
+        deck.documentProperties.setCustomValue(.text("prod"), for: "Env")
+        _ = try deck.serializedData()
+
+        let coreBytes = try #require(deck.package.parts[PackURI("/docProps/core.xml")]?.blob)
+        let appBytes = try #require(deck.package.parts[PackURI("/docProps/app.xml")]?.blob)
+        let customBytes = try #require(deck.package.parts[PackURI("/docProps/custom.xml")]?.blob)
+
+        // Relocate all three parts to non-default URIs and repoint /_rels/.rels.
+        for (old, new, relType, contentType) in [
+            ("/docProps/core.xml", "/docProps/meta.xml", RelType.coreProperties, ContentType.opcCoreProperties),
+            ("/docProps/app.xml", "/docProps/ext.xml", RelType.extendedProperties, ContentType.officeExtendedProperties),
+            ("/docProps/custom.xml", "/docProps/user.xml", RelType.customProperties, ContentType.officeCustomProperties),
+        ] {
+            let data = old.hasSuffix("core.xml") ? coreBytes : (old.hasSuffix("app.xml") ? appBytes : customBytes)
+            deck.package.removePart(at: PackURI(old))
+            for rel in deck.package.rels.all(ofType: relType) { deck.package.rels.remove(rId: rel.rId) }
+            deck.package.addPart(uri: PackURI(new), contentType: contentType, blob: data)
+            deck.package.rels.add(type: relType, target: String(new.dropFirst()))
+        }
+
+        let reopened = try Presentation(data: try deck.serializedData())
+        let snapshot = try reopened.serializedData()
+        #expect(reopened.documentProperties.title == "Original Title")
+        #expect(reopened.documentProperties.company == "Original Co")
+        #expect(reopened.documentProperties.customValue("Env") == .text("prod"))
+        #expect(try reopened.serializedData() == snapshot)
+
+        // Writing updates the non-default parts in place without creating default copies or duplicate rels.
+        reopened.documentProperties.title = "Updated Title"
+        reopened.documentProperties.company = "Updated Co"
+        reopened.documentProperties.setCustomValue(.text("staging"), for: "Env")
+        #expect(reopened.package.parts[PackURI("/docProps/core.xml")] == nil)
+        #expect(reopened.package.parts[PackURI("/docProps/app.xml")] == nil)
+        #expect(reopened.package.parts[PackURI("/docProps/custom.xml")] == nil)
+        #expect(reopened.package.rels.all(ofType: RelType.coreProperties).count == 1)
+        #expect(reopened.package.rels.all(ofType: RelType.extendedProperties).count == 1)
+        #expect(reopened.package.rels.all(ofType: RelType.customProperties).count == 1)
+
+        let roundTripped = try Presentation(data: try reopened.serializedData())
+        #expect(roundTripped.documentProperties.title == "Updated Title")
+        #expect(roundTripped.documentProperties.company == "Updated Co")
+        #expect(roundTripped.documentProperties.customValue("Env") == .text("staging"))
+        #expect(try roundTripped.validate().isEmpty)
+
+        // 2. Recreating a removed default part while its rel remains does not duplicate the rel.
+        let recreated = try Presentation()
+        recreated.package.removePart(at: PackURI("/docProps/app.xml"))
+        recreated.documentProperties.company = "Recreated Co"
+        #expect(recreated.package.rels.all(ofType: RelType.extendedProperties).count == 1)
+
+        // 3. Stale dangling rel to a missing part is replaced rather than duplicated when creating core.xml.
+        let stale = try Presentation()
+        stale.package.removePart(at: PackURI("/docProps/core.xml"))
+        for rel in stale.package.rels.all(ofType: RelType.coreProperties) { stale.package.rels.remove(rId: rel.rId) }
+        stale.package.rels.add(type: RelType.coreProperties, target: "docProps/missing.xml")
+        stale.documentProperties.title = "Recovered"
+        #expect(stale.package.rels.all(ofType: RelType.coreProperties).count == 1)
+        #expect(stale.package.rels.first(ofType: RelType.coreProperties)?.target == "docProps/core.xml")
+        #expect(stale.documentProperties.title == "Recovered")
+    }
 }
