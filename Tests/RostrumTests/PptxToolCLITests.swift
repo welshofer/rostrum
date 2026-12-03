@@ -352,6 +352,48 @@ struct PptxToolCLITests {
             #expect(extracted.stdout.contains("wrote "))
         }
     }
+
+    @Test func renderRegistersEmbeddedFontsForStrictOutput() throws {
+        try Self.withScratchDir { dir in
+            let fontURL = Self.repoRoot
+                .appendingPathComponent("Tests/RostrumTests/Fixtures/Typography/DejaVuSans.ttf")
+            let fontData = try Data(contentsOf: fontURL)
+
+            func makeDeck(embed: Bool) throws -> URL {
+                let deck = try Presentation()
+                deck.theme.majorFont = "DejaVu Sans"
+                deck.theme.minorFont = "DejaVu Sans"
+                let slide = try deck.slides[0]
+                let box = try slide.shapes.addTextBox(
+                    Rect(x: .inches(1), y: .inches(1), width: .inches(6), height: .inches(1)))
+                box.textFrame?.text = "Embedded font CLI render"
+                box.textFrame?.paragraphs.first?.runs.first?.fontName = "DejaVu Sans"
+                if embed {
+                    try deck.embedFont("DejaVu Sans", faces: FontFaces(regular: fontData))
+                }
+                let url = dir.appendingPathComponent(embed ? "embedded.pptx" : "unembedded.pptx")
+                try deck.save(to: url)
+                return url
+            }
+
+            let embeddedURL = try makeDeck(embed: true)
+            let embeddedOut = dir.appendingPathComponent("out-embedded", isDirectory: true)
+            let embeddedResult = try Self.runCLI(["render", embeddedURL.path, embeddedOut.path, "--strict"])
+            #expect(embeddedResult.status == 0, "expected strict render of embedded-font deck to succeed, stderr: \(embeddedResult.stderr)")
+            #expect(!embeddedResult.stderr.contains("missingFont"))
+            let svgURL = embeddedOut.appendingPathComponent("slide-01.svg")
+            #expect(FileManager.default.fileExists(atPath: svgURL.path))
+            let svg = try String(contentsOf: svgURL, encoding: .utf8)
+            #expect(svg.contains("@font-face"))
+
+            // Negative control: identical deck without embedded font and without --font still fails --strict.
+            let unembeddedURL = try makeDeck(embed: false)
+            let unembeddedOut = dir.appendingPathComponent("out-unembedded", isDirectory: true)
+            let unembeddedResult = try Self.runCLI(["render", unembeddedURL.path, unembeddedOut.path, "--strict"])
+            #expect(unembeddedResult.status == 1)
+            #expect(unembeddedResult.stderr.contains("missingFont"))
+        }
+    }
 }
 
 #endif

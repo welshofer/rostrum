@@ -237,6 +237,9 @@ if options.command == .extract, let outPath = options.outputDirectory {
 
 if options.command == .render, let outPath = options.outputDirectory {
     do {
+        // Register fonts embedded in the deck first so self-contained decks
+        // render cleanly out of the box, while explicit --font paths still override.
+        _ = deck.registerEmbeddedFonts()
         for fontPath in options.fontPaths {
             try deck.fonts.register(contentsOf: URL(fileURLWithPath: fontPath))
         }
