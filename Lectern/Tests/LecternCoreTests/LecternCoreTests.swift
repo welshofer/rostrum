@@ -1548,11 +1548,16 @@ import Rostrum
     @Test func imageProviderEndpointsSurviveHostileModelIdentifiers() throws {
         // `model` is public API surface headed for user-editability; a space
         // or `#` in a raw interpolation made `URL(string:)` nil — and the
-        // force-unwrap on it a crash.
+        // force-unwrap on it a crash. Path separators and dot-segments must
+        // never traverse out of `/v1/models/<segment>`.
+        #expect(try OpenAIImageProvider.endpoint(model: "gpt-image-2.5-flare").absoluteString
+            == "https://api.openai.com/v1/models/gpt-image-2.5-flare")
         #expect(try OpenAIImageProvider.endpoint(model: "weird model#1").absoluteString
             == "https://api.openai.com/v1/models/weird%20model%231")
-        #expect(throws: LecternError.self) {
-            _ = try OpenAIImageProvider.endpoint(model: "")
+        for hostile in ["", ".", "..", "../files", "../models", "org/model", "org\\model", "/files"] {
+            #expect(throws: LecternError.self) {
+                _ = try OpenAIImageProvider.endpoint(model: hostile)
+            }
         }
     }
 
