@@ -310,30 +310,40 @@ public final class Paragraph {
         // No explicit beforeAnyOf: the generated schema places a:spcBef/a:spcAft
         // ahead of ALL the bullet elements (buFont/buAutoNum/buChar/…). A
         // hand-written list omitting those mis-orders spacing after a bullet.
-        if let beforePoints {
+        var mutated = false
+        if let beforePoints, beforePoints.isFinite {
             let spcBef = pPr.getOrAddChild("a:spcBef")
             spcBef.removeChildren(named: "a:spcPts")
-            spcBef.appendElement(XML.Element(
-                "a:spcPts", attributes: [("val", String(Int((beforePoints * 100).rounded())))]))
+            spcBef.removeChildren(named: "a:spcPct")
+            let clamped = Swift.min(Swift.max(beforePoints, 0.0), 1584.0)
+            let val = Swift.min(Swift.max(Int((clamped * 100).rounded()), 0), 158_400)
+            spcBef.appendElement(XML.Element("a:spcPts", attributes: [("val", String(val))]))
+            mutated = true
         }
-        if let afterPoints {
+        if let afterPoints, afterPoints.isFinite {
             let spcAft = pPr.getOrAddChild("a:spcAft")
             spcAft.removeChildren(named: "a:spcPts")
-            spcAft.appendElement(XML.Element(
-                "a:spcPts", attributes: [("val", String(Int((afterPoints * 100).rounded())))]))
+            spcAft.removeChildren(named: "a:spcPct")
+            let clamped = Swift.min(Swift.max(afterPoints, 0.0), 1584.0)
+            let val = Swift.min(Swift.max(Int((clamped * 100).rounded()), 0), 158_400)
+            spcAft.appendElement(XML.Element("a:spcPts", attributes: [("val", String(val))]))
+            mutated = true
         }
-        part.markDirty()
+        if mutated { part.markDirty() }
     }
 
     /// Line spacing as a multiple of single spacing (1.0 = single).
     public func setLineSpacing(_ multiple: Double) {
+        guard multiple.isFinite else { return }
         // a:lnSpc is the first child of a:pPr; the generated schema's full
         // successor list keeps it ahead of spacing AND bullet elements even
         // when those were added first (an explicit [spcBef, spcAft] would not).
         let lnSpc = pPr.getOrAddChild("a:lnSpc")
         lnSpc.removeChildren(named: "a:spcPct")
-        lnSpc.appendElement(XML.Element(
-            "a:spcPct", attributes: [("val", String(Int((multiple * 100_000).rounded())))]))
+        lnSpc.removeChildren(named: "a:spcPts")
+        let clamped = Swift.min(Swift.max(multiple, 0.0), 132.0)
+        let val = Swift.min(Swift.max(Int((clamped * 100_000).rounded()), 0), 13_200_000)
+        lnSpc.appendElement(XML.Element("a:spcPct", attributes: [("val", String(val))]))
         part.markDirty()
     }
 
@@ -518,7 +528,14 @@ public final class Run {
     public var fontSize: Double? {
         get { existingRPr?[attribute: "sz"].flatMap { Int($0) }.map { Double($0) / 100 } }
         set {
-            rPr[attribute: "sz"] = newValue.map { String(Int(($0 * 100).rounded())) }
+            if let newValue {
+                guard newValue.isFinite else { return }
+                let clamped = Swift.min(Swift.max(newValue, 1.0), 4000.0)
+                let val = Swift.min(Swift.max(Int((clamped * 100).rounded()), 100), 400_000)
+                rPr[attribute: "sz"] = String(val)
+            } else {
+                rPr[attribute: "sz"] = nil
+            }
             part.markDirty()
         }
     }
@@ -543,7 +560,14 @@ public final class Run {
     public var letterSpacing: Double? {
         get { existingRPr?[attribute: "spc"].flatMap { Int($0) }.map { Double($0) / 100 } }
         set {
-            rPr[attribute: "spc"] = newValue.map { String(Int(($0 * 100).rounded())) }
+            if let newValue {
+                guard newValue.isFinite else { return }
+                let clamped = Swift.min(Swift.max(newValue, -4000.0), 4000.0)
+                let val = Swift.min(Swift.max(Int((clamped * 100).rounded()), -400_000), 400_000)
+                rPr[attribute: "spc"] = String(val)
+            } else {
+                rPr[attribute: "spc"] = nil
+            }
             part.markDirty()
         }
     }
@@ -580,7 +604,7 @@ public final class Run {
                 .flatMap { Color(validating: $0) }
         }
         set {
-            rPr.removeChildren(named: "a:solidFill")
+            for name in Fill.choiceNames { rPr.removeChildren(named: name) }
             if let newValue {
                 let fill = XML.Element("a:solidFill")
                 fill.appendElement(newValue.srgbElement())
@@ -625,7 +649,14 @@ public final class Run {
     public var baselinePercent: Double? {
         get { existingRPr?[attribute: "baseline"].flatMap { Int($0) }.map { Double($0) / 1000 } }
         set {
-            rPr[attribute: "baseline"] = newValue.map { String(Int(($0 * 1000).rounded())) }
+            if let newValue {
+                guard newValue.isFinite else { return }
+                let clamped = Swift.min(Swift.max(newValue, -100.0), 100.0)
+                let val = Swift.min(Swift.max(Int((clamped * 1000).rounded()), -100_000), 100_000)
+                rPr[attribute: "baseline"] = String(val)
+            } else {
+                rPr[attribute: "baseline"] = nil
+            }
             part.markDirty()
         }
     }

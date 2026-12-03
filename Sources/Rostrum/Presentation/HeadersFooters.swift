@@ -164,7 +164,10 @@ extension ShapeCollection {
             ("id", SectionGUID.make(name: "\(type):\(part.uri.value)", index: 0, avoiding: [])),
             ("type", type),
         ])
-        let rPr = XML.Element("a:rPr", attributes: [("lang", "en-US"), ("sz", String(Int(caption.sizePt * 100)))])
+        let rawPt = caption.sizePt
+        let clampedPt = rawPt.isFinite ? Swift.min(Swift.max(rawPt, 1.0), 4000.0) : 11.0
+        let sizeHundredths = Swift.min(Swift.max(Int((clampedPt * 100).rounded()), 100), 400_000)
+        let rPr = XML.Element("a:rPr", attributes: [("lang", "en-US"), ("sz", String(sizeHundredths))])
         let fill = XML.Element("a:solidFill")
         fill.appendElement((color ?? style.mutedInk).srgbElement())
         rPr.appendElement(fill)                                   // a:solidFill before a:latin (schema order)
