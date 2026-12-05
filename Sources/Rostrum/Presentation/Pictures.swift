@@ -6,9 +6,13 @@ extension OPCPackage {
     /// (python-pptx's SHA-1 registry, done with direct comparison).
     func imagePart(for data: Data, info: ImageInfo) -> Part {
         if let existing = matchingMedia(for: data) { return existing }
+        let untypedLower = Set(untypedEntries.map { "/" + $0.name.lowercased() })
         var n = 1
-        while parts[PackURI("/ppt/media/image\(n).\(info.format.fileExtension)")] != nil { n += 1 }
-        let uri = PackURI("/ppt/media/image\(n).\(info.format.fileExtension)")
+        var uri = PackURI("/ppt/media/image\(n).\(info.format.fileExtension)")
+        while (try? part(at: uri)) != nil || untypedLower.contains(uri.value.lowercased()) {
+            n += 1
+            uri = PackURI("/ppt/media/image\(n).\(info.format.fileExtension)")
+        }
         contentTypes.setDefault(extension: info.format.fileExtension, contentType: info.format.contentType)
         // Image content types ride on extension Defaults, not per-part
         // Overrides — undo addPart's override to keep [Content_Types].xml lean.
@@ -18,9 +22,13 @@ extension OPCPackage {
     }
     func svgPart(for data: Data) -> Part {
         if let existing = matchingMedia(for: data) { return existing }
+        let untypedLower = Set(untypedEntries.map { "/" + $0.name.lowercased() })
         var n = 1
-        while parts[PackURI("/ppt/media/image\(n).svg")] != nil { n += 1 }
-        let uri = PackURI("/ppt/media/image\(n).svg")
+        var uri = PackURI("/ppt/media/image\(n).svg")
+        while (try? part(at: uri)) != nil || untypedLower.contains(uri.value.lowercased()) {
+            n += 1
+            uri = PackURI("/ppt/media/image\(n).svg")
+        }
         contentTypes.setDefault(extension: "svg", contentType: ContentType.svg)
         let part = addPart(uri: uri, contentType: ContentType.svg, blob: data)
         contentTypes.removeOverride(partName: uri)
@@ -157,7 +165,12 @@ extension ShapeCollection {
         if let crop {
             // srcRect trims a fraction (in 1000ths of a percent) off each edge
             // of the source image before it is stretched to the frame.
-            func pct(_ v: Double) -> String { String(Int((v * 100_000).rounded())) }
+            // Clamp each inset to 0...49_999 so opposing edges never round to
+            // 50_000 + 50_000 == 100_000 (empty source rect) under extreme ratios.
+            func pct(_ v: Double) -> String {
+                let raw = v.isFinite ? Int((v * 100_000).rounded()) : 0
+                return String(Swift.min(Swift.max(raw, 0), 49_999))
+            }
             blipFill.appendElement(XML.Element("a:srcRect", attributes: [
                 ("l", pct(crop.left)), ("t", pct(crop.top)),
                 ("r", pct(crop.right)), ("b", pct(crop.bottom)),
