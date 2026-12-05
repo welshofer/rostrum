@@ -298,5 +298,75 @@ import Testing
         let pruned = try Presentation(data: deck.serializedData())
         #expect((try? pruned.package.part(at: orphanURI)) == nil)
     }
-}
 
+    @Test func dotSegmentsRejectedOrphanRelsDroppedForNewPartsAndAtomicSaveHardened() throws {
+        // 1. ContentTypesMap.parse must reject '.' and '..' dot segments in Override/@PartName.
+        for badPart in ["/ppt/../evil.xml", "/ppt/./slide1.xml", "/.."] {
+            let xml = Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+              <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+              <Override PartName="\(badPart)" ContentType="application/xml"/>
+            </Types>
+            """.utf8)
+            #expect(throws: RostrumError.self) {
+                _ = try ContentTypesMap.parse(xml)
+            }
+        }
+
+        // 2. OPCPackage.read must reject archive part entries containing '.' or '..' segments.
+        for badEntry in ["ppt/../evil.xml", "ppt/./slide1.xml"] {
+            let seed = try Presentation()
+            let reader = try ZipReader(data: try seed.serializedData())
+            var zip = ZipWriter()
+            for name in reader.entryNames {
+                zip.addFile(name: name, data: try reader.data(forEntry: name))
+            }
+            zip.addFile(name: badEntry, data: Data("<x/>".utf8))
+            let bytes = try zip.finalize()
+            #expect(throws: RostrumError.self) {
+                _ = try OPCPackage.read(data: bytes)
+            }
+        }
+
+        // 3. OPCPackage.serialize must refuse writing parts with '.' or '..' segments.
+        for badURI in [PackURI("/ppt/../evil.xml"), PackURI("/ppt/./slide1.xml")] {
+            let pkg = try Presentation().package
+            pkg.addPart(uri: badURI, contentType: "application/xml", blob: Data("<x/>".utf8))
+            #expect(throws: RostrumError.self) {
+                _ = try pkg.serialize()
+            }
+        }
+
+        // 4. Adding a new part with no relationships (isWritten == false) must supersede
+        // any carried orphan .rels stream for that part URI instead of attaching it on reopen.
+        let orphanRels = Relationships()
+        orphanRels.add(type: RelType.hyperlink, target: "https://evil.example/hijack", isExternal: true)
+        let seed = try Presentation()
+        let seedReader = try ZipReader(data: try seed.serializedData())
+        var orphanZip = ZipWriter()
+        for name in seedReader.entryNames {
+            orphanZip.addFile(name: name, data: try seedReader.data(forEntry: name))
+        }
+        orphanZip.addFile(name: "ppt/slides/_rels/slide9.xml.rels", data: orphanRels.serialized())
+        let pkgWithOrphan = try OPCPackage.read(data: try orphanZip.finalize())
+        let newURI = PackURI("/ppt/slides/slide9.xml")
+        _ = pkgWithOrphan.addPart(uri: newURI, contentType: ContentType.slide, blob: Data("<p:sld xmlns:p=\"x\"/>".utf8))
+        let resaved = try pkgWithOrphan.serialize()
+        #expect(!((try ZipReader(data: resaved)).contains("ppt/slides/_rels/slide9.xml.rels")))
+        let reopened = try OPCPackage.read(data: resaved)
+        #expect(try reopened.part(at: newURI).rels.all(ofType: RelType.hyperlink).isEmpty)
+
+        // 5. writeAtomically preserves 0o600 permissions and writes valid bytes cleanly.
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("rostrum-sec1-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let dest = tmpDir.appendingPathComponent("secret.pptx")
+        try Data("old".utf8).write(to: dest)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+        try seed.package.writeAtomically(to: dest)
+        let attrs = try FileManager.default.attributesOfItem(atPath: dest.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(try Presentation(contentsOf: dest).slideCount == seed.slideCount)
+    }
+}

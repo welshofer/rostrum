@@ -1,4 +1,11 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// One part in the package: a name, a content type, bytes, and its outgoing
 /// relationships.
@@ -475,6 +482,10 @@ public final class OPCPackage {
                 throw RostrumError.packageInvalid(
                     "part name \"\(name)\" has an empty segment")
             }
+            guard !PackURI.hasDotSegment(name) else {
+                throw RostrumError.packageInvalid(
+                    "part name \"\(name)\" contains a dot segment")
+            }
             let uri = PackURI("/" + name)
             guard let ct = package.contentTypes.declaredContentType(for: uri) else {
                 // Not a part — nothing can reference it, because a relationship
@@ -707,6 +718,7 @@ public final class OPCPackage {
     static func unwritablePartName(_ uri: PackURI) -> String? {
         let name = uri.memberName
         if PackURI.hasEmptySegment(name) { return "has an empty segment" }
+        if PackURI.hasDotSegment(name) { return "contains a dot segment" }
         if name == PackURI.contentTypes.memberName {
             return "collides with the content-types stream"
         }
@@ -724,16 +736,32 @@ public final class OPCPackage {
         guard url.isFileURL else { throw RostrumError.packageInvalid("save destination must be a file URL") }
         let zip = try makeZip()
         let existing = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let existingMode: Int? = existing?[.type] as? FileAttributeType == .typeRegular
+            ? (existing?[.posixPermissions] as? NSNumber)?.intValue
+            : nil
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".rostrum-\(UUID().uuidString).tmp")
-        guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
+        let fd = temporary.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            let createMode: mode_t = existingMode != nil ? 0o600 : 0o666
+            return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, createMode)
+        }
+        guard fd >= 0 else {
             throw RostrumError.packageInvalid("cannot create temporary file beside \(url.path)")
         }
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let handle = try FileHandle(forWritingTo: temporary)
-        do { try zip.write(to: handle); try handle.synchronize(); try handle.close() }
-        catch { try? handle.close(); throw error }
-        if existing?[.type] as? FileAttributeType == .typeRegular, let mode = existing?[.posixPermissions] {
-            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: temporary.path)
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try zip.write(to: handle)
+            try handle.synchronize()
+            if let existingMode {
+                guard fchmod(fd, mode_t(existingMode & 0o7777)) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: temporary.path])
+                }
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
         }
         // Foundation re-exports this POSIX primitive on all supported platforms.
         // A sibling rename publishes atomically, refuses directory destinations,
@@ -859,11 +887,9 @@ public final class OPCPackage {
         if rels.isWritten {
             derived.insert(PackURI.packageRels.memberName)
         }
-        for (uri, part) in parts {
+        for (uri, _) in parts {
             derived.insert(uri.memberName)
-            if part.rels.isWritten {
-                derived.insert(uri.relsURI.memberName)
-            }
+            derived.insert(uri.relsURI.memberName)
         }
 
         // Carried entries next, each sorted — a fixed position and a fixed

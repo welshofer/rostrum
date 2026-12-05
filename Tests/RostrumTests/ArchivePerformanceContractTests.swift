@@ -342,4 +342,44 @@ import Testing
         #expect(decoded == png)
         #expect(imagePart.blob.startIndex == 0)
     }
+
+    @Test func lazyArchiveRejectsDotSegmentsZeroCacheSkipsEmptyEntriesAndLRUEvictsOldest() throws {
+        // 1. Dot segments must be rejected on OPCArchive open.
+        for badName in ["ppt/../evil.xml", "ppt/./a.xml"] {
+            let reader = try ZipReader(data: try Presentation().serializedData())
+            var zip = ZipWriter()
+            for name in reader.entryNames { zip.addFile(name: name, data: try reader.data(forEntry: name)) }
+            zip.addFile(name: badName, data: Data("<x/>".utf8))
+            let bytes = try zip.finalize()
+            #expect(throws: RostrumError.self) { try OPCArchive(data: bytes, validation: .onAccess) }
+        }
+
+        // 2. cacheBytes == 0 must never retain empty entries (hits stay 0 on repeated reads).
+        let deck = try Presentation()
+        let emptyURI = PackURI("/ppt/media/empty.bin")
+        let aURI = PackURI("/ppt/media/a.bin")
+        let bURI = PackURI("/ppt/media/b.bin")
+        let cURI = PackURI("/ppt/media/c.bin")
+        deck.package.addPart(uri: emptyURI, contentType: "application/octet-stream", blob: Data())
+        deck.package.addPart(uri: aURI, contentType: "application/octet-stream", blob: Data(repeating: 1, count: 10))
+        deck.package.addPart(uri: bURI, contentType: "application/octet-stream", blob: Data(repeating: 2, count: 10))
+        deck.package.addPart(uri: cURI, contentType: "application/octet-stream", blob: Data(repeating: 3, count: 10))
+        let data = try deck.serializedData()
+
+        let zeroCache = try OPCArchive(data: data, validation: .onAccess, cacheBytes: 0)
+        #expect(try zeroCache.data(forPart: emptyURI).isEmpty)
+        #expect(try zeroCache.data(forPart: emptyURI).isEmpty)
+        #expect(zeroCache.cacheStatistics == .init(retainedBytes: 0, hits: 0, misses: 2))
+
+        // 3. O(1) LRU promotes accessed entries and evicts the least-recently-used entry.
+        let lru = try OPCArchive(data: data, validation: .onAccess, cacheBytes: 20)
+        #expect(try lru.data(forPart: aURI) == Data(repeating: 1, count: 10)) // miss (1) -> [a]
+        #expect(try lru.data(forPart: bURI) == Data(repeating: 2, count: 10)) // miss (2) -> [a, b]
+        #expect(try lru.data(forPart: aURI) == Data(repeating: 1, count: 10)) // hit (1)  -> [b, a]
+        #expect(try lru.data(forPart: cURI) == Data(repeating: 3, count: 10)) // miss (3), evicts b -> [a, c]
+        #expect(lru.cacheStatistics == .init(retainedBytes: 20, hits: 1, misses: 3))
+        #expect(try lru.data(forPart: aURI) == Data(repeating: 1, count: 10)) // hit (2)  -> [c, a]
+        #expect(try lru.data(forPart: bURI) == Data(repeating: 2, count: 10)) // miss (4), evicts c -> [a, b]
+        #expect(lru.cacheStatistics == .init(retainedBytes: 20, hits: 2, misses: 4))
+    }
 }
