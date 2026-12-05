@@ -17,19 +17,32 @@ public final class OPCArchive {
         public let hits: Int
         public let misses: Int
     }
+    private final class CacheNode {
+        let key: String
+        let value: Data
+        weak var prev: CacheNode?
+        var next: CacheNode?
+        init(key: String, value: Data) { self.key = key; self.value = value }
+    }
+    private static let maxCachedEntries = 4096
     private let source: Data
     private let reader: ZipReader
     private let limits: ZipReader.Limits
     private let maximumEntryBytes: Int
     private let cacheBudget: Int
-    private var cache: [String: Data] = [:]
-    private var recency: [String] = []
+    private var cache: [String: CacheNode] = [:]
+    private var head: CacheNode?
+    private var tail: CacheNode?
     private var retained = 0
     private var hits = 0
     private var misses = 0
     public let contentTypes: ContentTypesMap
     public let relationships: Relationships
     public let partURIs: [PackURI]
+
+    deinit {
+        unlinkAllNodes()
+    }
 
     public init(data: Data, validation: Validation = .strict,
                 limits: ZipReader.Limits = .default,
@@ -52,6 +65,9 @@ public final class OPCArchive {
             guard !PackURI.hasEmptySegment(name) else {
                 throw RostrumError.packageInvalid("part name \(name) has an empty segment")
             }
+            guard !PackURI.hasDotSegment(name) else {
+                throw RostrumError.packageInvalid("part name \(name) contains a dot segment")
+            }
         }
         partURIs = reader.entryNames.filter {
             !$0.hasSuffix("/") && !$0.hasSuffix(".rels") && $0 != PackURI.contentTypes.memberName
@@ -70,7 +86,11 @@ public final class OPCArchive {
     }
 
     public var cacheStatistics: CacheStatistics { .init(retainedBytes: retained, hits: hits, misses: misses) }
-    public func clearCache() { cache.removeAll(); recency.removeAll(); retained = 0 }
+    public func clearCache() {
+        unlinkAllNodes()
+        cache.removeAll()
+        retained = 0
+    }
 
     public func data(forPart uri: PackURI) throws -> Data {
         if reader.contains(uri.memberName) { return try read(uri.memberName) }
@@ -95,19 +115,59 @@ public final class OPCArchive {
         return resolved
     }
 
+    private func unlinkAllNodes() {
+        var current = head
+        head = nil
+        tail = nil
+        while let node = current {
+            current = node.next
+            node.prev = nil
+            node.next = nil
+        }
+    }
+
+    private func remove(_ node: CacheNode) {
+        let prev = node.prev
+        let next = node.next
+        if let prev { prev.next = next } else { head = next }
+        if let next { next.prev = prev } else { tail = prev }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func appendToTail(_ node: CacheNode) {
+        node.prev = tail
+        node.next = nil
+        if let tail { tail.next = node } else { head = node }
+        tail = node
+    }
+
+    private func moveToTail(_ node: CacheNode) {
+        guard node !== tail else { return }
+        remove(node)
+        appendToTail(node)
+    }
+
     private func read(_ name: String) throws -> Data {
-        if let value = cache[name] {
-            hits += 1; recency.removeAll { $0 == name }; recency.append(name)
-            return value
+        if let node = cache[name] {
+            hits += 1
+            moveToTail(node)
+            return node.value
         }
         misses += 1
         let value = try reader.data(forEntry: name)
-        if value.count <= cacheBudget {
-            while retained + value.count > cacheBudget, let oldest = recency.first {
-                recency.removeFirst()
-                retained -= cache.removeValue(forKey: oldest)?.count ?? 0
+        if cacheBudget > 0, value.count <= cacheBudget {
+            while retained + value.count > cacheBudget || cache.count >= Self.maxCachedEntries,
+                  let oldest = head {
+                remove(oldest)
+                if let removed = cache.removeValue(forKey: oldest.key) {
+                    retained -= removed.value.count
+                }
             }
-            cache[name] = value; recency.append(name); retained += value.count
+            let node = CacheNode(key: name, value: value)
+            cache[name] = node
+            appendToTail(node)
+            retained += value.count
         }
         return value
     }
