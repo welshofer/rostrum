@@ -523,6 +523,14 @@ private func chartDescendants(_ element: XML.Element, named name: String) -> [XM
         tooMany.series = Array(repeating: ChartData.Series(name: "S", values: [1]), count: 256)
         #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: tooMany) }
 
+        var tooManyXY = XYChartData(name: "S", points: [(1, 2)])
+        tooManyXY.series = Array(repeating: XYChartData.Series(name: "S", points: [(1, 2)]), count: 256)
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeXY(data: tooManyXY) }
+
+        var tooManyBubble = BubbleChartData(name: "S", points: [.init(x: 1, y: 2, size: 3)])
+        tooManyBubble.series = Array(repeating: BubbleChartData.Series(name: "S", points: [.init(x: 1, y: 2, size: 3)]), count: 256)
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeBubble(data: tooManyBubble) }
+
         var nanChart = ChartData(categories: ["Q1"], name: "S", values: [1])
         nanChart.series[0].values = [.nan]
         #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: nanChart) }

@@ -308,5 +308,46 @@ import Testing
             .replacingOccurrences(of: "http://schemas.openxmlformats.org/spreadsheetml/2006/main", with: "urn:bogus").utf8))
         let reader5 = try ChartWorkbookReader(data: pkg5.serialize())
         #expect(reader5.cells(for: "Sheet1!B2:B4") == nil)
+
+        // 4. End-to-end ISO Strict OOXML workbook (Strict officeDocument/worksheet/sharedStrings rels + Strict namespaces).
+        let pkgStrict = try OPCPackage.read(data: baseData)
+        pkgStrict.rels.setItems(pkgStrict.rels.items.map { rel in
+            if rel.type == RelType.officeDocument {
+                return Relationship(rId: rel.rId, type: "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument", target: rel.target, isExternal: false)
+            }
+            return rel
+        })
+        let wbStrict = try pkgStrict.part(at: PackURI("/xl/workbook.xml"))
+        wbStrict.replaceBlob(Data(String(decoding: wbStrict.blob, as: UTF8.self)
+            .replacingOccurrences(of: "http://schemas.openxmlformats.org/spreadsheetml/2006/main", with: "http://purl.oclc.org/ooxml/spreadsheetml/main")
+            .replacingOccurrences(of: "http://schemas.openxmlformats.org/officeDocument/2006/relationships", with: "http://purl.oclc.org/ooxml/officeDocument/relationships").utf8))
+        wbStrict.rels.setItems(wbStrict.rels.items.map { rel in
+            let updatedType = rel.type.replacingOccurrences(of: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/", with: "http://purl.oclc.org/ooxml/officeDocument/relationships/")
+            return Relationship(rId: rel.rId, type: updatedType, target: rel.target, isExternal: rel.isExternal)
+        })
+        for uri in ["/xl/worksheets/sheet1.xml", "/xl/sharedStrings.xml"] {
+            let p = try pkgStrict.part(at: PackURI(uri))
+            p.replaceBlob(Data(String(decoding: p.blob, as: UTF8.self)
+                .replacingOccurrences(of: "http://schemas.openxmlformats.org/spreadsheetml/2006/main", with: "http://purl.oclc.org/ooxml/spreadsheetml/main")
+                .replacingOccurrences(of: "http://schemas.openxmlformats.org/officeDocument/2006/relationships", with: "http://purl.oclc.org/ooxml/officeDocument/relationships").utf8))
+        }
+        let strictReader = try ChartWorkbookReader(data: pkgStrict.serialize())
+        #expect(strictReader.cells(for: "Sheet1!A2:A4")?.map { $0?.text } == ["A", "B", "C"])
+        #expect(strictReader.cells(for: "Sheet1!B2:B4")?.map { $0?.number } == [10, nil, 30])
+
+        // 5. Duplicate relationship ID attributes on <sheet> and external officeDocument alongside internal rel must be rejected.
+        let pkgDup = try OPCPackage.read(data: baseData)
+        let wbDup = try pkgDup.mainDocumentPart()
+        let wbDupXML = String(decoding: wbDup.blob, as: UTF8.self)
+            .replacingOccurrences(of: "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",
+                                  with: "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:rel=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"")
+            .replacingOccurrences(of: "r:id=\"rId1\"", with: "r:id=\"rId1\" rel:id=\"rId1\"")
+        wbDup.replaceBlob(Data(wbDupXML.utf8))
+        let dupReader = try ChartWorkbookReader(data: pkgDup.serialize())
+        #expect(dupReader.cells(for: "Sheet1!B2:B4") == nil)
+
+        let pkgExt = try OPCPackage.read(data: baseData)
+        pkgExt.rels.add(type: "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument", target: "https://example.invalid/wb.xlsx", isExternal: true)
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbookReader(data: pkgExt.serialize()) }
     }
 }

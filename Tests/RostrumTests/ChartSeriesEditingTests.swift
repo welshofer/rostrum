@@ -727,6 +727,37 @@ import Testing
         #expect(lineSmoothIdx < lineExtIdx)
         #expect(try lineDeck.validate().isEmpty)
 
+        // 1c. Series 0 has an empty c:cat (ptCount=0) and series 1 holds real categories; removing series 1 must populate series 0's c:cat.
+        let emptyCatDeck = try deckWithChart()
+        let emptyCatChart = try #require(emptyCatDeck.charts.first)
+        let ser0Cat = try #require(emptyCatChart.seriesElements[0].firstChild(named: "c:cat"))
+        let ser0CatCache = try #require(Chart.textCache(in: ser0Cat))
+        ser0CatCache.removeChildren(named: "c:pt")
+        ser0CatCache.firstChild(named: "c:ptCount")?[attribute: "val"] = "0"
+        emptyCatChart.part.markDirty()
+        try emptyCatChart.removeSeries(at: 1)
+        #expect(emptyCatChart.categories == ["Q1", "Q2", "Q3"])
+        #expect(emptyCatChart.data != nil)
+
+        // 1d. Series 0 has an empty c:cat, series 1 omits c:cat, series 2 holds real categories; removing series 0 must NOT copy the empty c:cat onto series 1.
+        let threeDeck = try deckWithChart(data: ChartData(
+            categories: ["Q1", "Q2", "Q3"],
+            series: [.init(name: "A", values: [1, 2, 3]),
+                     .init(name: "B", values: [4, 5, 6]),
+                     .init(name: "C", values: [7, 8, 9])]))
+        let threeChart = try #require(threeDeck.charts.first)
+        let s0Cat = try #require(threeChart.seriesElements[0].firstChild(named: "c:cat"))
+        let s0Cache = try #require(Chart.textCache(in: s0Cat))
+        s0Cache.removeChildren(named: "c:pt")
+        s0Cache.firstChild(named: "c:ptCount")?[attribute: "val"] = "0"
+        threeChart.seriesElements[1].removeChildren(named: "c:cat")
+        threeChart.part.markDirty()
+        try threeChart.removeSeries(at: 0)
+        #expect(threeChart.seriesElements[0].firstChild(named: "c:cat") == nil)
+        #expect(threeChart.categories == ["Q1", "Q2", "Q3"])
+        try threeChart.removeSeries(at: 1)
+        #expect(threeChart.categories == ["Q1", "Q2", "Q3"])
+
         // 2. addSeriesProblem must return .nonFiniteValue for NaN / +Inf / -Inf matching addSeries.
         let beforeNonFinite = try reopened.serializedData()
         let badInputs: [[Double?]] = [

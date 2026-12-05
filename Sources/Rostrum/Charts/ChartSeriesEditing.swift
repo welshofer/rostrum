@@ -312,12 +312,18 @@ public extension Chart {
 
         let removedSeries = seriesBefore[index]
         let removedCat = removedSeries.firstChild(named: "c:cat")
+        let removedHasReadableCategories = removedCat.map { !readStrings(in: $0).isEmpty } ?? false
         plot.removeChild(removedSeries)
         let survivors = plot.children(named: "c:ser")
-        if let removedCat, let firstSurvivor = survivors.first,
-           firstSurvivor.firstChild(named: "c:cat") == nil {
-            firstSurvivor.insertChild(removedCat.deepCopy(),
-                                      beforeAnyOf: Self.childrenAfterCategories)
+        if removedHasReadableCategories, let removedCat, let firstSurvivor = survivors.first {
+            if let existingCat = firstSurvivor.firstChild(named: "c:cat") {
+                if readStrings(in: existingCat).isEmpty {
+                    Self.setStrings(current.categories, in: existingCat)
+                }
+            } else {
+                firstSurvivor.insertChild(removedCat.deepCopy(),
+                                          beforeAnyOf: Self.childrenAfterCategories)
+            }
         }
         let lastRow = current.categories.count + 1
         for (position, element) in survivors.enumerated() {

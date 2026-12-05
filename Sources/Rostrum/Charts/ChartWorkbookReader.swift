@@ -56,6 +56,10 @@ final class ChartWorkbookReader {
     private var sheetCache: [String: [Address: Cell]] = [:]
     private var unreadableSheets: Set<String> = []
 
+    private static let officeDocumentRelTypes: Set<String> = [
+        RelType.officeDocument,
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+    ]
     private static let spreadsheetNamespaces: Set<String> = [
         "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
         "http://purl.oclc.org/ooxml/spreadsheetml/main",
@@ -99,13 +103,20 @@ final class ChartWorkbookReader {
             self.uri = scope[prefix] ?? ""
         }
 
-        var children: [Node] { element.childElements.map { Node($0, inherited: namespaces) } }
+        var children: [Node] {
+            var out: [Node] = []
+            for child in element.children {
+                if case .element(let el) = child { out.append(Node(el, inherited: namespaces)) }
+            }
+            return out
+        }
         func isSheet(_ name: String) -> Bool {
             local == name && ChartWorkbookReader.spreadsheetNamespaces.contains(uri)
         }
         func firstSheetChild(_ name: String) -> Node? {
-            for child in element.childElements {
-                let node = Node(child, inherited: namespaces)
+            for child in element.children {
+                guard case .element(let el) = child else { continue }
+                let node = Node(el, inherited: namespaces)
                 if node.isSheet(name) { return node }
             }
             return nil
@@ -127,11 +138,11 @@ final class ChartWorkbookReader {
     init(data: Data) throws {
         guard data.count <= 64 << 20 else { throw RostrumError.packageInvalid("chart workbook exceeds read budget") }
         let package = try OPCPackage.read(data: data, limits: .init(totalUncompressedBytes: 64 << 20))
-        let rootRels = package.rels.all(ofType: RelType.officeDocument)
+        let rootRels = package.rels.items.filter { Self.officeDocumentRelTypes.contains($0.type) }
         guard !rootRels.isEmpty, !rootRels.contains(where: \.isExternal) else {
             throw RostrumError.packageInvalid("chart workbook has no internal workbook part")
         }
-        let workbook = try package.mainDocumentPart()
+        let workbook = try package.part(at: PackURI.resolve(target: rootRels[0].target, relativeTo: "/"))
         let root = Node(try workbook.dom())
         guard root.isSheet("workbook") else { throw RostrumError.packageInvalid("chart data is not a workbook") }
         var sheets: [String: Part] = [:]
@@ -209,12 +220,26 @@ final class ChartWorkbookReader {
     }
 
     private static func parseDecimalNumber(_ raw: String) -> Double? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed.utf8.allSatisfy({ (48...57).contains($0) || [43, 45, 46, 69, 101].contains($0) }),
-              let number = Double(trimmed),
+        let bytes = Array(raw.utf8)
+        var start = 0
+        var end = bytes.count
+        while start < end, isXMLWhitespace(bytes[start]) { start += 1 }
+        while end > start, isXMLWhitespace(bytes[end - 1]) { end -= 1 }
+        guard start < end else { return nil }
+        let slice = bytes[start..<end]
+        for byte in slice {
+            switch byte {
+            case 48...57, 43, 45, 46, 69, 101: continue
+            default: return nil
+            }
+        }
+        guard let number = Double(String(decoding: slice, as: UTF8.self)),
               number.isFinite else { return nil }
         return number
+    }
+
+    private static func isXMLWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
     }
 
     private static func stringContent(_ node: Node) -> String {
