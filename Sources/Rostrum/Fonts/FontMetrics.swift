@@ -321,7 +321,8 @@ public struct FontMetrics: Sendable {
         self.advances = advances
 
         let cmap = try require("cmap", atLeast: 4)
-        characterMap = try CharacterMap(reader: reader, cmapOffset: cmap)
+        let cmapLength = tables["cmap"]!.length
+        characterMap = try CharacterMap(reader: reader, cmapOffset: cmap, cmapLength: cmapLength)
 
         // Family names — lenient: a malformed name record is skipped, never
         // fatal, because names are a convenience while metrics are the point.
@@ -513,18 +514,33 @@ private enum CharacterMap: Sendable {
                  ends: [Int], starts: [Int], deltas: [Int], rangeOffsets: [Int])
     case format12(groups: [(start: Int, end: Int, glyph: Int)])
 
-    init(reader: SFNTReader, cmapOffset: Int) throws {
+    init(reader: SFNTReader, cmapOffset: Int, cmapLength: Int) throws {
+        let cmapEnd = cmapOffset + cmapLength
         let numTables = try reader.u16(cmapOffset + 2)
+        guard 4 + 8 * numTables <= cmapLength else {
+            throw RostrumError.fontCorrupt("cmap encoding directory extends past table length")
+        }
         var best: (score: Int, offset: Int, format: Int)?
         for i in 0..<numTables {
             let record = cmapOffset + 4 + 8 * i
             let platform = try reader.u16(record)
-            let subOffset = cmapOffset + (try reader.u32(record + 4))
-            guard subOffset + 2 <= reader.count else { continue }
+            let encoding = try reader.u16(record + 2)
+            let relOffset = try reader.u32(record + 4)
+            guard relOffset >= 0, relOffset + 2 <= cmapLength else { continue }
+            let subOffset = cmapOffset + relOffset
             let format = try reader.u16(subOffset)
             guard format == 4 || format == 12 else { continue }
-            var score = format == 12 ? 4 : 2
-            if platform == 3 || platform == 0 { score += 1 }
+            let score: Int
+            switch (platform, encoding) {
+            case (3, 10), (3, 1):
+                score = format == 12 ? 60 : 40
+            case (0, _):
+                score = format == 12 ? 50 : 30
+            case (3, 0):
+                score = format == 12 ? 12 : 10
+            default:
+                continue
+            }
             if best == nil || score > best!.score {
                 best = (score, subOffset, format)
             }
@@ -534,11 +550,18 @@ private enum CharacterMap: Sendable {
         }
 
         if chosen.format == 12 {
+            guard chosen.offset + 16 <= cmapEnd else {
+                throw RostrumError.fontCorrupt("cmap format 12 header extends past table length")
+            }
+            let subLength = try reader.u32(chosen.offset + 4)
+            guard subLength >= 16, chosen.offset + subLength <= cmapEnd else {
+                throw RostrumError.fontCorrupt("cmap format 12 subtable extends past table length")
+            }
             let numGroups = try reader.u32(chosen.offset + 12)
-            // 12 bytes per group; cap sanity-checks the count against the file
-            // size before reserving anything.
-            guard chosen.offset + 16 + 12 * numGroups <= reader.count else {
-                throw RostrumError.fontCorrupt("cmap format 12 group array extends past end of file")
+            // 12 bytes per group; cap sanity-checks the count against the
+            // subtable size before reserving anything.
+            guard 16 + 12 * numGroups <= subLength else {
+                throw RostrumError.fontCorrupt("cmap format 12 group array extends past subtable length")
             }
             var groups: [(start: Int, end: Int, glyph: Int)] = []
             groups.reserveCapacity(numGroups)
@@ -551,9 +574,12 @@ private enum CharacterMap: Sendable {
             }
             self = .format12(groups: groups)
         } else {
+            guard chosen.offset + 14 <= cmapEnd else {
+                throw RostrumError.fontCorrupt("cmap format 4 header extends past table length")
+            }
             let length = try reader.u16(chosen.offset + 2)
-            guard chosen.offset + length <= reader.count else {
-                throw RostrumError.fontCorrupt("cmap format 4 subtable extends past end of file")
+            guard length >= 16, chosen.offset + length <= cmapEnd else {
+                throw RostrumError.fontCorrupt("cmap format 4 subtable extends past table length")
             }
             let segCount = (try reader.u16(chosen.offset + 6)) / 2
             guard segCount >= 1, 16 + 8 * segCount <= length else {

@@ -114,18 +114,33 @@ public final class TextFrame {
               let ext = xfrm.firstChild(named: "a:ext") else { return }
         let widthEMU = ext.coordinate("cx") ?? 0
         guard widthEMU > 0 else { return }
-        let topInset = bodyPr.coordinate("tIns") ?? 45720
-        let bottomInset = bodyPr.coordinate("bIns") ?? 45720
+        let styles = package.map { RichTextLayout.inheritedStyles(for: shapeElement, owner: part, package: $0) } ?? []
+        var resolvedTheme: Theme?
+        if let package,
+           let layout = try? part.related(by: RelType.slideLayout, in: package),
+           let master = try? layout.related(by: RelType.slideMaster, in: package),
+           let themePart = try? master.related(by: RelType.theme, in: package) {
+            resolvedTheme = Theme(part: themePart, master: master)
+        }
+        let bodyChain = [bodyPr] + styles.filter { $0.name == "a:bodyPr" }
+        let topInset = max(0, bodyChain.lazy.compactMap { $0.coordinate("tIns") }.first ?? 45720)
+        let bottomInset = max(0, bodyChain.lazy.compactMap { $0.coordinate("bIns") }.first ?? 45720)
         let layout = RichTextLayout(
             textBody: txBody,
-            width: Double(widthEMU) / 12700.0,
+            width: Double(widthEMU) / Double(EMU.perPoint),
             height: 10000.0,
             fonts: fonts,
-            theme: nil,
+            theme: resolvedTheme,
+            inheritedStyles: styles,
             maxLines: 256
         )
-        let contentPoints = max(18.0, layout.contentHeight)
-        let neededEMU = max(12700, Int((contentPoints * 12700.0).rounded()) + max(0, topInset) + max(0, bottomInset))
+        let contentPoints = layout.contentHeight.isFinite ? max(18.0, layout.contentHeight) : 18.0
+        let contentEMU = EMU.points(contentPoints).rawValue
+        let maxEMU = OOXMLBounds.coordinate.upperBound
+        let clampedTop = min(maxEMU, topInset)
+        let clampedBottom = min(maxEMU - clampedTop, bottomInset)
+        let insetSum = clampedTop + clampedBottom
+        let neededEMU = min(maxEMU, max(12700, contentEMU >= maxEMU - insetSum ? maxEMU : contentEMU + insetSum))
         ext[attribute: "cy"] = String(neededEMU)
         part.markDirty()
     }
