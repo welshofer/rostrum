@@ -70,6 +70,8 @@ public enum RenderError: Error {
 /// mutated, and saved entirely inside here — only a `DeckResult` (URLs + value
 /// types) leaves.
 public actor DeckRenderer {
+    static let deckReadLimits = ZipReader.Limits(totalUncompressedBytes: DeckInspector.defaultReadLimit)
+
     public init() {}
 
     /// Recompose only the requested slide in a copy of the existing package.
@@ -105,7 +107,7 @@ public actor DeckRenderer {
             result.recoveryURL = snapshotURL
             return result
         }
-        let presentation = try Presentation(data: Data(contentsOf: sourceURL))
+        let presentation = try Presentation(data: Data(contentsOf: sourceURL, options: .mappedIfSafe), limits: Self.deckReadLimits)
         let missingFonts = Self.registerInstalledFonts(for: presentation)
         guard let index = (0..<presentation.slides.count).first(where: { (try? presentation.slides[$0].part.dom().firstChild(named: "p:cSld")?[attribute: "name"]) == "Lectern:" + slideID }) else {
             throw RenderError.renderFailed(underlying: "This deck no longer contains the saved slide. The original was left unchanged.")
@@ -120,7 +122,7 @@ public actor DeckRenderer {
         let result = try render(one, designURL: designURL, notesEnabled: saved.notesEnabled,
             into: temporary, images: saved.images, useSmartArt: saved.useSmartArt, template: template,
             layoutVariants: [slideID: variant])
-        let rendered = try Presentation(data: Data(contentsOf: result.url))
+        let rendered = try Presentation(data: Data(contentsOf: result.url, options: .mappedIfSafe), limits: Self.deckReadLimits)
         if needsOpener { try rendered.slides.remove(at: 0) }
         try Self.replaceAuthoredPages(in: presentation, startingAt: index, with: rendered,
             input: input, savedIDs: Set(saved.deck.slides.map(\.id)))
@@ -273,7 +275,7 @@ public actor DeckRenderer {
             try Task.checkCancellation()
             let preparation = PipelineTrace.begin("generation.prepare")
             defer { preparation?.end(outcome: "interrupted") }
-            let presentation = try template.map { try Presentation.fromTemplate(data: $0.data) } ?? Presentation()
+            let presentation = try template.map { try Presentation.fromTemplate(data: $0.data, limits: PowerPointTemplate.readLimits) } ?? Presentation()
             if template == nil, let designURL { _ = try presentation.applyDesign(contentsOf: designURL) }
             if template == nil {
                 try presentation.compileThemeMaster()
