@@ -204,6 +204,26 @@ public extension Presentation {
     func comparisonSlide(_ title: String, leftHeader: String, left: [String],
                          rightHeader: String, right: [String], style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
+        // Preflight card heading space before creating a slide so overflowing
+        // headings never leave an orphan slide in the presentation.
+        let headerPlan = headerLayout(kicker: nil, title: title, style: s)
+        let cardPadding = Swift.min(s.spacing.lg, .points(16))
+        let content = deckGrid(s).cell(column: 0, row: headerPlan.contentRow,
+                                       columnSpan: 12, rowSpan: 12 - headerPlan.contentRow)
+        let cols = content.split(.horizontal, count: 2, gutter: s.gutter)
+        let headStyle = s.with(.heading) { $0.sizePt = 24; $0.lineHeight = min($0.lineHeight, 1.15) }
+        let heading = headStyle.type(.heading)
+        for (col, headerText) in [(cols[0], leftHeader), (cols[1], rightHeader)] {
+            let cardContent = col.inset(by: cardPadding)
+            let lines = estimatedLines(headerText, style: heading, width: cardContent.width - .points(14.4))
+            let headHeight = headerText.isEmpty ? EMU.zero : EMU.points(
+                Double(Swift.max(1, lines)) * heading.sizePt * Swift.max(1.25, heading.lineHeight * 1.25) + 7.2)
+            let gap = headerText.isEmpty ? EMU.zero : s.spacing.sm
+            let bodyHeight = cardContent.height - headHeight - gap
+            guard bodyHeight > .points(20) else {
+                throw RostrumError.packageInvalid("Comparison heading leaves no readable body area.")
+            }
+        }
         let slide = try startContentSlide(s)
         let headerInfo = try placeHeader(on: slide, kicker: nil, title: title, style: s)
         // Cards start where the header says content may start — no higher.
@@ -215,18 +235,13 @@ public extension Presentation {
         // 40pt headline had its descenders covered by the cards — measured at
         // 0.29in of overlap. Headroom is not worth printing over the title, and
         // the bullets inside are size-fitted anyway.
-        let cardRow = headerInfo.contentRow
-        let content = deckGrid(s).cell(column: 0, row: cardRow, columnSpan: 12, rowSpan: 12 - cardRow)
-        let cols = content.split(.horizontal, count: 2, gutter: s.gutter)
         // Reserve measured header height before assigning the remaining body
         // space. A fixed percentage cannot accommodate real wrapped headings.
-        let headStyle = s.with(.heading) { $0.sizePt = 24; $0.lineHeight = min($0.lineHeight, 1.15) }
         for (col, headerText, items) in [(cols[0], leftHeader, left), (cols[1], rightHeader, right)] {
-            let card = try slide.addCard(in: col, style: s, padding: min(s.spacing.lg, .points(16)))
-            let heading = headStyle.type(.heading)
+            let card = try slide.addCard(in: col, style: s, padding: cardPadding)
             let lines = estimatedLines(headerText, style: heading, width: card.content.width - .points(14.4))
             let headHeight = headerText.isEmpty ? EMU.zero : EMU.points(
-                Double(max(1, lines)) * heading.sizePt * max(1.25, heading.lineHeight * 1.25) + 7.2)
+                Double(Swift.max(1, lines)) * heading.sizePt * Swift.max(1.25, heading.lineHeight * 1.25) + 7.2)
             let gap = headerText.isEmpty ? EMU.zero : s.spacing.sm
             let bodyHeight = card.content.height - headHeight - gap
             guard bodyHeight > .points(20) else {
@@ -449,11 +464,10 @@ public extension Presentation {
                     kicker: String? = nil, colors: [Color]? = nil,
                     options: ChartOptions = ChartOptions(), style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
-        let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
         // Charts otherwise draw their own text in the theme font at a flat
         // 14pt, which is what makes a generated chart look bolted on next to
-        // the slide it sits in.
+        // the slide it sits in. Default options.text before preflight so a
+        // non-finite caption sizePt fails atomically without adding a slide.
         var options = options
         if options.text == nil {
             let caption = s.type(.caption)
@@ -465,6 +479,11 @@ public extension Presentation {
                 color: DeckStyle.legibleEmphasis(s.mutedInk, on: s.background, ink: s.ink),
                 sizePt: Swift.min(caption.sizePt, 12))
         }
+        try data.requireFiniteValues()
+        try options.requireFiniteAxes()
+        _ = try ChartWorkbook.make(data: data)
+        let slide = try startContentSlide(s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s)
         try slide.shapes.addChart(kind, data: data, frame: content,
                                   colors: colors ?? s.plotColors, options: options)
         return slide
@@ -912,21 +931,12 @@ public extension Presentation {
         return Rect(x: region.x, y: y, width: region.width, height: Swift.max(.zero, region.maxY - y))
     }
 
-    /// Reserve the title's measured height before positioning its divider or
-    /// body. A three-line title requires three lines of space, not a wrap flag.
-    private func placeHeader(on slide: Slide, kicker: String?, title: String,
-                             style: DeckStyle,
-                             reservingSideImage: Bool = false,
-                             imageSide: SideImage = .right) throws -> (contentRow: Int, titleWraps: Bool, contentY: EMU) {
+    private func headerLayout(kicker: String?, title: String, style: DeckStyle)
+        -> (titleStyle: DeckStyle, band: Rect, contentRow: Int, titleWraps: Bool, contentY: EMU) {
         let grid = deckGrid(style)
-        // The headline belongs to the slide, not either body column.
         let columns = 11
         let column = 0
-        var titleRow = 0
-        if let kicker {
-            try slide.addKicker(kicker, in: grid.cell(column: column, row: 0, columnSpan: columns), style: style)
-            titleRow = 1
-        }
+        let titleRow = kicker == nil ? 0 : 1
         let original = grid.cell(column: column, row: titleRow, columnSpan: columns, rowSpan: 2)
         let fitted = fitSize([title], font: style.type(.title).font,
                              candidates: [style.type(.title).sizePt, 34, 30],
@@ -937,13 +947,30 @@ public extension Presentation {
         let lines = estimatedLines(title, style: ts, width: original.width)
         let height = Double(Swift.max(1, lines)) * ts.sizePt * Swift.max(1.2, ts.lineHeight * 1.2) + 6
         let band = Rect(x: original.x, y: original.y, width: original.width, height: .points(height))
-        try slide.addText(title, in: band, role: .title, style: titleStyle, anchor: .top).markAsPlaceholder(type: "title")
-        let rule = style.mutedInk.mixed(with: style.background, amount: 0.72)
-        try slide.shapes.addShape(.rectangle,
-            frame: Rect(x: band.x, y: band.maxY + .points(4), width: band.width, height: .points(1)), fill: .solid(rule))
         let y = band.maxY + .points(20)
         let row = (0...11).first { grid.cell(column: column, row: $0).y >= y } ?? 11
-        return (row, lines > 1, y)
+        return (titleStyle, band, row, lines > 1, y)
+    }
+
+    /// Reserve the title's measured height before positioning its divider or
+    /// body. A three-line title requires three lines of space, not a wrap flag.
+    private func placeHeader(on slide: Slide, kicker: String?, title: String,
+                             style: DeckStyle,
+                             reservingSideImage: Bool = false,
+                             imageSide: SideImage = .right) throws -> (contentRow: Int, titleWraps: Bool, contentY: EMU) {
+        let grid = deckGrid(style)
+        // The headline belongs to the slide, not either body column.
+        let columns = 11
+        let column = 0
+        if let kicker {
+            try slide.addKicker(kicker, in: grid.cell(column: column, row: 0, columnSpan: columns), style: style)
+        }
+        let layout = headerLayout(kicker: kicker, title: title, style: style)
+        try slide.addText(title, in: layout.band, role: .title, style: layout.titleStyle, anchor: .top).markAsPlaceholder(type: "title")
+        let rule = style.mutedInk.mixed(with: style.background, amount: 0.72)
+        try slide.shapes.addShape(.rectangle,
+            frame: Rect(x: layout.band.x, y: layout.band.maxY + .points(4), width: layout.band.width, height: .points(1)), fill: .solid(rule))
+        return (layout.contentRow, layout.titleWraps, layout.contentY)
     }
 
     /// Deterministic wrap estimate. With the style's font registered in

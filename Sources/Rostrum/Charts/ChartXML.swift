@@ -241,16 +241,19 @@ enum ChartXML {
         if let color { serEl.appendElement(solidSpPr(color)) }
         let n = series.points.count
         let xVal = XML.Element("c:xVal")
-        xVal.appendElement(numRef(formula: "Sheet1!$\(xCol)$2:$\(xCol)$\(n + 1)",
-                                  values: series.points.map(\.x)))
+        xVal.appendElement(n > 0
+            ? numRef(formula: "Sheet1!$\(xCol)$2:$\(xCol)$\(n + 1)", values: series.points.map(\.x))
+            : emptyNumLit())
         serEl.appendElement(xVal)
         let yVal = XML.Element("c:yVal")
-        yVal.appendElement(numRef(formula: "Sheet1!$\(yCol)$2:$\(yCol)$\(n + 1)",
-                                  values: series.points.map(\.y)))
+        yVal.appendElement(n > 0
+            ? numRef(formula: "Sheet1!$\(yCol)$2:$\(yCol)$\(n + 1)", values: series.points.map(\.y))
+            : emptyNumLit())
         serEl.appendElement(yVal)
         let sizes = XML.Element("c:bubbleSize")
-        sizes.appendElement(numRef(formula: "Sheet1!$\(sizeCol)$2:$\(sizeCol)$\(n + 1)",
-                                   values: series.points.map(\.size)))
+        sizes.appendElement(n > 0
+            ? numRef(formula: "Sheet1!$\(sizeCol)$2:$\(sizeCol)$\(n + 1)", values: series.points.map(\.size))
+            : emptyNumLit())
         serEl.appendElement(sizes)
         serEl.appendElement(V("c:bubble3D", "0"))
         return serEl
@@ -588,15 +591,23 @@ enum ChartXML {
         }
         let n = series.points.count
         let xVal = XML.Element("c:xVal")
-        xVal.appendElement(numRef(formula: "Sheet1!$\(xCol)$2:$\(xCol)$\(n + 1)",
-                                  values: series.points.map { $0.x }))
+        xVal.appendElement(n > 0
+            ? numRef(formula: "Sheet1!$\(xCol)$2:$\(xCol)$\(n + 1)", values: series.points.map { $0.x })
+            : emptyNumLit())
         serEl.appendElement(xVal)
         let yVal = XML.Element("c:yVal")
-        yVal.appendElement(numRef(formula: "Sheet1!$\(yCol)$2:$\(yCol)$\(n + 1)",
-                                  values: series.points.map { $0.y }))
+        yVal.appendElement(n > 0
+            ? numRef(formula: "Sheet1!$\(yCol)$2:$\(yCol)$\(n + 1)", values: series.points.map { $0.y })
+            : emptyNumLit())
         serEl.appendElement(yVal)
         serEl.appendElement(V("c:smooth", "0"))
         return serEl
+    }
+
+    private static func emptyNumLit() -> XML.Element {
+        let lit = XML.Element("c:numLit")
+        lit.appendElement(V("c:ptCount", "0"))
+        return lit
     }
 
     // MARK: - References
