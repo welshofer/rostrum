@@ -84,9 +84,9 @@ public struct ContentTypesMap {
                 guard let part = child[attribute: "PartName"], let ct = child[attribute: "ContentType"] else {
                     throw RostrumError.packageInvalid("<Override> missing PartName or ContentType")
                 }
-                guard let uri = PackURI(parsing: part) else {
+                guard let uri = PackURI(parsing: part), !PackURI.hasDotSegment(uri.memberName) else {
                     throw RostrumError.packageInvalid(
-                        "<Override PartName=\"\(part)\"> is not an absolute part name")
+                        "<Override PartName=\"\(part)\"> is not a valid absolute part name")
                 }
                 map.overrides[uri] = ct
             default:

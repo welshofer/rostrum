@@ -53,6 +53,11 @@ public struct PackURI: Hashable, Sendable, CustomStringConvertible {
         memberName.split(separator: "/", omittingEmptySubsequences: false).contains(where: \.isEmpty)
     }
 
+    /// Does this zip member name contain a `.` or `..` path segment (OPC M1.10)?
+    static func hasDotSegment(_ memberName: String) -> Bool {
+        memberName.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == "." || $0 == ".." }
+    }
+
     /// The special URI of the content-types stream, which is *not* a part.
     public static let contentTypes = PackURI("/[Content_Types].xml")
     /// The package-level relationships part.
