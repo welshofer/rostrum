@@ -10,6 +10,17 @@ enum ChartWorkbook {
     /// Layout: categories in A2:A(n+1); series k name in row 1 of column
     /// B+k; values beneath. Must agree with the c:f formulas in ChartXML.
     static func make(data: ChartData) throws -> Data {
+        guard !data.categories.isEmpty else {
+            throw RostrumError.packageInvalid("chart workbook requires at least one category")
+        }
+        guard !data.series.isEmpty, data.series.count <= 255 else {
+            throw RostrumError.packageInvalid("chart workbook requires 1...255 series")
+        }
+        for series in data.series where series.values.count != data.categories.count {
+            throw RostrumError.packageInvalid(
+                "series \"\(series.name)\" has \(series.values.count) values for \(data.categories.count) categories")
+        }
+        try data.requireFiniteValues()
         var zip = ZipWriter()
         zip.addFile(name: "[Content_Types].xml", data: Data(contentTypesXML.utf8))
         zip.addFile(name: "_rels/.rels", data: Data(relsXML.utf8))
@@ -28,6 +39,10 @@ enum ChartWorkbook {
     /// column `seriesColumn(2i)`, y-values (with the series name in row 1) in
     /// column `seriesColumn(2i+1)` — matching the c:f formulas in ChartXML.
     static func makeXY(data: XYChartData) throws -> Data {
+        guard !data.series.isEmpty, data.series.count <= 255 else {
+            throw RostrumError.packageInvalid("XY chart workbook requires 1...255 series")
+        }
+        try data.requireFiniteValues()
         var zip = ZipWriter()
         zip.addFile(name: "[Content_Types].xml", data: Data(contentTypesXML.utf8))
         zip.addFile(name: "_rels/.rels", data: Data(relsXML.utf8))
@@ -43,6 +58,10 @@ enum ChartWorkbook {
     }
 
     static func makeBubble(data: BubbleChartData) throws -> Data {
+        guard !data.series.isEmpty, data.series.count <= 255 else {
+            throw RostrumError.packageInvalid("bubble chart workbook requires 1...255 series")
+        }
+        try data.requireFiniteValues()
         var zip = ZipWriter()
         zip.addFile(name: "[Content_Types].xml", data: Data(contentTypesXML.utf8))
         zip.addFile(name: "_rels/.rels", data: Data(relsXML.utf8))
