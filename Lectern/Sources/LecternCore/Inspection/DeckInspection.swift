@@ -165,7 +165,9 @@ public enum DeckInspector {
                                onEvent: (Event) -> Void = { _ in }) throws -> DeckInspection {
         try Task.checkCancellation()
         onEvent(.opening)
-        let data = try PipelineTrace.measure("inspect.read") { try Data(contentsOf: url) }
+        let data = try PipelineTrace.measure("inspect.read") {
+            try Data(contentsOf: url, options: .mappedIfSafe)
+        }
         guard !data.isEmpty else { throw DeckInspectionError.emptyFile }
         let deck: Presentation
         do {
