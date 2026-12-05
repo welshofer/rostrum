@@ -75,9 +75,12 @@ public final class Slides: Sequence {
     /// Append a new blank slide (using the deck's first layout) and return it.
     @discardableResult
     public func add() throws -> Slide {
+        try add(boundToLayoutPart: try firstLayoutPart())
+    }
+
+    func add(boundToLayoutPart layout: Part) throws -> Slide {
         let uri = nextSlideURI()
         let slideID = try nextSlideID()
-        let layout = try firstLayoutPart()
         let list = try sldIdLst()
         let oldIDs = list.childElements.compactMap { $0[attribute: "id"].flatMap(Int.init) }
         let sections = try Sections(package: package, presentationPart: presentationPart)

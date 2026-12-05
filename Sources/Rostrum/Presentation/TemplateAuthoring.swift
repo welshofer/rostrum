@@ -174,8 +174,9 @@ public extension Slide {
               let nv = replacement.element.childElements.first?.firstChild(named: "p:nvPr") else {
             throw RostrumError.packageInvalid("Cannot replace placeholder \(index).")
         }
+        if replacement.element === old.element { return }
         nv.removeChildren(named: "p:ph")
-        nv.appendElement(ph.deepCopy())
+        nv.insertChild(ph.deepCopy())
         try spTree().removeChild(old.element)
         part.markDirty()
     }
@@ -200,16 +201,33 @@ public extension Slide {
         if let oldExtensions { collectIDs(oldExtensions) }
         let preserved = part.rels.items.filter {
             $0.type == RelType.notesSlide || $0.type == ModernComments.commentsRelType
-                || $0.type == "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+                || $0.type == LegacyComments.commentsRelType
                 || extensionIDs.contains($0.rId)
         }
         let root = try source.part.dom().deepCopy()
         for attribute in oldRoot.attributes where attribute.name.hasPrefix("xmlns:") && root[attribute: attribute.name] == nil {
             root[attribute: attribute.name] = attribute.value
         }
-        if let oldExtensions { root.removeChildren(named: "p:extLst"); root.appendElement(oldExtensions) }
-        part.replaceBlob(XML.document(root))
-        part.rels.setItems(source.part.rels.items.filter { $0.type != RelType.notesSlide && $0.type != ModernComments.commentsRelType })
+        if let oldExtensions {
+            root.removeChildren(named: "p:extLst")
+            root.appendElement(oldExtensions)
+        } else if let sourceExtLst = root.firstChild(named: "p:extLst") {
+            sourceExtLst.children.removeAll { node in
+                guard case .element(let child) = node else { return false }
+                return child[attribute: "uri"] == ModernComments.commentRelExtURI
+                    || child.childElements.contains(where: {
+                        $0.name == "commentRel" || $0.name.hasSuffix(":commentRel")
+                    })
+            }
+            if sourceExtLst.childElements.isEmpty {
+                root.removeChild(sourceExtLst)
+            }
+        }
+        part.rels.setItems(source.part.rels.items.filter {
+            $0.type != RelType.notesSlide
+                && $0.type != ModernComments.commentsRelType
+                && $0.type != LegacyComments.commentsRelType
+        })
         var remapped: [String: String] = [:]
         for rel in preserved {
             remapped[rel.rId] = part.rels.add(type: rel.type, target: rel.target, isExternal: rel.isExternal)
@@ -220,6 +238,9 @@ public extension Slide {
             }
             for child in node.childElements { remap(child) }
         }
-        if let ext = try part.dom().firstChild(named: "p:extLst") { remap(ext); part.markDirty() }
+        if let oldExtensions {
+            remap(oldExtensions)
+        }
+        part.replaceBlob(XML.document(root))
     }
 }

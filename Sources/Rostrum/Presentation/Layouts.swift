@@ -77,16 +77,10 @@ extension Slides {
     /// would break inheritance.
     @discardableResult
     public func add(clonedFrom layout: SlideLayout) throws -> Slide {
-        let slide = try add()
-        // Retarget the layout relationship from the default to the chosen one.
-        if let rel = slide.part.rels.first(ofType: RelType.slideLayout) {
-            slide.part.rels.remove(rId: rel.rId)
-        }
-        slide.part.rels.add(
-            type: RelType.slideLayout,
-            target: slide.part.uri.relativeReference(to: layout.part.uri))
-
-        try Placeholders.clone(from: layout.part, to: slide.part)
+        try validateLayout(layout)
+        let specs = try Placeholders.cloneSpecs(from: layout.part)
+        let slide = try add(boundToLayoutPart: layout.part)
+        try Placeholders.append(specs, to: slide.part)
         return slide
     }
 
@@ -116,14 +110,15 @@ extension Slides {
     /// top of the drawn ones showing "Click to add title".
     @discardableResult
     func addBound(to layout: SlideLayout) throws -> Slide {
-        let slide = try add()
-        if let rel = slide.part.rels.first(ofType: RelType.slideLayout) {
-            slide.part.rels.remove(rId: rel.rId)
+        try validateLayout(layout)
+        return try add(boundToLayoutPart: layout.part)
+    }
+
+    private func validateLayout(_ layout: SlideLayout) throws {
+        guard layout.package === package,
+              (try? package.part(at: layout.part.uri)) === layout.part else {
+            throw RostrumError.packageInvalid("slide layout does not belong to this presentation")
         }
-        slide.part.rels.add(
-            type: RelType.slideLayout,
-            target: slide.part.uri.relativeReference(to: layout.part.uri))
-        return slide
     }
 }
 
@@ -153,7 +148,7 @@ public extension Shape {
         var attributes = [(String, String)]()
         if !type.isEmpty { attributes.append(("type", type)) }
         if let idx { attributes.append(("idx", String(idx))) }
-        nvPr.appendElement(XML.Element("p:ph", attributes: attributes))
+        nvPr.insertChild(XML.Element("p:ph", attributes: attributes))
         part.markDirty()
     }
 }
@@ -174,17 +169,33 @@ enum Placeholders {
         "sldNum": "Slide Number Placeholder", "hdr": "Header Placeholder",
     ]
 
-    static func clone(from layoutPart: Part, to slidePart: Part) throws {
-        let layoutTree = try Slide.spTree(of: layoutPart)
-        let slideTree = try Slide.spTree(of: slidePart)
+    struct CloneSpec {
+        let type: String
+        let attributes: [(name: String, value: String)]
+    }
 
+    static func cloneSpecs(from layoutPart: Part) throws -> [CloneSpec] {
+        let layoutDOM = try layoutPart.dom()
+        guard let layoutTree = layoutDOM.firstChild(named: "p:cSld")?.firstChild(named: "p:spTree") else {
+            return []
+        }
+        var specs: [CloneSpec] = []
         for sp in layoutTree.children(named: "p:sp") {
             guard let ph = phElement(of: sp) else { continue }
             let type = ph[attribute: "type"] ?? "obj"
             if latentTypes.contains(type) { continue }
+            specs.append(CloneSpec(type: type, attributes: ph.attributes))
+        }
+        return specs
+    }
 
+    static func append(_ specs: [CloneSpec], to slidePart: Part) throws {
+        guard !specs.isEmpty else { return }
+        let slideTree = try Slide.spTree(of: slidePart)
+
+        for spec in specs {
             let id = try Slide.nextShapeID(of: slidePart)
-            let basename = basenames[type] ?? "Placeholder"
+            let basename = basenames[spec.type] ?? "Placeholder"
 
             let clone = XML.Element("p:sp")
             let nvSpPr = XML.Element("p:nvSpPr")
@@ -197,20 +208,25 @@ enum Placeholders {
             let nvPr = XML.Element("p:nvPr")
             // Copy the ph binding attributes exactly as present (our templates
             // only carry non-default attributes, matching write-omission).
-            nvPr.appendElement(XML.Element("p:ph", attributes: ph.attributes))
+            nvPr.appendElement(XML.Element("p:ph", attributes: spec.attributes))
             nvSpPr.appendElement(nvPr)
             clone.appendElement(nvSpPr)
             clone.appendElement(XML.Element("p:spPr"))
-            if textTypes.contains(type) {
+            if textTypes.contains(spec.type) {
                 let txBody = XML.Element("p:txBody")
                 txBody.appendElement(XML.Element("a:bodyPr"))
                 txBody.appendElement(XML.Element("a:lstStyle"))
                 txBody.appendElement(XML.Element("a:p"))
                 clone.appendElement(txBody)
             }
-            slideTree.appendElement(clone)
+            slideTree.insertChild(clone, beforeAnyOf: ["p:extLst"])
         }
         slidePart.markDirty()
+    }
+
+    static func clone(from layoutPart: Part, to slidePart: Part) throws {
+        let specs = try cloneSpecs(from: layoutPart)
+        try append(specs, to: slidePart)
     }
 
     /// The `p:ph` binding, read through whichever non-visual container this
