@@ -206,4 +206,56 @@ import Testing
         #expect(outline.slides.first?.notes == ["Line 1\nLine 2", "Slide 3"])
     }
 
+    @Test func rejectsExternalNotesAvoidsCaseCollisionsAndOrdersNotesMasterIdLst() throws {
+        // 1. External notesSlide relationship must report hasNotes == false and throw in notesTextFrame().
+        let extDeck = try Presentation()
+        let extSlide = try extDeck.slides[0]
+        extSlide.part.rels.add(type: RelType.notesSlide, target: "https://example.com/notes1.xml", isExternal: true)
+        #expect(!extSlide.hasNotes)
+        #expect(extSlide.notesText == "")
+        #expect(extSlide.notesParagraphs == [])
+        #expect(throws: RostrumError.self) {
+            _ = try extSlide.notesTextFrame()
+        }
+
+        // 2. Existing uppercase /ppt/notesSlides/NotesSlide1.xml, /ppt/notesMasters/NotesMaster1.xml,
+        //    and /ppt/theme/Theme2.xml must not cause M1.12 case collisions on setNotes().
+        let caseDeck = try Presentation()
+        caseDeck.package.addPart(uri: PackURI("/ppt/notesSlides/NotesSlide1.xml"), contentType: ContentType.notesSlide, blob: Data("<p:notes/>".utf8))
+        caseDeck.package.addPart(uri: PackURI("/ppt/notesMasters/NotesMaster1.xml"), contentType: ContentType.notesMaster, blob: Data("<p:notesMaster/>".utf8))
+        caseDeck.package.addPart(uri: PackURI("/ppt/theme/Theme2.xml"), contentType: ContentType.theme, blob: Data(MinimalTemplate.themeXML.utf8))
+        try caseDeck.slides[0].setNotes("Collision-free note")
+        #expect(caseDeck.package.parts[PackURI("/ppt/notesSlides/notesSlide1.xml")] == nil)
+        #expect(caseDeck.package.parts[PackURI("/ppt/notesSlides/notesSlide2.xml")] != nil)
+        #expect(caseDeck.package.parts[PackURI("/ppt/notesMasters/notesMaster1.xml")] == nil)
+        #expect(caseDeck.package.parts[PackURI("/ppt/notesMasters/notesMaster2.xml")] != nil)
+        #expect(caseDeck.package.parts[PackURI("/ppt/theme/theme2.xml")] == nil)
+        #expect(caseDeck.package.parts[PackURI("/ppt/theme/theme3.xml")] != nil)
+        let bytes = try caseDeck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        #expect(try reopened.slides[0].notesText == "Collision-free note")
+
+        // 3. p:notesMasterIdLst must be inserted before p:defaultTextStyle / p:extLst even when notesSz uses an alternate prefix.
+        let orderDeck = try Presentation()
+        let orderSlide = try orderDeck.slides[0]
+        let presRoot = try orderDeck.presentationPart.dom()
+        presRoot.removeChildren(named: "p:sldIdLst")
+        presRoot.removeChildren(named: "p:sldSz")
+        presRoot.removeChildren(named: "p:notesSz")
+        presRoot.appendElement(XML.Element("pml:notesSz", attributes: [
+            ("xmlns:pml", MinimalTemplate.nsP), ("cx", "6858000"), ("cy", "9144000"),
+        ]))
+        presRoot.appendElement(XML.Element("p:defaultTextStyle"))
+        presRoot.appendElement(XML.Element("p:extLst"))
+        try orderSlide.setNotes("Ordered")
+        let names = presRoot.childElements.map(\.name)
+        let notesMasterIdx = try #require(names.firstIndex(of: "p:notesMasterIdLst"))
+        let notesSzIdx = try #require(names.firstIndex(of: "pml:notesSz"))
+        let defaultTextIdx = try #require(names.firstIndex(of: "p:defaultTextStyle"))
+        let extLstIdx = try #require(names.firstIndex(of: "p:extLst"))
+        #expect(notesMasterIdx < notesSzIdx)
+        #expect(notesMasterIdx < defaultTextIdx)
+        #expect(notesMasterIdx < extLstIdx)
+    }
+
 }
