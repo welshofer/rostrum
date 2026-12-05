@@ -56,7 +56,13 @@ extension Table {
         guard let package, let layout = try? part.related(by: RelType.slideLayout, in: package),
               let master = try? layout.related(by: RelType.slideMaster, in: package),
               let theme = try? master.related(by: RelType.theme, in: package) else { return fallback }
-        return Theme(part: theme, master: master)
+        var colorMap: XML.Element?
+        for candidate in [part, layout] {
+            guard let override = (try? candidate.dom())?.firstChild(named: "p:clrMapOvr") else { continue }
+            if let explicit = override.firstChild(named: "a:overrideClrMapping") { colorMap = explicit; break }
+            if override.firstChild(named: "a:masterClrMapping") != nil { break }
+        }
+        return Theme(part: theme, master: master, colorMap: colorMap)
     }
 
     /// Use the authoring factory on a detached part. The package supplies native
