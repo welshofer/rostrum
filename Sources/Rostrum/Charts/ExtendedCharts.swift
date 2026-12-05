@@ -213,26 +213,33 @@ public final class ExtendedChart {
         return !col.isEmpty && col.utf8.allSatisfy { $0 >= 0x41 && $0 <= 0x5A }
     }
 
-    /// Replace data in place across `cx:chartData` and the embedded workbook.
-    public func replaceData(_ newData: ChartData) throws {
-        try newData.requireFiniteValues()
+    private struct ReplacementPlan {
+        let seriesElements: [XML.Element]
+        let dataElements: [XML.Element]
+        let resolvedTargets: [XML.Element]
+        let usedTargets: Set<ObjectIdentifier>
+        let usedDataIds: Set<String>
+        let workbook: Part?
+    }
+
+    private func preflightReplacement(_ newData: ChartData) -> Result<ReplacementPlan, Chart.ReplacementProblem> {
         let sers = seriesElements
         let datas = dataElements
         guard !sers.isEmpty else {
-            throw Chart.ReplacementProblem.noSeries
+            return .failure(.noSeries)
         }
         guard sers.count == newData.series.count else {
-            throw Chart.ReplacementProblem.seriesCountMismatch(chart: sers.count, replacement: newData.series.count)
+            return .failure(.seriesCountMismatch(chart: sers.count, replacement: newData.series.count))
         }
         guard !newData.categories.isEmpty else {
-            throw Chart.ReplacementProblem.categoryCountMismatch(chart: categories.count, replacement: 0)
+            return .failure(.categoryCountMismatch(chart: categories.count, replacement: 0))
         }
         for (index, entry) in newData.series.enumerated() where entry.values.count != newData.categories.count {
-            throw Chart.ReplacementProblem.seriesValueCountMismatch(
+            return .failure(.seriesValueCountMismatch(
                 index: index,
                 chart: newData.categories.count,
                 replacement: entry.values.count
-            )
+            ))
         }
 
         let dataById = dataByIdMap
@@ -250,7 +257,7 @@ public final class ExtendedChart {
                 .firstChild(named: "cx:f")?.textContent,
                !txF.isEmpty,
                !Self.isCanonicalSheet1HeaderCell(txF) {
-                throw Chart.ReplacementProblem.workbookLayoutNotRecognized(formula: txF)
+                return .failure(.workbookLayoutNotRecognized(formula: txF))
             }
             let target: XML.Element?
             if let dataId = ser.firstChild(named: "cx:dataId")?[attribute: "val"] {
@@ -259,36 +266,36 @@ public final class ExtendedChart {
                 target = index < datas.count ? datas[index] : nil
             }
             guard let dataEl = target else {
-                throw Chart.ReplacementProblem.seriesNotWritable(index: index, missing: "cx:data")
+                return .failure(.seriesNotWritable(index: index, missing: "cx:data"))
             }
             guard usedTargets.insert(ObjectIdentifier(dataEl)).inserted else {
-                throw Chart.ReplacementProblem.seriesNotWritable(index: index, missing: "unique cx:data")
+                return .failure(.seriesNotWritable(index: index, missing: "unique cx:data"))
             }
             if let id = dataEl[attribute: "id"] {
                 usedDataIds.insert(id)
             }
             if let strDim = dataEl.firstChild(named: "cx:strDim") {
                 if strDim.children(named: "cx:lvl").count > 1 {
-                    throw Chart.ReplacementProblem.categoryEncodingUnsupported(index: index)
+                    return .failure(.categoryEncodingUnsupported(index: index))
                 }
                 if hasWorkbook,
                    let strF = strDim.firstChild(named: "cx:f")?.textContent,
                    !strF.isEmpty,
                    !Self.isCanonicalSheet1Range(strF, columnRequirement: "A") {
-                    throw Chart.ReplacementProblem.workbookLayoutNotRecognized(formula: strF)
+                    return .failure(.workbookLayoutNotRecognized(formula: strF))
                 }
             }
             guard let numDim = dataEl.firstChild(named: "cx:numDim") else {
-                throw Chart.ReplacementProblem.seriesNotWritable(index: index, missing: "cx:numDim")
+                return .failure(.seriesNotWritable(index: index, missing: "cx:numDim"))
             }
             if numDim.children(named: "cx:lvl").count > 1 {
-                throw Chart.ReplacementProblem.seriesNotWritable(index: index, missing: "single-level cx:numDim")
+                return .failure(.seriesNotWritable(index: index, missing: "single-level cx:numDim"))
             }
             if hasWorkbook,
                let numF = numDim.firstChild(named: "cx:f")?.textContent,
                !numF.isEmpty,
                !Self.isCanonicalSheet1Range(numF) {
-                throw Chart.ReplacementProblem.workbookLayoutNotRecognized(formula: numF)
+                return .failure(.workbookLayoutNotRecognized(formula: numF))
             }
             resolvedTargets.append(dataEl)
         }
@@ -299,16 +306,50 @@ public final class ExtendedChart {
             if let id = extra[attribute: "id"], usedDataIds.contains(id) { continue }
             if let strDim = extra.firstChild(named: "cx:strDim") {
                 if strDim.children(named: "cx:lvl").count > 1 {
-                    throw Chart.ReplacementProblem.categoryEncodingUnsupported(index: 0)
+                    return .failure(.categoryEncodingUnsupported(index: 0))
                 }
                 if hasWorkbook,
                    let strF = strDim.firstChild(named: "cx:f")?.textContent,
                    !strF.isEmpty,
                    !Self.isCanonicalSheet1Range(strF, columnRequirement: "A") {
-                    throw Chart.ReplacementProblem.workbookLayoutNotRecognized(formula: strF)
+                    return .failure(.workbookLayoutNotRecognized(formula: strF))
                 }
             }
         }
+
+        return .success(ReplacementPlan(
+            seriesElements: sers,
+            dataElements: datas,
+            resolvedTargets: resolvedTargets,
+            usedTargets: usedTargets,
+            usedDataIds: usedDataIds,
+            workbook: workbook
+        ))
+    }
+
+    /// Check whether `newData` can replace this extended chart's data in place
+    /// without breaking its structure or embedded workbook layout.
+    /// Returns `nil` when the replacement fits.
+    public func replacementProblem(for newData: ChartData) -> Chart.ReplacementProblem? {
+        switch preflightReplacement(newData) {
+        case .success:
+            return nil
+        case .failure(let problem):
+            return problem
+        }
+    }
+
+    /// Replace data in place across `cx:chartData` and the embedded workbook.
+    public func replaceData(_ newData: ChartData) throws {
+        try newData.requireFiniteValues()
+        let plan = try preflightReplacement(newData).get()
+        let sers = plan.seriesElements
+        let datas = plan.dataElements
+        let resolvedTargets = plan.resolvedTargets
+        let usedTargets = plan.usedTargets
+        let usedDataIds = plan.usedDataIds
+        let workbook = plan.workbook
+        let hasWorkbook = workbook != nil
 
         // Build the replacement workbook bytes BEFORE mutating the XML DOM so a
         // workbook generation error (e.g. >255 series) never leaves partial edits.

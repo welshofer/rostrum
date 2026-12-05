@@ -191,7 +191,8 @@ enum DeckDetailExtractor {
             }
 
             let slideCharts = slide.charts
-            let indices = Array(chartIndex..<(chartIndex + slideCharts.count))
+            let slideExtendedCharts = slide.extendedCharts
+            let indices = Array(chartIndex..<(chartIndex + slideCharts.count + slideExtendedCharts.count))
             for chart in slideCharts {
                 let data = chart.data
                 let problem = data.flatMap { chart.replacementProblem(for: $0) }
@@ -202,6 +203,26 @@ enum DeckDetailExtractor {
                     plotTypes: chart.plotTypes,
                     categories: chart.categories,
                     series: chart.series.enumerated().map { seriesIndex, series in
+                        ChartSeriesInspection(index: seriesIndex,
+                                              name: series.name,
+                                              values: series.values)
+                    },
+                    canReplaceData: data != nil && problem == nil,
+                    replacementProblem: problem.map(String.init(describing:))))
+                chartIndex += 1
+            }
+            for extChart in slideExtendedCharts {
+                let data = extChart.data
+                let problem = data.flatMap { extChart.replacementProblem(for: $0) }
+                let plotType = (extChart.kind?.rawValue ?? extChart.rawLayoutId)
+                    .flatMap { $0.isEmpty ? nil : $0 } ?? "chartEx"
+                result.charts.append(ChartInspection(
+                    index: chartIndex,
+                    slideIndex: index,
+                    title: extChart.title ?? "Chart \(chartIndex + 1)",
+                    plotTypes: [plotType],
+                    categories: extChart.categories,
+                    series: extChart.series.enumerated().map { seriesIndex, series in
                         ChartSeriesInspection(index: seriesIndex,
                                               name: series.name,
                                               values: series.values)

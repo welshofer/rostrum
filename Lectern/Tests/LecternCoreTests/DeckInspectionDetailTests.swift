@@ -259,4 +259,89 @@ import Rostrum
         #expect(inspection.layoutCount == base.allLayouts.count)
         #expect(inspection.layoutCount == summedMasterLayouts)
     }
+
+    @Test func inspectsExtendedChartsAndReportsReplacementProblems() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        _ = try slide.shapes.addExtendedChart(
+            .waterfall,
+            data: ChartData(
+                categories: ["Start", "Growth", "Churn", "End"],
+                series: [.init(name: "ARR Bridge", values: [100, 40, -15, 125])]),
+            frame: Rect(x: .inches(0.5), y: .inches(1), width: .inches(5), height: .inches(3.5)),
+            title: "ARR Waterfall",
+            subtotals: [3]
+        )
+        _ = try slide.shapes.addExtendedChart(
+            .treemap,
+            data: ChartData(
+                categories: ["Core", "Enterprise"],
+                series: [.init(name: "Mix", values: [60, 40])]),
+            frame: Rect(x: .inches(6), y: .inches(1), width: .inches(5), height: .inches(3.5)),
+            title: "Revenue Mix"
+        )
+        let foreignChart = try #require(deck.extendedCharts.last)
+        let numDim = try #require(
+            foreignChart.part.dom()
+                .firstChild(named: "cx:chartData")?
+                .firstChild(named: "cx:data")?
+                .firstChild(named: "cx:numDim")
+        )
+        numDim.firstChild(named: "cx:f")?.children = [.text("CustomTab!$D$5:$D$6")]
+        foreignChart.part.markDirty()
+
+        let inspection = try withDeckFile(try deck.serializedData(), named: "extended-charts.pptx") {
+            try DeckInspector.inspect(deckAt: $0, renderPreviews: false)
+        }
+
+        #expect(inspection.chartCount == 2)
+        #expect(inspection.charts.count == 2)
+        guard inspection.charts.count == 2 else { return }
+
+        let waterfall = inspection.charts[0]
+        #expect(waterfall.index == 0)
+        #expect(waterfall.slideIndex == 0)
+        #expect(waterfall.title == "ARR Waterfall")
+        #expect(waterfall.plotTypes == ["waterfall"])
+        #expect(waterfall.categories == ["Start", "Growth", "Churn", "End"])
+        #expect(waterfall.series.count == 1)
+        #expect(waterfall.series[0].name == "ARR Bridge")
+        #expect(waterfall.series[0].values == [100, 40, -15, 125])
+        #expect(waterfall.canReplaceData)
+        #expect(waterfall.replacementProblem == nil)
+
+        let treemap = inspection.charts[1]
+        #expect(treemap.index == 1)
+        #expect(treemap.slideIndex == 0)
+        #expect(treemap.title == "Revenue Mix")
+        #expect(treemap.plotTypes == ["treemap"])
+        #expect(treemap.categories == ["Core", "Enterprise"])
+        #expect(treemap.series.first?.values == [60, 40])
+        #expect(!treemap.canReplaceData)
+        #expect(treemap.replacementProblem?.contains("CustomTab!$D$5:$D$6") == true)
+
+        // Verify mixed classic + extended charts share contiguous chartIndices on a slide,
+        // and an empty layoutId falls back to "chartEx".
+        _ = try slide.shapes.addChart(
+            .line,
+            data: ChartData(categories: ["Q1", "Q2"], name: "Classic", values: [1, 2]),
+            frame: Rect(x: .inches(0.5), y: .inches(4.5), width: .inches(4), height: .inches(2))
+        )
+        let firstSeries = try #require(
+            foreignChart.part.dom()
+                .firstChild(named: "cx:chart")?
+                .firstChild(named: "cx:plotArea")?
+                .firstChild(named: "cx:plotAreaRegion")?
+                .firstChild(named: "cx:series")
+        )
+        firstSeries[attribute: "layoutId"] = ""
+        foreignChart.part.markDirty()
+
+        let mixed = DeckDetailExtractor.walk(deck)
+        #expect(mixed.slideDetails[0]?.chartIndices == [0, 1, 2])
+        #expect(mixed.charts.map(\.index) == [0, 1, 2])
+        #expect(mixed.charts[0].plotTypes == ["lineChart"])
+        #expect(mixed.charts[1].plotTypes == ["waterfall"])
+        #expect(mixed.charts[2].plotTypes == ["chartEx"])
+    }
 }
