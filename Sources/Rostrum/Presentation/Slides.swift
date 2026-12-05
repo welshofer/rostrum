@@ -153,8 +153,9 @@ public final class Slides: Sequence {
     }
 
     /// Duplicate the slide at `index`, inserting the copy immediately after
-    /// the original. Copies slide-owned notes and comments independently;
-    /// layout, notes master, authors and media remain shared.
+    /// the original. Copies slide-owned notes, comments, charts, extended
+    /// charts, embedded chart workbooks, and SmartArt independently; layout,
+    /// notes master, authors and media remain shared.
     @discardableResult
     public func duplicate(at index: Int) throws -> Slide {
         let source = try slide(at: index)
@@ -164,8 +165,9 @@ public final class Slides: Sequence {
         let slideID = try nextSlideID()
         let list = try sldIdLst()
         var entries = list.childElements
-        // Resolve and parse every annotation before changing the package. A
-        // missing or malformed part must not leave a half-inserted duplicate.
+        // Resolve and stage every annotation and slide-owned object before
+        // changing the package. A missing or malformed part must not leave a
+        // half-inserted duplicate.
         let annotations = try copySlideAnnotations(from: source.part, to: uri, slideID: slideID)
         guard entries.indices.contains(index) else {
             throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(entries.count)")
@@ -179,13 +181,18 @@ public final class Slides: Sequence {
 
         let stagedCopy = try source.part.cloned(uri: uri)
         stagedCopy.rels.setItems(annotations.relationships)
-        let annotationPayloads = try annotations.parts.map { ($0, try $0.decodedData()) }
 
         let copy = package.installStagedPart(stagedCopy)
-        for (annotation, bytes) in annotationPayloads {
-            let installed = package.addPart(
-                uri: annotation.uri, contentType: annotation.contentType, blob: bytes)
-            installed.rels.setItems(annotation.rels.items)
+        for stagedPart in annotations.parts {
+            let installed = package.installStagedPart(stagedPart)
+            if installed.uri.ext == "xlsx" {
+                if installed.contentType == ContentType.xlsx, package.contentTypes.defaults["xlsx"] == nil {
+                    package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
+                }
+                if package.contentTypes.defaults["xlsx"] == installed.contentType {
+                    package.contentTypes.removeOverride(partName: installed.uri)
+                }
+            }
         }
         annotations.legacyAuthors?.commit()
         let rId = presentationPart.rels.add(
