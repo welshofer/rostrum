@@ -32,8 +32,8 @@ public enum ReadFill: Equatable, Sendable {
         if let solid = container.firstChild(named: "a:solidFill") {
             if let srgb = solid.firstChild(named: "a:srgbClr"),
                let hex = srgb[attribute: "val"], let color = Color(validating: hex) {
-                let alpha = srgb.firstChild(named: "a:alpha")?[attribute: "val"]
-                    .flatMap { Int($0) }.map { Double($0) / 100_000 } ?? 1
+                let alpha = DrawingColor.percentage(srgb.firstChild(named: "a:alpha")?[attribute: "val"])
+                    .map { min(1, max(0, $0)) } ?? 1
                 self = .solid(color, alpha: alpha)
             } else if let scheme = solid.firstChild(named: "a:schemeClr"),
                       let value = scheme[attribute: "val"] {
@@ -49,10 +49,10 @@ public enum ReadFill: Equatable, Sendable {
                     guard let srgb = gs.firstChild(named: "a:srgbClr"),
                           let hex = srgb[attribute: "val"],
                           let color = Color(validating: hex) else { return nil }
-                    let position = gs[attribute: "pos"].flatMap { Int($0) }
-                        .map { Double($0) / 100_000 } ?? 0
-                    let alpha = srgb.firstChild(named: "a:alpha")?[attribute: "val"]
-                        .flatMap { Int($0) }.map { Double($0) / 100_000 } ?? 1
+                    let position = DrawingColor.percentage(gs[attribute: "pos"])
+                        .map { min(1, max(0, $0)) } ?? 0
+                    let alpha = DrawingColor.percentage(srgb.firstChild(named: "a:alpha")?[attribute: "val"])
+                        .map { min(1, max(0, $0)) } ?? 1
                     return GradientStop(position: position, color: color, alpha: alpha)
                 }
             self = .gradient(stops)
