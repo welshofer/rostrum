@@ -135,6 +135,9 @@ public final class TemplateLayoutEngine {
                      table: TemplateTableContent? = nil,
                      validateObject: ((Rect, DeckStyle) throws -> Void)? = nil) throws -> TemplateSlidePlan {
         guard table == nil || object == "tbl" else { throw LayoutError.cannotFit("Table content requires a table object slot.") }
+        guard minimumObjectHeight.isFinite, minimumObjectHeight >= 0 else {
+            throw LayoutError.cannotFit("Minimum object height must be finite and non-negative.")
+        }
         // Reject malformed content before selecting or mutating any slide.
         if let table { _ = try table.widths(for: presentation.bounds.width) }
         textContexts.removeAll(keepingCapacity: true)
@@ -191,20 +194,31 @@ public final class TemplateLayoutEngine {
             guard let titleSlot = slots.first(where: \.isTitle) ?? cover, let titleFrame = titleSlot.frame else { continue }
             if cover != nil {
                 guard columns.count <= 1, object == nil, valid(titleFrame) else { continue }
+                let coverPic = picture ? slots.first(where: { $0.type == "pic" && $0.index != titleSlot.index }) : nil
+                guard coverPic == nil || valid(coverPic?.frame) else {
+                    failures.append("\(layout.name): overlapping or invalid placeholder bounds"); continue
+                }
                 let paragraphs = coverParagraphs(title: title, columns: columns)
                 guard let fit = textFit(paragraphs, in: titleFrame, layout: layout, slot: titleSlot.index) else {
                     failures.append("\(layout.name): cover text exceeds its placeholder"); continue
                 }
                 candidates.append(TemplateSlidePlan(layout: layout, title: titleSlot, textSlots: [], objectSlot: nil,
-                    pictureSlot: picture ? slots.first(where: { $0.type == "pic" && $0.index != titleSlot.index }) : nil, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
+                    pictureSlot: coverPic, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
                 continue
             }
             var seenIndices: Set<Int> = [titleSlot.index]
             let distinctSlots = slots.filter { !$0.isTitle && seenIndices.insert($0.index).inserted }
             let body = distinctSlots.filter { ["body", "obj", "subTitle"].contains($0.type) }
                 .sorted { a, b in
-                    guard let af = a.frame, let bf = b.frame else { return a.index < b.index }
-                    return af.x == bf.x ? af.y < bf.y : af.x < bf.x
+                    switch (a.frame, b.frame) {
+                    case let (af?, bf?):
+                        if af.x != bf.x { return af.x < bf.x }
+                        if af.y != bf.y { return af.y < bf.y }
+                        return a.index < b.index
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil): return a.index < b.index
+                    }
                 }
             let objectSlot = object.flatMap { kind in distinctSlots.first { $0.type == kind } ?? body.first { $0.type == "obj" } }
             if object != nil && objectSlot == nil { continue }
@@ -235,10 +249,14 @@ public final class TemplateLayoutEngine {
                 var availableHeight: EMU?
                 if table.measuresColumns {
                     let caption = objectCaption.isEmpty ? 0 : measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points) + 8
-                    guard caption.isFinite, caption < frame.height.points else {
+                    guard caption.isFinite, caption >= 0, caption < frame.height.points else {
                         failures.append("\(layout.name): caption leaves no table area"); continue
                     }
-                    availableHeight = frame.height - .points(caption)
+                    let remaining = frame.height - .points(caption)
+                    guard remaining > .zero else {
+                        failures.append("\(layout.name): caption leaves no table area"); continue
+                    }
+                    availableHeight = remaining
                 }
                 let key = TableKey(width: frame.width, font: Data(style.bodyFont.utf8), theme: theme.part.uri, availableHeight: availableHeight)
                 do {
@@ -253,23 +271,38 @@ public final class TemplateLayoutEngine {
                 } catch { failures.append("\(layout.name): \(error)"); continue }
                 guard tableLayout?.fits == true else { failures.append("\(layout.name): unsupported or overflowing table cells"); continue }
             }
-            let requiredObjectHeight = objectFrame.map {
-                max(minimumObjectHeight, tableLayout?.totalHeight.points ?? measureObjectHeight?($0.width.points, style) ?? 0)
-            } ?? minimumObjectHeight
-            if let frame = objectFrame, frame.height.points < requiredObjectHeight {
+            let measuredObjectHeight: Double
+            if let tableHeight = tableLayout?.totalHeight.points {
+                measuredObjectHeight = tableHeight
+            } else if let measureObjectHeight, let frame = objectFrame {
+                let measured = measureObjectHeight(frame.width.points, style)
+                guard measured.isFinite, measured >= 0 else {
+                    failures.append("\(layout.name): invalid measured object height"); continue
+                }
+                measuredObjectHeight = measured
+            } else {
+                measuredObjectHeight = 0
+            }
+            let requiredObjectHeight = max(minimumObjectHeight, measuredObjectHeight)
+            if let frame = objectFrame, !(frame.height.points >= requiredObjectHeight && frame.height > .zero) {
                 failures.append("\(layout.name): object region is too short"); continue
             }
             if let frame = objectFrame, !objectCaption.isEmpty {
-                let style = objectStyle(layout: layout, slot: objectSlot?.index)
                 let height = measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points)
                 let gap = 8.0
-                guard height.isFinite, frame.height.points - height - gap >= requiredObjectHeight else {
+                let remainingPts = frame.height.points - height - gap
+                guard height.isFinite, height >= 0, remainingPts > 0, remainingPts >= requiredObjectHeight else {
                     failures.append("\(layout.name): object and caption need more space"); continue
                 }
-                objectFrame = Rect(x: frame.x, y: frame.y, width: frame.width,
-                                   height: .points(frame.height.points - height - gap))
-                captionFrame = Rect(x: frame.x, y: objectFrame!.maxY + .points(gap),
-                                    width: frame.width, height: .points(height))
+                let captionHeightEMU = EMU.points(height)
+                let gapEMU = EMU.points(gap)
+                let objectHeightEMU = frame.height - captionHeightEMU - gapEMU
+                guard objectHeightEMU > .zero, objectHeightEMU.points + 0.0001 >= requiredObjectHeight else {
+                    failures.append("\(layout.name): object and caption need more space"); continue
+                }
+                objectFrame = Rect(x: frame.x, y: frame.y, width: frame.width, height: objectHeightEMU)
+                captionFrame = Rect(x: frame.x, y: frame.y + objectHeightEMU + gapEMU,
+                                    width: frame.width, height: captionHeightEMU)
             }
             if let objectFrame, let validateObject {
                 do { try validateObject(objectFrame, style) }
@@ -325,9 +358,12 @@ public final class TemplateLayoutEngine {
                 penalty += 15 * (hi - lo) / max(1, hi)
             }
             if picture && candidate.pictureSlot == nil { penalty += 500; reasons.append("No image placeholder") }
-            if let aspect = imageAspect, aspect > 0, let frame = candidate.pictureSlot?.frame {
+            if let aspect = imageAspect, aspect.isFinite, aspect > 0,
+               let frame = candidate.pictureSlot?.frame, frame.width > .zero, frame.height > .zero {
                 let slotAspect = frame.width.points / frame.height.points
-                penalty += 40 * (1 - min(aspect, slotAspect) / max(aspect, slotAspect))
+                if slotAspect.isFinite, slotAspect > 0 {
+                    penalty += 40 * (1 - min(aspect, slotAspect) / max(aspect, slotAspect))
+                }
             }
             reasons.append("Compared semantic match, readable text, content area and balance")
             candidates[i].score = CompositionScore(penalty: penalty, reasons: reasons)
