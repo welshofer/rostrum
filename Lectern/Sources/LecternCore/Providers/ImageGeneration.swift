@@ -127,10 +127,7 @@ public enum ImageProviderFactory {
     }
 
     private static func normalizedKey(_ apiKey: String?) throws -> String {
-        guard let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
-            throw LecternError.noKey
-        }
-        return key
+        try HTTPRetry.normalizedAPIKey(apiKey)
     }
 }
 
