@@ -631,6 +631,17 @@ struct SVGRenderer {
                 out += "<g data-text-unflip=\"true\" transform=\"translate(\(cx) \(cy)) scale(\(textFlipH ? -1 : 1) \(textFlipV ? -1 : 1)) translate(\(-cx) \(-cy))\">\(text)</g>"
             } else { out += text }
         }
+        out = applyShapeEffects(out, node: sp, spPr: spPr, style: style, frame: f,
+                                shapeLocation: shapeLocation, defs: &defs, problems: &problems)
+        }
+        return out
+    }
+
+    private func applyShapeEffects(_ content: String, node: XML.Element, spPr: XML.Element,
+                                   style: XML.Element?, frame f: (Int, Int, Int, Int),
+                                   shapeLocation: FidelityLocation, defs: inout SVGDefinitions,
+                                   problems: inout SlideRenderProblems) -> String {
+        var out = content
         // An explicit empty effect list suppresses the theme's shadow.
         let directEffects = spPr.firstChild(named: "a:effectLst")
         let inheritedEffects = directEffects == nil && spPr.firstChild(named: "a:effectDag") == nil
@@ -638,7 +649,7 @@ struct SVGRenderer {
         let effects = directEffects ?? inheritedEffects?.firstChild(named: "a:effectLst")
         if let effects {
             let transform = spPr.firstChild(named: "a:xfrm")
-            let rotation = ShapeTransform.rotation(of: sp)
+            let rotation = ShapeTransform.rotation(of: node)
             let flipH = ["1", "true"].contains(transform?[attribute: "flipH"] ?? "")
             let flipV = ["1", "true"].contains(transform?[attribute: "flipV"] ?? "")
             // Inside out: effects that change the shape's own pixels first,
@@ -683,7 +694,6 @@ struct SVGRenderer {
                 diagnostics.renderedEffects(rendered, at: FidelityLocation(slideIndex: shapeLocation.slideIndex,
                     partURI: shapeLocation.partURI, shapeID: shapeLocation.shapeID, path: shapeLocation.path + suffix))
             }
-        }
         }
         return out
     }
@@ -1179,14 +1189,43 @@ struct SVGRenderer {
     private func renderPicture(_ pic: XML.Element, ownedBy owner: Part, defs: inout SVGDefinitions,
                                problems: inout SlideRenderProblems) -> String {
         guard let spPr = pic.firstChild(named: "p:spPr"), let blip = pic.firstChild(named: "p:blipFill") else { return "" }
+        let shapeLocation = diagnostics.location
         diagnoseReferencedEffects(of: pic, properties: spPr)
-        let f = frame(of: spPr)
+        let f = resolvedFrame(of: pic, spPr: spPr, ownedBy: owner)
+        let custom = spPr.firstChild(named: "a:custGeom")
+        let preset = spPr.firstChild(named: "a:prstGeom")
+        let prst = custom != nil ? "rect" : preset?[attribute: "prst"] ?? "rect"
+        let resolvedCustom = custom.flatMap { SVGCustomGeometry.resolve($0, width: Double(f.2), height: Double(f.3)) }
+        let resolvedGeneratedPreset = (custom == nil)
+            ? SVGPresetGeometry.definition(prst, adjustments: preset?.firstChild(named: "a:avLst"))
+                .flatMap { SVGCustomGeometry.resolve($0, width: Double(max(0, f.2)), height: Double(max(0, f.3))) }
+            : nil
+        let paintBox = (resolvedCustom != nil || resolvedGeneratedPreset != nil) ? (0, 0, f.2, f.3) : f
         let shapeRotation = ShapeTransform.rotation(of: pic).truncatingRemainder(dividingBy: 360)
-        guard let fill = imagePattern(blip, ownedBy: owner, box: f, defs: &defs, shapeRotation: shapeRotation) else {
+        guard let fill = imagePattern(blip, ownedBy: owner, box: paintBox, defs: &defs, shapeRotation: shapeRotation) else {
             problems.record("Preview could not resolve a picture or its crop bounds."); return ""
         }
-        let geom = spPr.firstChild(named: "a:prstGeom")
-        return SVGPresetGeometry.render(geom?[attribute: "prst"] ?? "rect", adjustments: geom?.firstChild(named: "a:avLst"), frame: f, fill: fill, stroke: strokeAttrs(spPr))
+        let style = pic.firstChild(named: "p:style")
+        let lineProperties = effectiveLine(spPr, reference: style?.firstChild(named: "a:lnRef"))
+        let stroke = strokeAttrs(lineProperties)
+        let out: String
+        if custom != nil {
+            if let paths = resolvedCustom?.paths {
+                out = SVGCustomGeometry.render(paths, x: f.0, y: f.1, fill: fill, stroke: stroke)
+            } else {
+                diagnostics.record(.unsupportedGeometry, .approximation, "Custom path commands or coordinates are unsupported; using a rectangle.")
+                problems.record("Preview approximates unsupported custom geometry as a rectangle.")
+                out = geometry("rect", f, fill: fill, stroke: stroke)
+            }
+        } else if let doubleSVG = doubleShapeSVG(preset: prst, frame: f, fill: fill, lineProperties: lineProperties) {
+            out = doubleSVG
+        } else if let generated = resolvedGeneratedPreset {
+            out = SVGCustomGeometry.render(generated.paths, x: f.0, y: f.1, fill: fill, stroke: stroke)
+        } else {
+            out = SVGPresetGeometry.render(prst, adjustments: preset?.firstChild(named: "a:avLst"), frame: f, fill: fill, stroke: stroke)
+        }
+        return applyShapeEffects(out, node: pic, spPr: spPr, style: style, frame: f,
+                                 shapeLocation: shapeLocation, defs: &defs, problems: &problems)
     }
 
     /// Read supported embedded raster or self-contained SVG bytes without recoding.
@@ -3039,6 +3078,9 @@ struct SVGRenderer {
             case "sysDash": pattern = "\(width * 3) \(width * 2)"
             case "lgDash": pattern = "\(width * 6) \(width * 2)"
             case "dashDot", "sysDashDot": pattern = "\(width * 3) \(width * 2) \(width) \(width * 2)"
+            case "lgDashDot": pattern = "\(width * 8) \(width * 3) \(width) \(width * 3)"
+            case "lgDashDotDot": pattern = "\(width * 8) \(width * 3) \(width) \(width * 3) \(width) \(width * 3)"
+            case "sysDashDotDot": pattern = "\(width * 3) \(width) \(width) \(width) \(width) \(width)"
             default: pattern = ""
             }
             let simpleSolid = (line.firstChild(named: "a:prstDash")?[attribute: "val"] ?? "solid") == "solid"
