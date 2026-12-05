@@ -4,15 +4,59 @@ import Foundation
 /// before Slides commits the plan, so refused lifecycle operations are atomic.
 extension Slides {
 
+    private static let chartStyleRelType =
+        "http://schemas.microsoft.com/office/2011/relationships/chartStyle"
+    private static let chartColorStyleRelType =
+        "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle"
+    private static let chartUserShapesRelType =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"
+
     private static func isAnnotation(_ relationship: Relationship) -> Bool {
         relationship.type == RelType.notesSlide
             || relationship.type == ModernComments.commentsRelType
             || relationship.type == LegacyComments.commentsRelType
     }
 
+    private static func isOwnedSlideObject(_ relationship: Relationship) -> Bool {
+        relationship.type == RelType.chart
+            || relationship.type == RelType.extendedChart
+            || relationship.type == SmartArt.dataRelType
+            || relationship.type == SmartArt.layoutRelType
+            || relationship.type == SmartArt.quickStyleRelType
+            || relationship.type == SmartArt.colorsRelType
+            || relationship.type == SmartArt.drawingRelType
+    }
+
+    private static func isOwnedObjectSubpart(_ relationship: Relationship) -> Bool {
+        relationship.type == RelType.package
+            || relationship.type == chartStyleRelType
+            || relationship.type == chartColorStyleRelType
+            || relationship.type == chartUserShapesRelType
+            || isOwnedSlideObject(relationship)
+    }
+
+    private static func freshCloneURI(like source: PackURI, reservedLower: inout Set<String>) -> PackURI {
+        let dir = source.baseURI == "/" ? "" : source.baseURI
+        let name = source.filename
+        let ext = source.ext
+        var base = name
+        if !ext.isEmpty { base = String(name.dropLast(ext.count + 1)) }
+        let prefix = String(base.prefix { !$0.isNumber })
+        let extPart = ext.isEmpty ? "" : ".\(ext)"
+        var n = 1
+        while true {
+            let candidate = PackURI("\(dir)/\(prefix)\(n)\(extPart)")
+            if reservedLower.insert(candidate.value.lowercased()).inserted {
+                return candidate
+            }
+            n += 1
+        }
+    }
+
     func copySlideAnnotations(from source: Part, to destination: PackURI, slideID: Int) throws
         -> (relationships: [Relationship], parts: [Part], legacyAuthors: LegacyAnnotationAuthorImport?) {
-        var reserved = Set(package.parts.keys)
+        var reservedLower = Set(package.parts.keys.map { $0.value.lowercased() })
+        reservedLower.insert(destination.value.lowercased())
         var clones: [PackURI: Part] = [:]
         var parts: [Part] = []
         var legacyAuthors: LegacyAnnotationAuthorImport?
@@ -26,6 +70,57 @@ extension Slides {
                 }
             }
         }
+
+        func cloneOwnedPart(at originalURI: PackURI) throws -> PackURI {
+            if let existing = clones[originalURI] { return existing.uri }
+            let original = try package.part(at: originalURI)
+            guard original.uri != presentationPart.uri,
+                  original.contentType != ContentType.slide,
+                  original.contentType != ContentType.slideLayout,
+                  original.contentType != ContentType.slideMaster,
+                  original.contentType != ContentType.notesMaster,
+                  original.contentType != ContentType.theme,
+                  original.contentType != ModernComments.authorsContentType,
+                  original.contentType != LegacyComments.authorsContentType else {
+                throw RostrumError.packageInvalid(
+                    "slide-owned object relationship targets non-owned part \(original.uri)"
+                )
+            }
+            if let existing = clones[original.uri] {
+                clones[originalURI] = existing
+                return existing.uri
+            }
+            let cloneURI = Self.freshCloneURI(like: original.uri, reservedLower: &reservedLower)
+            let clone = try original.cloned(uri: cloneURI)
+            clones[originalURI] = clone
+            clones[original.uri] = clone
+            parts.append(clone)
+
+            var clonedRels: [Relationship] = []
+            clonedRels.reserveCapacity(original.rels.items.count)
+            for rel in original.rels.items {
+                guard !rel.isExternal else {
+                    clonedRels.append(rel)
+                    continue
+                }
+                let subOriginalURI = PackURI.resolve(target: rel.target, relativeTo: original.uri.baseURI)
+                let subTargetURI: PackURI
+                if Self.isOwnedObjectSubpart(rel) {
+                    subTargetURI = try cloneOwnedPart(at: subOriginalURI)
+                } else {
+                    subTargetURI = subOriginalURI
+                }
+                clonedRels.append(Relationship(
+                    rId: rel.rId,
+                    type: rel.type,
+                    target: cloneURI.relativeReference(to: subTargetURI),
+                    isExternal: false
+                ))
+            }
+            clone.rels.setItems(clonedRels)
+            return cloneURI
+        }
+
         var relationships: [Relationship] = []
         for relationship in source.rels.items {
             guard !relationship.isExternal else {
@@ -48,9 +143,11 @@ extension Slides {
                     if relationship.type == RelType.notesSlide { prefix = "/ppt/notesSlides/notesSlide" }
                     else if relationship.type == ModernComments.commentsRelType { prefix = "/ppt/comments/modernComment_" }
                     else { prefix = "/ppt/comments/comment" }
-                    while reserved.contains(PackURI("\(prefix)\(n).xml")) { n += 1 }
-                    let uri = PackURI("\(prefix)\(n).xml")
-                    reserved.insert(uri)
+                    var uri = PackURI("\(prefix)\(n).xml")
+                    while !reservedLower.insert(uri.value.lowercased()).inserted {
+                        n += 1
+                        uri = PackURI("\(prefix)\(n).xml")
+                    }
                     let clone = Part(uri: uri, contentType: original.contentType, blob: try original.decodedData())
                     // Parse even notes/legacy comments during staging, without
                     // rebuilding their XML: preserve pristine unknown markup.
@@ -75,9 +172,12 @@ extension Slides {
                         clone.flushIfDirty()
                     }
                     clones[originalURI] = clone
+                    clones[original.uri] = clone
                     parts.append(clone)
                     targetURI = uri
                 }
+            } else if Self.isOwnedSlideObject(relationship) {
+                targetURI = try cloneOwnedPart(at: originalURI)
             }
             relationships.append(Relationship(rId: relationship.rId, type: relationship.type,
                 target: destination.relativeReference(to: targetURI), isExternal: false))
