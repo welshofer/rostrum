@@ -43,7 +43,8 @@ struct NotesPageRenderContext {
             let registered = presentationRoot.firstChild(named: "p:notesMasterIdLst")?.children(named: "p:notesMasterId").contains { entry in
                 guard let id = entry[attribute: "r:id"], let rel = presentation.presentationPart.rels.relationship(withId: id),
                       !rel.isExternal, rel.type == RelType.notesMaster else { return false }
-                return PackURI.resolve(target: rel.target, relativeTo: presentation.presentationPart.uri.baseURI) == sourceMaster.uri
+                let resolved = PackURI.resolve(target: rel.target, relativeTo: presentation.presentationPart.uri.baseURI)
+                return (try? package.part(at: resolved)) === sourceMaster
             } ?? false
             if !registered { issue("The notes relationship selects a master not registered by the presentation; native notes-page placement may differ.") }
         }
@@ -187,9 +188,29 @@ struct NotesPageRenderContext {
             blob: XML.document(canonical(try part.dom())), rels: relationships)
     }
 
+    private static let xmlNamespace = "http://www.w3.org/XML/1998/namespace"
+    private static let canonicalNamespaces: [(prefix: String, uri: String)] = [
+        ("p", MinimalTemplate.nsP),
+        ("a", MinimalTemplate.nsA),
+        ("r", MinimalTemplate.nsR),
+        ("asvg", "http://schemas.microsoft.com/office/drawing/2016/SVG/main"),
+        ("c", ChartXML.nsC),
+        ("a14", "http://schemas.microsoft.com/office/drawing/2010/main"),
+        ("p14", SectionExt.ns),
+    ]
+    private static let canonicalPrefixByURI: [String: String] = Dictionary(
+        uniqueKeysWithValues: canonicalNamespaces.map { ($0.uri, $0.prefix) }
+    )
+
+    private static func splitQName(_ value: String) -> (prefix: String?, local: String) {
+        guard let colon = value.firstIndex(of: ":") else { return (nil, value) }
+        return (String(value[..<colon]), String(value[value.index(after: colon)...]))
+    }
+
     /// Resolve expanded names before mapping to the renderer's conventional
     /// prefixes. Foreign lookalikes never acquire DrawingML/PML semantics.
     static func canonical(_ root: XML.Element, scope inherited: [String: String] = [:]) -> XML.Element {
+        var usedPrefixes: Set<String> = ["p", "a", "r"]
         func shallow(_ source: XML.Element, inherited: [String: String]) -> (XML.Element, [String: String]) {
             var scope = inherited
             for attribute in source.attributes {
@@ -197,19 +218,27 @@ struct NotesPageRenderContext {
                 else if attribute.name.hasPrefix("xmlns:") { scope[String(attribute.name.dropFirst(6))] = attribute.value }
             }
             func name(_ value: String, attribute: Bool = false) -> String {
-                let pieces = value.split(separator: ":", maxSplits: 1).map(String.init)
-                if attribute && pieces.count == 1 { return value }
-                let namespace = scope[pieces.count == 2 ? pieces[0] : ""]
-                let prefix: String?
-                switch namespace { case MinimalTemplate.nsP: prefix = "p"; case MinimalTemplate.nsA: prefix = "a"; case MinimalTemplate.nsR: prefix = "r"; default: prefix = nil }
-                if let prefix { return prefix + ":" + pieces.last! }
+                let (rawPrefix, local) = Self.splitQName(value)
+                if attribute && rawPrefix == nil { return value }
+                if attribute, rawPrefix == "xml", !local.isEmpty,
+                   scope["xml"] == nil || scope["xml"] == Self.xmlNamespace {
+                    return "xml:\(local)"
+                }
+                if let rawPrefix, rawPrefix.isEmpty {
+                    return value.replacingOccurrences(of: ":", with: "_")
+                }
+                let namespace = scope[rawPrefix ?? ""]
+                if attribute, namespace == Self.xmlNamespace, !local.isEmpty {
+                    return "xml:\(local)"
+                }
+                if let namespace, let prefix = Self.canonicalPrefixByURI[namespace], !local.isEmpty {
+                    usedPrefixes.insert(prefix)
+                    return "\(prefix):\(local)"
+                }
                 return value.replacingOccurrences(of: ":", with: "_")
             }
             let copy = XML.Element(name(source.name))
             copy.attributes = source.attributes.filter { $0.name != "xmlns" && !$0.name.hasPrefix("xmlns:") }.map { (name($0.name, attribute: true), $0.value) }
-            copy[attribute: "xmlns:p"] = MinimalTemplate.nsP
-            copy[attribute: "xmlns:a"] = MinimalTemplate.nsA
-            copy[attribute: "xmlns:r"] = MinimalTemplate.nsR
             return (copy, scope)
         }
         let (copy, scope) = shallow(root, inherited: inherited)
@@ -222,6 +251,9 @@ struct NotesPageRenderContext {
                     pending.append((child, childCopy, childScope))
                 } else { target.append(node) }
             }
+        }
+        for (prefix, uri) in Self.canonicalNamespaces where usedPrefixes.contains(prefix) {
+            copy[attribute: "xmlns:\(prefix)"] = uri
         }
         return copy
     }
