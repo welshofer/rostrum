@@ -246,4 +246,67 @@ import Testing
         #expect(throws: Chart.CacheRepairProblem.limitExceeded) { try chart.rebuildMissingCachesFromWorkbook() }
         #expect(try deck.serializedData() == before)
     }
+
+    @Test func workbookReaderUsesNamespaceAwareRelIDsExactOOXMLTypesAndRejectsHexFloats() throws {
+        let baseData = try ChartWorkbook.make(data: data)
+
+        // 1. Alternate relationship prefix (rel:id) resolves sheet cleanly, while <v>0x1p4</v> and <v>0X1.8p3</v> are rejected as nil.
+        let pkg1 = try OPCPackage.read(data: baseData)
+        let wb1 = try pkg1.mainDocumentPart()
+        let wb1XML = String(decoding: wb1.blob, as: UTF8.self)
+            .replacingOccurrences(of: "xmlns:r=", with: "xmlns:rel=")
+            .replacingOccurrences(of: " r:id=", with: " rel:id=")
+        wb1.replaceBlob(Data(wb1XML.utf8))
+        let sheet1 = try pkg1.part(at: PackURI("/xl/worksheets/sheet1.xml"))
+        sheet1.replaceBlob(Data("""
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="2"><c r="B2"><v>0x1p4</v></c><c r="C2"><v>0X1.8p3</v></c><c r="D2"><v>42.5</v></c><c r="E2"><v xmlns="urn:wrong">99</v></c></row>
+        </sheetData></worksheet>
+        """.utf8))
+        let reader1 = try ChartWorkbookReader(data: pkg1.serialize())
+        let rowCells = try #require(reader1.cells(for: "Sheet1!B2:E2"))
+        #expect(rowCells[0] == nil, "hex float 0x1p4 must be rejected")
+        #expect(rowCells[1] == nil, "hex float 0X1.8p3 must be rejected")
+        #expect(rowCells[2]?.number == 42.5)
+        #expect(rowCells[3] == nil, "foreign-namespace <v> must be ignored")
+
+        // 2. Spoofed custom .../worksheet and .../sharedStrings relationship types must be ignored.
+        let pkg2 = try OPCPackage.read(data: baseData)
+        let wb2 = try pkg2.mainDocumentPart()
+        let origRels = wb2.rels.items
+        wb2.rels.setItems(origRels.map { rel in
+            if rel.type.hasSuffix("/worksheet") {
+                return Relationship(rId: rel.rId, type: "http://example.invalid/custom/worksheet", target: rel.target, isExternal: false)
+            }
+            return rel
+        })
+        let reader2 = try ChartWorkbookReader(data: pkg2.serialize())
+        #expect(reader2.cells(for: "Sheet1!B2:B4") == nil, "non-OOXML .../worksheet rel must not resolve")
+
+        let pkg3 = try OPCPackage.read(data: baseData)
+        let wb3 = try pkg3.mainDocumentPart()
+        wb3.rels.setItems(wb3.rels.items.map { rel in
+            if rel.type.hasSuffix("/sharedStrings") {
+                return Relationship(rId: rel.rId, type: "http://example.invalid/custom/sharedStrings", target: rel.target, isExternal: false)
+            }
+            return rel
+        })
+        let reader3 = try ChartWorkbookReader(data: pkg3.serialize())
+        let strCells = try #require(reader3.cells(for: "Sheet1!A2:A4"))
+        #expect(strCells.allSatisfy { $0 == nil }, "non-OOXML .../sharedStrings rel must not load shared strings")
+
+        // 3. Wrong SpreadsheetML root namespace on workbook must throw, and wrong worksheet namespace must return nil.
+        let pkg4 = try OPCPackage.read(data: baseData)
+        let wb4 = try pkg4.mainDocumentPart()
+        wb4.replaceBlob(Data(String(decoding: wb4.blob, as: UTF8.self)
+            .replacingOccurrences(of: "http://schemas.openxmlformats.org/spreadsheetml/2006/main", with: "urn:bogus").utf8))
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbookReader(data: pkg4.serialize()) }
+
+        let pkg5 = try OPCPackage.read(data: baseData)
+        let ws5 = try pkg5.part(at: PackURI("/xl/worksheets/sheet1.xml"))
+        ws5.replaceBlob(Data(String(decoding: ws5.blob, as: UTF8.self)
+            .replacingOccurrences(of: "http://schemas.openxmlformats.org/spreadsheetml/2006/main", with: "urn:bogus").utf8))
+        let reader5 = try ChartWorkbookReader(data: pkg5.serialize())
+        #expect(reader5.cells(for: "Sheet1!B2:B4") == nil)
+    }
 }

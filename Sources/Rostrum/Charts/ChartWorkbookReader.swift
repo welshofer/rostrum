@@ -56,30 +56,104 @@ final class ChartWorkbookReader {
     private var sheetCache: [String: [Address: Cell]] = [:]
     private var unreadableSheets: Set<String> = []
 
+    private static let spreadsheetNamespaces: Set<String> = [
+        "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "http://purl.oclc.org/ooxml/spreadsheetml/main",
+    ]
+    private static let relationshipNamespaces: Set<String> = [
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+    ]
+    private static let worksheetRelTypes: Set<String> = [
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet",
+    ]
+    private static let sharedStringsRelTypes: Set<String> = [
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings",
+    ]
+
+    private struct Node {
+        let element: XML.Element
+        let namespaces: [String: String]
+        let local: String
+        let uri: String
+
+        init(_ element: XML.Element, inherited: [String: String] = [:]) {
+            self.element = element
+            let hasNS = element.attributes.contains { $0.name == "xmlns" || $0.name.hasPrefix("xmlns:") }
+            let scope: [String: String]
+            if hasNS {
+                var updated = inherited
+                for (key, value) in element.attributes {
+                    if key == "xmlns" { updated[""] = value }
+                    else if key.hasPrefix("xmlns:") { updated[String(key.dropFirst(6))] = value }
+                }
+                scope = updated
+            } else {
+                scope = inherited
+            }
+            self.namespaces = scope
+            let (prefix, localName) = Self.splitQName(element.name)
+            self.local = localName
+            self.uri = scope[prefix] ?? ""
+        }
+
+        var children: [Node] { element.childElements.map { Node($0, inherited: namespaces) } }
+        func isSheet(_ name: String) -> Bool {
+            local == name && ChartWorkbookReader.spreadsheetNamespaces.contains(uri)
+        }
+        func firstSheetChild(_ name: String) -> Node? {
+            for child in element.childElements {
+                let node = Node(child, inherited: namespaces)
+                if node.isSheet(name) { return node }
+            }
+            return nil
+        }
+        var relationshipID: String? {
+            let matches = element.attributes.filter { key, _ in
+                let (prefix, localName) = Self.splitQName(key)
+                return !prefix.isEmpty && localName == "id"
+                    && ChartWorkbookReader.relationshipNamespaces.contains(namespaces[prefix] ?? "")
+            }
+            return matches.count == 1 ? matches[0].value : nil
+        }
+        private static func splitQName(_ name: String) -> (prefix: String, local: String) {
+            guard let colon = name.firstIndex(of: ":") else { return ("", name) }
+            return (String(name[..<colon]), String(name[name.index(after: colon)...]))
+        }
+    }
+
     init(data: Data) throws {
         guard data.count <= 64 << 20 else { throw RostrumError.packageInvalid("chart workbook exceeds read budget") }
         let package = try OPCPackage.read(data: data, limits: .init(totalUncompressedBytes: 64 << 20))
-        guard let rootRel = package.rels.first(ofType: RelType.officeDocument), !rootRel.isExternal else {
+        let rootRels = package.rels.all(ofType: RelType.officeDocument)
+        guard !rootRels.isEmpty, !rootRels.contains(where: \.isExternal) else {
             throw RostrumError.packageInvalid("chart workbook has no internal workbook part")
         }
         let workbook = try package.mainDocumentPart()
-        let dom = try workbook.dom()
-        guard Self.localName(dom) == "workbook" else { throw RostrumError.packageInvalid("chart data is not a workbook") }
+        let root = Node(try workbook.dom())
+        guard root.isSheet("workbook") else { throw RostrumError.packageInvalid("chart data is not a workbook") }
         var sheets: [String: Part] = [:]
-        for sheet in Self.child(dom, "sheets")?.childElements ?? [] where Self.localName(sheet) == "sheet" {
-            guard let name = sheet[attribute: "name"], let id = sheet[attribute: "r:id"],
+        for sheet in root.firstSheetChild("sheets")?.children ?? [] where sheet.isSheet("sheet") {
+            guard let name = sheet.element[attribute: "name"], let id = sheet.relationshipID,
                   let rel = workbook.rels.relationship(withId: id), !rel.isExternal,
-                  rel.type.hasSuffix("/worksheet"),
+                  Self.worksheetRelTypes.contains(rel.type),
                   let part = try? package.part(at: PackURI.resolve(target: rel.target, relativeTo: workbook.uri.baseURI)) else { continue }
             sheets[name.lowercased()] = part
         }
         self.sheets = sheets
-        if let rel = workbook.rels.items.first(where: { $0.type.hasSuffix("/sharedStrings") && !$0.isExternal }),
+        if let rel = workbook.rels.items.first(where: { Self.sharedStringsRelTypes.contains($0.type) && !$0.isExternal }),
            let part = try? package.part(at: PackURI.resolve(target: rel.target, relativeTo: workbook.uri.baseURI)),
-           let strings = try? part.dom() {
-            let items = strings.childElements.filter { Self.localName($0) == "si" }
-            guard items.count <= 1_000_000 else { throw RostrumError.packageInvalid("too many shared chart strings") }
-            sharedStrings = items.map(Self.stringContent)
+           let stringsDOM = try? part.dom() {
+            let stringsRoot = Node(stringsDOM)
+            if stringsRoot.isSheet("sst") {
+                let items = stringsRoot.children.filter { $0.isSheet("si") }
+                guard items.count <= 1_000_000 else { throw RostrumError.packageInvalid("too many shared chart strings") }
+                sharedStrings = items.map(Self.stringContent)
+            } else {
+                sharedStrings = []
+            }
         } else { sharedStrings = [] }
     }
 
@@ -88,32 +162,37 @@ final class ChartWorkbookReader {
         let name = range.sheet.lowercased()
         guard !unreadableSheets.contains(name) else { return nil }
         if sheetCache[name] == nil {
-            guard let dom = try? part.dom(), Self.localName(dom) == "worksheet" else {
+            guard let dom = try? part.dom() else {
+                unreadableSheets.insert(name)
+                return nil
+            }
+            let root = Node(dom)
+            guard root.isSheet("worksheet") else {
                 unreadableSheets.insert(name)
                 return nil
             }
             var values: [Address: Cell] = [:]
             var visited = 0
-            for row in Self.child(dom, "sheetData")?.childElements ?? [] where Self.localName(row) == "row" {
-                for cell in row.childElements where Self.localName(cell) == "c" {
+            for row in root.firstSheetChild("sheetData")?.children ?? [] where row.isSheet("row") {
+                for cell in row.children where cell.isSheet("c") {
                     visited += 1
                     guard visited <= 1_000_000 else {
                         unreadableSheets.insert(name)
                         return nil
                     }
-                    guard let ref = cell[attribute: "r"], let address = Address(ref) else { continue }
-                    let raw = Self.child(cell, "v")?.textContent
+                    guard let ref = cell.element[attribute: "r"], let address = Address(ref) else { continue }
+                    let raw = cell.firstSheetChild("v")?.element.textContent
                     let result: Cell?
-                    switch cell[attribute: "t"] ?? "n" {
+                    switch cell.element[attribute: "t"] ?? "n" {
                     case "s":
                         if let index = raw.flatMap(Int.init), sharedStrings.indices.contains(index) {
                             result = Cell(text: sharedStrings[index], number: nil)
                         } else { result = nil }
-                    case "inlineStr": result = Self.child(cell, "is").map { Cell(text: Self.stringContent($0), number: nil) }
+                    case "inlineStr": result = cell.firstSheetChild("is").map { Cell(text: Self.stringContent($0), number: nil) }
                     case "str", "d": result = raw.map { Cell(text: $0, number: nil) }
                     case "b": result = raw.flatMap { $0 == "1" ? Cell(text: "TRUE", number: nil) : $0 == "0" ? Cell(text: "FALSE", number: nil) : nil }
                     case "n":
-                        if let raw, let number = Double(raw), number.isFinite { result = Cell(text: raw, number: number) }
+                        if let raw, let number = Self.parseDecimalNumber(raw) { result = Cell(text: raw, number: number) }
                         else { result = nil }
                     default: result = nil // errors and unknown cell types remain gaps
                     }
@@ -129,15 +208,20 @@ final class ChartWorkbookReader {
         }
     }
 
-    private static func localName(_ element: XML.Element) -> String { String(element.name.split(separator: ":").last ?? "") }
-    private static func child(_ element: XML.Element, _ name: String) -> XML.Element? {
-        element.childElements.first { localName($0) == name }
+    private static func parseDecimalNumber(_ raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.allSatisfy({ (48...57).contains($0) || [43, 45, 46, 69, 101].contains($0) }),
+              let number = Double(trimmed),
+              number.isFinite else { return nil }
+        return number
     }
-    private static func stringContent(_ element: XML.Element) -> String {
-        element.childElements.map { part in
-            if localName(part) == "t" { return part.textContent }
-            if localName(part) == "r" { return child(part, "t")?.textContent ?? "" }
-            return "" // exclude phonetic annotations
+
+    private static func stringContent(_ node: Node) -> String {
+        node.children.map { part in
+            if part.isSheet("t") { return part.element.textContent }
+            if part.isSheet("r") { return part.firstSheetChild("t")?.element.textContent ?? "" }
+            return "" // exclude phonetic annotations and foreign namespaces
         }.joined()
     }
 }
