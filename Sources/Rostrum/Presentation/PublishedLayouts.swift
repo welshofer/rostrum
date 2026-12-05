@@ -84,6 +84,10 @@ public extension Presentation {
             common.children.insert(.element(background.deepCopy()), at: 0)
             slideCSld.removeChild(background)
         }
+        func hasRelationship(_ element: XML.Element) -> Bool {
+            element.attributes.contains { $0.name.hasPrefix("r:") }
+                || element.childElements.contains(where: hasRelationship)
+        }
         var index = 1
         for shape in slide.shapes.all {
             if [.picture, .chart, .table, .diagram].contains(shape.kind) {
@@ -100,10 +104,6 @@ public extension Presentation {
             if shape.textFrame?.text.isEmpty != false {
                 // Decorations without resource relationships are reusable layout
                 // furniture. Resource-bearing artwork stays on its original slide.
-                func hasRelationship(_ element: XML.Element) -> Bool {
-                    element.attributes.contains { $0.name.hasPrefix("r:") }
-                        || element.childElements.contains(where: hasRelationship)
-                }
                 if !hasRelationship(shape.element) {
                     tree.appendElement(shape.element.deepCopy())
                     slideSpTree.removeChild(shape.element)
@@ -119,32 +119,62 @@ public extension Presentation {
             if !isTitle { index += 1 }
             shape.markAsPlaceholder(type: isTitle ? "title" : "body", idx: slot)
             let prototype = shape.element.deepCopy()
-            prototype.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:cNvPr")?[attribute: "name"] = isTitle ? "Title" : "Content \(slot)"
+            if let prototypeCNvPr = prototype.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:cNvPr") {
+                prototypeCNvPr[attribute: "name"] = isTitle ? "Title" : "Content \(slot)"
+                prototypeCNvPr.removeChildren(named: "a:hlinkClick")
+                prototypeCNvPr.removeChildren(named: "a:hlinkHover")
+                prototypeCNvPr.removeChildren(named: "a:hlinkMouseOver")
+            }
+            if let prototypeNvPr = prototype.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr") {
+                prototypeNvPr.children.removeAll { node in
+                    if case .element(let child) = node { return hasRelationship(child) }
+                    return false
+                }
+            }
+            if let prototypeSpPr = prototype.firstChild(named: "p:spPr") {
+                prototypeSpPr.removeChildren(named: "a:blipFill")
+                prototypeSpPr.firstChild(named: "a:ln")?.removeChildren(named: "a:blipFill")
+                prototypeSpPr.children.removeAll { node in
+                    if case .element(let child) = node { return hasRelationship(child) }
+                    return false
+                }
+            }
             guard let prototypeText = prototype.firstChild(named: "p:txBody") else { continue }
             let paragraphs = tx.children(named: "a:p")
             let runs = paragraphs.flatMap { $0.children(named: "a:r") }
             let firstProperties = runs.first?.firstChild(named: "a:rPr")
             // Only remove direct run formatting if every run agrees. Mixed
-            // emphasis and hyperlinks remain local to their original content.
+            // emphasis, hyperlinks, and relationship-bearing fills remain local
+            // to their original content.
             func comparable(_ node: XML.Element?) -> String {
                 guard let copy = node?.deepCopy() else { return "" }
-                copy.removeChildren(named: "a:hlinkClick"); copy.removeChildren(named: "a:hlinkMouseOver")
+                copy.children.removeAll { childNode in
+                    guard case .element(let child) = childNode else { return false }
+                    return ["a:hlinkClick", "a:hlinkMouseOver"].contains(child.name) || hasRelationship(child)
+                }
                 return copy.serialized()
             }
             let uniform = runs.allSatisfy { comparable($0.firstChild(named: "a:rPr")) == comparable(firstProperties) }
             let list = prototypeText.getOrAddChild("a:lstStyle", beforeAnyOf: ["a:p"])
+            list.children.removeAll { node in
+                if case .element(let child) = node { return hasRelationship(child) }
+                return false
+            }
             for level in 1...9 {
                 let p = XML.Element("a:lvl\(level)pPr")
                 if let source = paragraphs.first?.firstChild(named: "a:pPr") {
                     p.attributes = source.attributes.filter { $0.name != "lvl" }
-                    p.children = source.children.map { node in
-                        if case .element(let child) = node { return .element(child.deepCopy()) }
+                    p.children = source.children.compactMap { node in
+                        if case .element(let child) = node {
+                            return hasRelationship(child) ? nil : .element(child.deepCopy())
+                        }
                         return node
                     }
                 }
                 if uniform, let r = firstProperties {
                     let defaults = XML.Element("a:defRPr", attributes: r.attributes)
-                    for child in r.childElements where !["a:hlinkClick", "a:hlinkMouseOver"].contains(child.name) {
+                    for child in r.childElements
+                        where !["a:hlinkClick", "a:hlinkMouseOver"].contains(child.name) && !hasRelationship(child) {
                         defaults.appendElement(child.deepCopy())
                     }
                     if let latin = defaults.firstChild(named: "a:latin") {
@@ -166,8 +196,10 @@ public extension Presentation {
             if uniform {
                 for run in runs {
                     guard let r = run.firstChild(named: "a:rPr") else { continue }
-                    let links = r.childElements.filter { ["a:hlinkClick", "a:hlinkMouseOver"].contains($0.name) }.map { $0.deepCopy() }
-                    r.attributes = []; r.children = links.map { .element($0) }
+                    let retained = r.childElements.filter {
+                        ["a:hlinkClick", "a:hlinkMouseOver"].contains($0.name) || hasRelationship($0)
+                    }.map { $0.deepCopy() }
+                    r.attributes = []; r.children = retained.map { .element($0) }
                 }
             }
         }
