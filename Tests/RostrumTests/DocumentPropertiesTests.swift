@@ -233,4 +233,92 @@ import Testing
         #expect(stale.package.rels.first(ofType: RelType.coreProperties)?.target == "docProps/core.xml")
         #expect(stale.documentProperties.title == "Recovered")
     }
+
+    @Test func handlesCaseCollidingDocPropsMissingNamespacesInt64AndNonFiniteDecimal() throws {
+        // 1. Third-party deck with capitalized /docProps/Core.xml (missing xmlns:cp/dc/dcterms/xsi)
+        //    and /docProps/Custom.xml (missing xmlns:vt), without package rels.
+        let deck = try Presentation()
+        deck.package.removePart(at: PackURI("/docProps/core.xml"))
+        for rel in deck.package.rels.all(ofType: RelType.coreProperties) { deck.package.rels.remove(rId: rel.rId) }
+        deck.package.addPart(
+            uri: PackURI("/docProps/Core.xml"),
+            contentType: ContentType.opcCoreProperties,
+            blob: Data("""
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <coreProperties xmlns="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>
+                """.utf8)
+        )
+        deck.package.addPart(
+            uri: PackURI("/docProps/Custom.xml"),
+            contentType: ContentType.officeCustomProperties,
+            blob: Data("""
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties">
+                  <property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="RawNaN"><vt:r8>nan</vt:r8></property>
+                  <property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="3" name="RawInf"><vt:r8>inf</vt:r8></property>
+                  <property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="4" name="RawNegInf"><vt:r8>-inf</vt:r8></property>
+                  <property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="5" name="RawHex"><vt:r8>0x1p4</vt:r8></property>
+                </Properties>
+                """.utf8)
+        )
+
+        // Read-side non-finite and C99 hex vt:r8 values fall back to .text(...) instead of corrupting .decimal.
+        #expect(deck.documentProperties.customValue("RawNaN") == .text("nan"))
+        #expect(deck.documentProperties.customValue("RawInf") == .text("inf"))
+        #expect(deck.documentProperties.customValue("RawNegInf") == .text("-inf"))
+        #expect(deck.documentProperties.customValue("RawHex") == .text("0x1p4"))
+
+        deck.documentProperties.title = "Quarterly"
+        deck.documentProperties.keywords = "finance"
+        deck.documentProperties.created = stamp
+        let bigInt = Int(Int32.max) + 42
+        let smallInt = Int(Int32.min) - 42
+        deck.documentProperties.setCustomValue(.number(bigInt), for: "LargeID")
+        deck.documentProperties.setCustomValue(.number(smallInt), for: "SmallID")
+        deck.documentProperties.setCustomValue(.number(Int.max), for: "MaxInt")
+        deck.documentProperties.setCustomValue(.number(Int.min), for: "MinInt")
+        deck.documentProperties.setCustomValue(.decimal(.nan), for: "BadNaN")
+        deck.documentProperties.setCustomValue(.decimal(.infinity), for: "BadInf")
+        deck.documentProperties.setCustomValue(.decimal(-.infinity), for: "BadNegInf")
+
+        // Must reuse capitalized parts without creating M1.12 case-colliding lowercase duplicates.
+        #expect(deck.package.parts[PackURI("/docProps/core.xml")] == nil)
+        #expect(deck.package.parts[PackURI("/docProps/Core.xml")] != nil)
+        #expect(deck.package.parts[PackURI("/docProps/custom.xml")] == nil)
+        #expect(deck.package.parts[PackURI("/docProps/Custom.xml")] != nil)
+
+        // Explicitly verify all required XML namespace bindings were added to the existing roots.
+        let coreRoot = try #require(try deck.package.parts[PackURI("/docProps/Core.xml")]?.dom())
+        #expect(coreRoot[attribute: "xmlns:cp"] == "http://schemas.openxmlformats.org/package/2006/metadata/core-properties")
+        #expect(coreRoot[attribute: "xmlns:dc"] == "http://purl.org/dc/elements/1.1/")
+        #expect(coreRoot[attribute: "xmlns:dcterms"] == "http://purl.org/dc/terms/")
+        #expect(coreRoot[attribute: "xmlns:xsi"] == "http://www.w3.org/2001/XMLSchema-instance")
+
+        let customRoot = try #require(try deck.package.parts[PackURI("/docProps/Custom.xml")]?.dom())
+        #expect(customRoot[attribute: "xmlns:vt"] == "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes")
+
+        // Large 64-bit Ints must serialize as vt:i8 (not overflowing 32-bit vt:i4), and non-finite Doubles must not serialize as vt:r8.
+        for key in ["LargeID", "SmallID", "MaxInt", "MinInt"] {
+            let prop = customRoot.children(named: "property").first { $0[attribute: "name"] == key }
+            #expect(prop?.childElements.first?.name == "vt:i8")
+        }
+        #expect(customRoot.children(named: "property").first { $0[attribute: "name"] == "BadNaN" } == nil)
+        #expect(customRoot.children(named: "property").first { $0[attribute: "name"] == "BadInf" } == nil)
+        #expect(customRoot.children(named: "property").first { $0[attribute: "name"] == "BadNegInf" } == nil)
+
+        // Round-trip must re-parse cleanly with all values intact.
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        #expect(try reopened.validate().isEmpty)
+        #expect(reopened.documentProperties.title == "Quarterly")
+        #expect(reopened.documentProperties.keywords == "finance")
+        #expect(reopened.documentProperties.created == stamp)
+        #expect(reopened.documentProperties.customValue("LargeID") == .number(bigInt))
+        #expect(reopened.documentProperties.customValue("SmallID") == .number(smallInt))
+        #expect(reopened.documentProperties.customValue("MaxInt") == .number(Int.max))
+        #expect(reopened.documentProperties.customValue("MinInt") == .number(Int.min))
+        #expect(reopened.documentProperties.customValue("BadNaN") == nil)
+        #expect(reopened.documentProperties.customValue("BadInf") == nil)
+        #expect(reopened.documentProperties.customValue("BadNegInf") == nil)
+    }
 }

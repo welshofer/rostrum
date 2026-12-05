@@ -15,9 +15,10 @@ public enum NotesImportError: Error, Equatable, CustomStringConvertible {
 /// Speaker notes. Notes live in a `notesSlide` part per slide, all bound to a
 /// single `notesMaster`; Rostrum creates both lazily on first use.
 extension Slide {
-    /// True if this slide already has a notes part.
+    /// True if this slide already has an internal notes part.
     public var hasNotes: Bool {
-        part.rels.first(ofType: RelType.notesSlide) != nil
+        let rels = part.rels.all(ofType: RelType.notesSlide)
+        return !rels.isEmpty && !rels.contains(where: \.isExternal)
     }
 
     /// The slide's speaker-notes text ("" when none).
@@ -65,7 +66,11 @@ extension Slide {
     }
 
     private func existingNotesPart() throws -> Part? {
-        guard let rel = part.rels.first(ofType: RelType.notesSlide) else { return nil }
+        let rels = part.rels.all(ofType: RelType.notesSlide)
+        if rels.contains(where: \.isExternal) {
+            throw RostrumError.packageInvalid("notes slide must be internal")
+        }
+        guard let rel = rels.first else { return nil }
         return try package.part(at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI))
     }
 
@@ -75,7 +80,7 @@ extension Slide {
         let content = try NotesPageTemplate.slide(master: master.dom(), size: size)
 
         var n = 1
-        while package.parts[PackURI("/ppt/notesSlides/notesSlide\(n).xml")] != nil { n += 1 }
+        while (try? package.part(at: PackURI("/ppt/notesSlides/notesSlide\(n).xml"))) != nil { n += 1 }
         let uri = PackURI("/ppt/notesSlides/notesSlide\(n).xml")
 
         let notes = package.addPart(
@@ -92,12 +97,15 @@ extension Slide {
     /// sldIdLst).
     private func ensureNotesMaster() throws -> Part {
         let presentation = try package.mainDocumentPart()
-        if let relationship = presentation.rels.first(ofType: RelType.notesMaster) {
-            guard !relationship.isExternal else { throw RostrumError.packageInvalid("notes master must be internal") }
+        let masterRels = presentation.rels.all(ofType: RelType.notesMaster)
+        if masterRels.contains(where: \.isExternal) {
+            throw RostrumError.packageInvalid("notes master must be internal")
+        }
+        if !masterRels.isEmpty {
             return try presentation.related(by: RelType.notesMaster, in: package)
         }
         var n = 1
-        while package.parts[PackURI("/ppt/notesMasters/notesMaster\(n).xml")] != nil { n += 1 }
+        while (try? package.part(at: PackURI("/ppt/notesMasters/notesMaster\(n).xml"))) != nil { n += 1 }
         let uri = PackURI("/ppt/notesMasters/notesMaster\(n).xml")
 
         let size = try NotesPageTemplate.pageSize(in: presentation.dom())
@@ -107,7 +115,7 @@ extension Slide {
         // Office invariant: every master owns a DISTINCT theme part — sharing
         // the slide master's theme1 trips PowerPoint's repair dialog.
         var themeN = 1
-        while package.parts[PackURI("/ppt/theme/theme\(themeN).xml")] != nil { themeN += 1 }
+        while (try? package.part(at: PackURI("/ppt/theme/theme\(themeN).xml"))) != nil { themeN += 1 }
         let notesTheme = package.addPart(
             uri: PackURI("/ppt/theme/theme\(themeN).xml"),
             contentType: ContentType.theme,
@@ -118,10 +126,35 @@ extension Slide {
             type: RelType.notesMaster,
             target: presentation.uri.relativeReference(to: uri))
         let dom = try presentation.dom()
-        let list = dom.getOrAddChild(
-            "p:notesMasterIdLst",
-            beforeAnyOf: ["p:handoutMasterIdLst", "p:sldIdLst", "p:sldSz", "p:notesSz"])
-        list.appendElement(XML.Element("p:notesMasterId", attributes: [("r:id", rId)]))
+        let rootScope = ModernComments.applyingNamespaces(of: dom, to: [:])
+        func pmlLocalName(of child: XML.Element) -> String? {
+            let childScope = ModernComments.applyingNamespaces(of: child, to: rootScope)
+            let (prefix, local) = ModernComments.splitQualifiedName(child.name)
+            return childScope[prefix] == MinimalTemplate.nsP ? local : nil
+        }
+        let list: XML.Element
+        if let existing = dom.childElements.first(where: { pmlLocalName(of: $0) == "notesMasterIdLst" }) {
+            list = existing
+        } else {
+            let successorLocals: Set<String> = [
+                "handoutMasterIdLst", "sldIdLst", "sldSz", "notesSz", "smartTags",
+                "embeddedFontLst", "custShowLst", "photoAlbum", "custDataLst",
+                "kinsoku", "defaultTextStyle", "modifyVerifier", "extLst",
+            ]
+            let newList = XML.Element(ModernComments.qualified("notesMasterIdLst", like: dom))
+            if let insertIdx = dom.children.firstIndex(where: { node in
+                if case .element(let child) = node, let local = pmlLocalName(of: child) {
+                    return successorLocals.contains(local)
+                }
+                return false
+            }) {
+                dom.children.insert(.element(newList), at: insertIdx)
+            } else {
+                dom.appendElement(newList)
+            }
+            list = newList
+        }
+        list.appendElement(XML.Element(ModernComments.qualified("notesMasterId", like: list), attributes: [("r:id", rId)]))
         presentation.markDirty()
         return master
     }
