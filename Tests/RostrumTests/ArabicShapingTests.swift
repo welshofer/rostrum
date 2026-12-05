@@ -229,4 +229,3 @@ import Testing
         #expect(longLigature.glyphs.map(\.glyphID) == Array(expectedLigatureGlyphs))
     }
 }
-

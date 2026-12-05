@@ -138,14 +138,16 @@ import Testing
             ]))
         }
 
-        // Out-of-range replacement (65535 >= 96) must clamp to .notdef (0) and diagnose.
-        let badMetrics = try FontMetrics(data: makeFont(replacementGlyph: 65535))
-        let badRun = TextShaper(badMetrics).shape("fi", pointSize: 10)
-        #expect(!badRun.isSupported)
-        #expect(badRun.diagnostics.contains(.unsupportedLayoutFeature("Latin ligature substitution references an out-of-range glyph")))
-        #expect(badRun.glyphs.map(\.glyphID) == [0])
-        #expect(badRun.glyphs.allSatisfy { $0.glyphID < badMetrics.glyphCount })
-        #expect(badRun.width == 6.0)
+        // Out-of-range replacements (exact boundary 96 and 65535) must clamp to .notdef (0) and diagnose once.
+        for badGlyph in [96, 65535] {
+            let badMetrics = try FontMetrics(data: makeFont(replacementGlyph: badGlyph))
+            let badRun = TextShaper(badMetrics).shape("fifi", pointSize: 10)
+            #expect(!badRun.isSupported)
+            #expect(badRun.diagnostics == [.unsupportedLayoutFeature("Latin ligature substitution references an out-of-range glyph")])
+            #expect(badRun.glyphs.map(\.glyphID) == [0, 0])
+            #expect(badRun.glyphs.allSatisfy { $0.glyphID < badMetrics.glyphCount })
+            #expect(badRun.width == 12.0)
+        }
 
         // Positive control: in-range replacement succeeds with zero diagnostics.
         let goodMetrics = try FontMetrics(data: makeFont(replacementGlyph: 75))
@@ -155,4 +157,3 @@ import Testing
         #expect(goodRun.glyphs.map(\.glyphID) == [75])
     }
 }
-

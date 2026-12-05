@@ -312,6 +312,7 @@ import Testing
                 }
             }
             #expect(expected.fontScale < 100)
+            #expect(expected.fits == (heightInches == 1.0))
 
             let actual = tf.fitText(in: frame, fonts: library, theme: deck.theme, inheritedStyles: [inherited])
             #expect(actual == expected)
@@ -334,4 +335,3 @@ import Testing
         #expect(cell.textFrame.txBody.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") == nil)
     }
 }
-
