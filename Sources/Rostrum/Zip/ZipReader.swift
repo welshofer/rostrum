@@ -270,15 +270,14 @@ public struct ZipReader {
             let zip64CDStartDisk = Self.u32(bytes, zip64EOCD + 20)
             let locator = eocd - 20
             let locatorDisk = Self.u32(bytes, locator + 4)
-            let locatorOffset = Self.u64(bytes, locator + 8)
             let locatorTotalDisks = Self.u32(bytes, locator + 16)
             guard zip64DiskNumber == 0, zip64CDStartDisk == 0,
                   locatorDisk == 0, locatorTotalDisks == 1 else {
                 throw RostrumError.zipUnsupported("multi-disk archive")
             }
-            guard locatorOffset == UInt64(zip64EOCD) else {
-                throw RostrumError.zipCorrupt("zip64 locator offset does not match zip64 EOCD")
-            }
+            // Note: the locator's claimed offset (`locator + 8`) is deliberately
+            // not followed or required — the scan already anchored `zip64EOCD`
+            // structurally to `cdEnd` (see `FuzzTests.aForgedZip64RecordCannotDictateTheEntryCount`).
             let zip64CDSize = Self.u64(bytes, zip64EOCD + 40)
             let zip64CDOffset = Self.u64(bytes, zip64EOCD + 48)
             guard zip64CDSize == UInt64(max(0, cdEnd - cdOffset)),

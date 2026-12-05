@@ -285,11 +285,18 @@ struct ZipWriterTests {
             _ = try sentinelWriter.finalize()
         }
 
-        // 2. Mixed tiny, medium, and >64 KiB payloads serialize byte-identically via finalize() and write(to:).
+        // 2. Mixed tiny, medium (forcing mid-stream 64 KiB buffer flush), exact 64 KiB, and >64 KiB
+        // payloads serialize byte-identically via finalize() and write(to:).
+        let mediumA = Data(repeating: 0x41, count: 40_000)
+        let mediumB = Data(repeating: 0x42, count: 40_000)
+        let exactChunk = Data(repeating: 0x43, count: 65_536)
         var writer = ZipWriter()
         for i in 0..<250 {
             writer.addFile(name: "small/entry-\(i).txt", data: Data("item-\(i)-payload".utf8))
         }
+        writer.addFile(name: "medium/a.bin", data: mediumA, compress: false)
+        writer.addFile(name: "medium/b.bin", data: mediumB, compress: false)
+        writer.addFile(name: "exact/chunk.bin", data: exactChunk, compress: false)
         writer.addFile(name: "large/blob.bin", data: Self.blob, compress: false)
         writer.addFile(name: "empty.bin", data: Data())
         let expected = try writer.finalize()
@@ -309,7 +316,10 @@ struct ZipWriterTests {
         let written = try Data(contentsOf: tempURL)
         #expect(written == expected)
         let reader = try ZipReader(data: written)
-        #expect(reader.entryNames.count == 252)
+        #expect(reader.entryNames.count == 255)
+        #expect(try reader.data(forEntry: "medium/a.bin") == mediumA)
+        #expect(try reader.data(forEntry: "medium/b.bin") == mediumB)
+        #expect(try reader.data(forEntry: "exact/chunk.bin") == exactChunk)
         #expect(try reader.data(forEntry: "large/blob.bin") == Self.blob)
         #expect(try reader.data(forEntry: "empty.bin").isEmpty)
         #expect(try reader.data(forEntry: "small/entry-249.txt") == Data("item-249-payload".utf8))
