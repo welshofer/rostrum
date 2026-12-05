@@ -90,4 +90,98 @@ struct AuthoredRecoveryAndNormalizerTests {
         )
         #expect(deck.slides.count == 3)
     }
+
+    @Test func normalizerClampsNonPositiveThresholdsAndGuardsChunkSizes() {
+        let clamped = DeckNormalizer(maxBullets: 0, maxAgenda: -2, targetBullets: 0)
+        #expect(clamped.maxBullets >= 1)
+        #expect(clamped.maxAgenda >= 1)
+        #expect(clamped.targetBullets >= 1)
+        if clamped.targetBullets >= 1 {
+            #expect(clamped.chunkSizes(8).reduce(0, +) == 8)
+            #expect(clamped.chunkSizes(0) == [])
+        }
+    }
+
+    @Test func normalizerDoesNotDropSubBulletsImagesOrLeadOnNumericPromotion() {
+        let normalizer = DeckNormalizer()
+
+        let withSubBullets = DeckIR(meta: Meta(title: "T"), slides: [
+            IRSlide(id: "s1", layout: "title", title: "Opener"),
+            IRSlide(id: "s2", layout: "bullets", title: "With Detail", body: Body(bullets: [
+                Bullet(text: "40% of sites upgraded", subBullets: ["Across 12 regions"]),
+                Bullet(text: "$2.3B annual savings"),
+                Bullet(text: "3× faster deploys"),
+            ])),
+        ])
+        let outSub = normalizer.normalize(withSubBullets)
+        #expect(outSub.deck.slides[1].kind == .bullets)
+        #expect(outSub.deck.slides[1].body?.bullets?.first?.subBullets == ["Across 12 regions"])
+
+        let withImage = DeckIR(meta: Meta(title: "T"), slides: [
+            IRSlide(id: "s1", layout: "title", title: "Opener"),
+            IRSlide(id: "s2", layout: "bullets", title: "With Image", body: Body(bullets: [
+                Bullet(text: "40% of sites upgraded"),
+                Bullet(text: "$2.3B annual savings"),
+            ]), image: ImageBrief(prompt: "server room")),
+        ])
+        let outImg = normalizer.normalize(withImage)
+        #expect(outImg.deck.slides[1].kind == .bullets)
+        #expect(outImg.deck.slides[1].image?.prompt == "server room")
+
+        let withLead = DeckIR(meta: Meta(title: "T"), slides: [
+            IRSlide(id: "s1", layout: "title", title: "Opener"),
+            IRSlide(id: "s2", layout: "bullets", title: "With Lead", body: Body(
+                bullets: [
+                    Bullet(text: "40% of sites upgraded"),
+                    Bullet(text: "$2.3B annual savings"),
+                ],
+                lead: "Key framing context that must not disappear."
+            )),
+        ])
+        let outLead = normalizer.normalize(withLead)
+        #expect(outLead.deck.slides[1].kind == .bullets)
+        #expect(outLead.deck.slides[1].body?.lead == "Key framing context that must not disappear.")
+    }
+
+    @Test func normalizerDoesNotMisclassifyNumberedListsAsMetrics() {
+        let normalizer = DeckNormalizer()
+        #expect(normalizer.leadingStat("1. Gather inputs") == nil)
+        #expect(normalizer.leadingStat("2. Analyze trends") == nil)
+        #expect(normalizer.leadingStat(".5 margin") == nil)
+
+        let deck = DeckIR(meta: Meta(title: "Steps"), slides: [
+            IRSlide(id: "s1", layout: "title", title: "Opener"),
+            IRSlide(id: "s2", layout: "bullets", title: "Plan", body: Body(bullets: [
+                Bullet(text: "1. Gather inputs"),
+                Bullet(text: "2. Analyze trends"),
+                Bullet(text: "3. Ship release"),
+            ])),
+        ])
+        let out = normalizer.normalize(deck)
+        #expect(!out.report.changed)
+        #expect(out.deck.slides[1].kind == .bullets)
+    }
+
+    @Test func normalizerAvoidsDuplicateIDsAndUpdatesSectionsWhenSplitting() throws {
+        let normalizer = DeckNormalizer()
+        let bullets = (1...9).map { Bullet(text: "Bullet point \($0)") }
+        let deck = DeckIR(
+            meta: Meta(title: "Split Sections"),
+            sections: [
+                IRSection(id: "sec-1", title: "Main", slideIds: ["s0", "s1", "s1-2"]),
+            ],
+            slides: [
+                IRSlide(id: "s0", sectionId: "sec-1", layout: "title", title: "Opener"),
+                IRSlide(id: "s1", sectionId: "sec-1", layout: "bullets", title: "Long List", body: Body(bullets: bullets)),
+                IRSlide(id: "s1-2", sectionId: "sec-1", layout: "closing", title: "Existing S1-2"),
+            ]
+        )
+        let out = normalizer.normalize(deck)
+        let ids = out.deck.slides.map(\.id)
+        #expect(ids.count == 4)
+        #expect(Set(ids).count == ids.count, "Split generated colliding slide IDs: \(ids)")
+        let sectionSlideIDs = try #require(out.deck.sections?.first?.slideIds)
+        #expect(sectionSlideIDs == ids, "Sections did not include split continuation slide IDs in order: \(sectionSlideIDs) vs \(ids)")
+        _ = try DeckValidator().validate(out.deck, notesRequired: false)
+    }
 }

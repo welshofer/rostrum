@@ -30,9 +30,9 @@ public struct DeckNormalizer: Sendable {
     public let targetBullets: Int
 
     public init(maxBullets: Int = 6, maxAgenda: Int = 7, targetBullets: Int = 5) {
-        self.maxBullets = maxBullets
-        self.maxAgenda = maxAgenda
-        self.targetBullets = targetBullets
+        self.maxBullets = max(1, maxBullets)
+        self.maxAgenda = max(1, maxAgenda)
+        self.targetBullets = max(1, targetBullets)
     }
 
     /// What the normalizer changed, in human-readable form. Not surfaced to the
@@ -52,18 +52,30 @@ public struct DeckNormalizer: Sendable {
         // becomes one metrics slide, not two bullet slides), then split, then the
         // count-based band cap (independent of the first two).
         slides = slides.map { promoteNumericBullets($0, into: &report) }
-        slides = slides.flatMap { splitOverLongList($0, into: &report) }
+        var usedIDs = Set(slides.map(\.id))
+        var expansions: [String: [String]] = [:]
+        slides = slides.flatMap { splitOverLongList($0, usedIDs: &usedIDs, expansions: &expansions, into: &report) }
         slides = capBands(slides, into: &report)
 
         var out = input
         out.slides = slides
+        if !expansions.isEmpty {
+            out.sections = input.sections?.map { section in
+                var updated = section
+                updated.slideIds = section.slideIds.flatMap { [$0] + (expansions[$0] ?? []) }
+                return updated
+            }
+        }
         return (out, report)
     }
 
     // MARK: - Rule 1: split over-long lists
 
     /// Returns the slide unchanged, or two-plus `bullets` slides if it overflows.
-    private func splitOverLongList(_ slide: IRSlide, into report: inout Report) -> [IRSlide] {
+    private func splitOverLongList(_ slide: IRSlide,
+                                   usedIDs: inout Set<String>,
+                                   expansions: inout [String: [String]],
+                                   into report: inout Report) -> [IRSlide] {
         let bullets: [Bullet]
         switch slide.kind {
         case .bullets:
@@ -80,6 +92,7 @@ public struct DeckNormalizer: Sendable {
 
         let sizes = chunkSizes(bullets.count)
         var result: [IRSlide] = []
+        var addedIDs: [String] = []
         var cursor = 0
         for (i, size) in sizes.enumerated() {
             let chunk = Array(bullets[cursor ..< cursor + size])
@@ -88,14 +101,31 @@ public struct DeckNormalizer: Sendable {
             body.bullets = chunk
             body.items = nil                       // was agenda-derived; now bullets
             let title = i == 0 ? slide.title : continuationTitle(slide.title)
+            let slideID: String
+            if i == 0 {
+                slideID = slide.id
+            } else {
+                var suffix = i + 1
+                var candidate = "\(slide.id)-\(suffix)"
+                while usedIDs.contains(candidate) {
+                    suffix += 1
+                    candidate = "\(slide.id)-\(suffix)"
+                }
+                usedIDs.insert(candidate)
+                addedIDs.append(candidate)
+                slideID = candidate
+            }
             result.append(IRSlide(
-                id: i == 0 ? slide.id : "\(slide.id)-\(i + 1)",
+                id: slideID,
                 sectionId: slide.sectionId,
                 layout: "bullets",
                 title: title,
                 body: body,
                 notes: i == 0 ? slide.notes : nil,  // don't duplicate speaker notes
                 image: i == 0 ? slide.image : nil)) // or the image
+        }
+        if !addedIDs.isEmpty {
+            expansions[slide.id, default: []].append(contentsOf: addedIDs)
         }
         report.notes.append("split \"\(label(slide))\" (\(bullets.count) items) into \(sizes.count) slides")
         return result
@@ -104,8 +134,10 @@ public struct DeckNormalizer: Sendable {
     /// Sizes for `n` items, each 3–`maxBullets`, as even as possible, using the
     /// fewest slides that keeps every slide at or under `targetBullets`.
     func chunkSizes(_ n: Int) -> [Int] {
+        guard n > 0 else { return [] }
         guard n > maxBullets else { return [n] }
-        let parts = Int((Double(n) / Double(targetBullets)).rounded(.up))
+        let target = max(1, targetBullets)
+        let parts = max(1, Int((Double(n) / Double(target)).rounded(.up)))
         let base = n / parts, remainder = n % parts
         return (0 ..< parts).map { base + ($0 < remainder ? 1 : 0) }
     }
@@ -150,8 +182,12 @@ public struct DeckNormalizer: Sendable {
     /// `metrics`. Conservative: fires only when EVERY bullet parses as a figure,
     /// so ordinary prose is never mangled into stat tiles.
     private func promoteNumericBullets(_ slide: IRSlide, into report: inout Report) -> IRSlide {
-        guard slide.kind == .bullets, let bullets = slide.body?.bullets,
-              (2 ... 4).contains(bullets.count) else { return slide }
+        guard slide.kind == .bullets,
+              slide.image == nil,
+              (slide.body?.lead ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let bullets = slide.body?.bullets,
+              (2 ... 4).contains(bullets.count),
+              bullets.allSatisfy({ ($0.subBullets ?? []).isEmpty }) else { return slide }
         let stats = bullets.compactMap { leadingStat($0.text) }
         guard stats.count == bullets.count else { return slide }
 
@@ -174,6 +210,8 @@ public struct DeckNormalizer: Sendable {
         guard let space = trimmed.firstIndex(of: " ") else { return nil }  // a lone number isn't a metric
         let token = String(trimmed[trimmed.startIndex ..< space])
         guard let first = token.first, first.isNumber || "+-−$€£¥".contains(first),
+              !token.hasPrefix("."), !token.hasSuffix("."),
+              !token.hasPrefix(","), !token.hasSuffix(","),
               token.contains(where: \.isNumber),
               token.unicodeScalars.allSatisfy({ Self.figureScalars.contains(Character($0)) })
         else { return nil }
