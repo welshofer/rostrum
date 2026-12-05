@@ -335,55 +335,91 @@ public struct FontMetrics: Sendable {
         // distinct emitted family names while preserving deterministic order.
         let maxNameRecords = 1024
         let maxFamilyNames = 16
-        var unicodeLegacyNames: [String] = []
-        var macLegacyNames: [String] = []
-        var unicodeTypographicNames: [String] = []
-        var macTypographicNames: [String] = []
-        var typographicSubfamilies: [String] = []
-        var seenUnicodeLegacy: Set<String> = []
-        var seenMacLegacy: Set<String> = []
-        var seenUnicodeTypographic: Set<String> = []
-        var seenMacTypographic: Set<String> = []
-        var seenTypographicSubfamilies: Set<String> = []
+        var preferredUnicodeLegacy: [String] = []
+        var otherUnicodeLegacy: [String] = []
+        var preferredMacLegacy: [String] = []
+        var otherMacLegacy: [String] = []
+        var preferredUnicodeTypographic: [String] = []
+        var otherUnicodeTypographic: [String] = []
+        var preferredMacTypographic: [String] = []
+        var otherMacTypographic: [String] = []
+        var preferredTypographicSubfamilies: [String] = []
+        var otherTypographicSubfamilies: [String] = []
+        var seenPreferredUnicodeLegacy: Set<String> = []
+        var seenOtherUnicodeLegacy: Set<String> = []
+        var seenPreferredMacLegacy: Set<String> = []
+        var seenOtherMacLegacy: Set<String> = []
+        var seenPreferredUnicodeTypographic: Set<String> = []
+        var seenOtherUnicodeTypographic: Set<String> = []
+        var seenPreferredMacTypographic: Set<String> = []
+        var seenOtherMacTypographic: Set<String> = []
+        var seenPreferredTypographicSubfamilies: Set<String> = []
+        var seenOtherTypographicSubfamilies: Set<String> = []
         if let name = tables["name"], name.length >= 6 {
-            let count = Swift.min((try? reader.u16(name.offset + 2)) ?? 0, maxNameRecords)
-            let storage = name.offset + ((try? reader.u16(name.offset + 4)) ?? 0)
-            for i in 0..<count {
-                let record = name.offset + 6 + 12 * i
-                guard let platform = try? reader.u16(record),
-                      let nameID = try? reader.u16(record + 6),
-                      let length = try? reader.u16(record + 8),
-                      let offset = try? reader.u16(record + 10),
-                      nameID == 1 || nameID == 16 || nameID == 17,
-                      storage + offset + length <= reader.count else { continue }
-                let bytes = Array(reader.bytes[(storage + offset)..<(storage + offset + length)])
-                let decoded: String?
-                let isUnicode: Bool
-                switch platform {
-                case 0, 3:
-                    decoded = String(bytes: bytes, encoding: .utf16BigEndian)
-                    isUnicode = true
-                case 1 where bytes.allSatisfy({ $0 <= 0x7F }):
-                    decoded = String(bytes: bytes, encoding: .ascii)
-                    isUnicode = false
-                default:
-                    decoded = nil
-                    isUnicode = false
-                }
-                guard let decoded, !decoded.isEmpty else { continue }
-                switch (nameID, isUnicode) {
-                case (1, true) where seenUnicodeLegacy.insert(decoded).inserted:
-                    unicodeLegacyNames.append(decoded)
-                case (1, false) where seenMacLegacy.insert(decoded).inserted:
-                    macLegacyNames.append(decoded)
-                case (16, true) where seenUnicodeTypographic.insert(decoded).inserted:
-                    unicodeTypographicNames.append(decoded)
-                case (16, false) where seenMacTypographic.insert(decoded).inserted:
-                    macTypographicNames.append(decoded)
-                case (17, _) where seenTypographicSubfamilies.insert(decoded).inserted:
-                    typographicSubfamilies.append(decoded)
-                default:
-                    break
+            let nameEnd = Swift.min(name.offset + name.length, reader.count)
+            let rawCount = (try? reader.u16(name.offset + 2)) ?? 0
+            let maxFittingRecords = (nameEnd - name.offset - 6) / 12
+            let count = Swift.min(Swift.min(rawCount, Swift.max(0, maxFittingRecords)), maxNameRecords)
+            let storageOffset = (try? reader.u16(name.offset + 4)) ?? 0
+            let storage = name.offset + storageOffset
+            if storage <= nameEnd {
+                for i in 0..<count {
+                    let record = name.offset + 6 + 12 * i
+                    guard record + 12 <= nameEnd,
+                          let platform = try? reader.u16(record),
+                          let languageID = try? reader.u16(record + 4),
+                          let nameID = try? reader.u16(record + 6),
+                          let length = try? reader.u16(record + 8),
+                          let offset = try? reader.u16(record + 10),
+                          nameID == 1 || nameID == 16 || nameID == 17,
+                          storage + offset + length <= nameEnd else { continue }
+                    let bytes = Array(reader.bytes[(storage + offset)..<(storage + offset + length)])
+                    let decoded: String?
+                    let isUnicode: Bool
+                    let isPreferredLanguage: Bool
+                    switch platform {
+                    case 0 where length % 2 == 0:
+                        decoded = String(bytes: bytes, encoding: .utf16BigEndian)
+                        isUnicode = true
+                        isPreferredLanguage = true
+                    case 3 where length % 2 == 0:
+                        decoded = String(bytes: bytes, encoding: .utf16BigEndian)
+                        isUnicode = true
+                        isPreferredLanguage = (languageID == 0x0409)
+                    case 1 where bytes.allSatisfy({ $0 <= 0x7F }):
+                        decoded = String(bytes: bytes, encoding: .ascii)
+                        isUnicode = false
+                        isPreferredLanguage = (languageID == 0)
+                    default:
+                        decoded = nil
+                        isUnicode = false
+                        isPreferredLanguage = false
+                    }
+                    guard let decoded, !decoded.isEmpty else { continue }
+                    switch (nameID, isUnicode, isPreferredLanguage) {
+                    case (1, true, true) where seenPreferredUnicodeLegacy.insert(decoded).inserted:
+                        preferredUnicodeLegacy.append(decoded)
+                    case (1, true, false) where seenOtherUnicodeLegacy.insert(decoded).inserted:
+                        otherUnicodeLegacy.append(decoded)
+                    case (1, false, true) where seenPreferredMacLegacy.insert(decoded).inserted:
+                        preferredMacLegacy.append(decoded)
+                    case (1, false, false) where seenOtherMacLegacy.insert(decoded).inserted:
+                        otherMacLegacy.append(decoded)
+                    case (16, true, true) where seenPreferredUnicodeTypographic.insert(decoded).inserted:
+                        preferredUnicodeTypographic.append(decoded)
+                    case (16, true, false) where seenOtherUnicodeTypographic.insert(decoded).inserted:
+                        otherUnicodeTypographic.append(decoded)
+                    case (16, false, true) where seenPreferredMacTypographic.insert(decoded).inserted:
+                        preferredMacTypographic.append(decoded)
+                    case (16, false, false) where seenOtherMacTypographic.insert(decoded).inserted:
+                        otherMacTypographic.append(decoded)
+                    case (17, _, true) where seenPreferredTypographicSubfamilies.insert(decoded).inserted:
+                        preferredTypographicSubfamilies.append(decoded)
+                    case (17, _, false) where seenOtherTypographicSubfamilies.insert(decoded).inserted:
+                        otherTypographicSubfamilies.append(decoded)
+                    default:
+                        break
+                    }
                 }
             }
         }
@@ -391,14 +427,20 @@ public struct FontMetrics: Sendable {
         // nameID 16 "Calibri", nameID 17 "Light") shares the broader typographic
         // family in nameID 16, but its Regular/Italic legacy slots are not the base
         // family's RIBBI Regular/Italic faces. Include nameID 16 only when nameID 17
-        // is absent or names a standard 4-face RIBBI subfamily (or when nameID 1 is absent).
+        // is absent or names a standard 4-face RIBBI subfamily (evaluated against
+        // preferred English records when present), or when nameID 1 is absent.
         let standardSubfamilies: Set<String> = [
             "regular", "normal", "roman", "book", "plain", "standard",
             "bold", "italic", "oblique", "slanted",
             "bolditalic", "boldoblique", "boldslanted"
         ]
-        let includeTypographicFamily = (unicodeLegacyNames.isEmpty && macLegacyNames.isEmpty)
-            || typographicSubfamilies.allSatisfy { subfamily in
+        let hasLegacyName = !preferredUnicodeLegacy.isEmpty || !otherUnicodeLegacy.isEmpty
+            || !preferredMacLegacy.isEmpty || !otherMacLegacy.isEmpty
+        let subfamiliesToCheck = !preferredTypographicSubfamilies.isEmpty
+            ? preferredTypographicSubfamilies
+            : otherTypographicSubfamilies
+        let includeTypographicFamily = !hasLegacyName
+            || subfamiliesToCheck.allSatisfy { subfamily in
                 let normalized = subfamily.lowercased().filter { !$0.isWhitespace && $0 != "-" }
                 return standardSubfamilies.contains(normalized)
             }
@@ -411,10 +453,14 @@ public struct FontMetrics: Sendable {
                 }
             }
         }
-        appendUnique(unicodeLegacyNames)
-        if includeTypographicFamily { appendUnique(unicodeTypographicNames) }
-        appendUnique(macLegacyNames)
-        if includeTypographicFamily { appendUnique(macTypographicNames) }
+        appendUnique(preferredUnicodeLegacy)
+        if includeTypographicFamily { appendUnique(preferredUnicodeTypographic) }
+        appendUnique(preferredMacLegacy)
+        if includeTypographicFamily { appendUnique(preferredMacTypographic) }
+        appendUnique(otherUnicodeLegacy)
+        if includeTypographicFamily { appendUnique(otherUnicodeTypographic) }
+        appendUnique(otherMacLegacy)
+        if includeTypographicFamily { appendUnique(otherMacTypographic) }
         familyNames = merged
 
         if let os2 = tables["OS/2"], os2.length >= 74 {

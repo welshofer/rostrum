@@ -392,6 +392,101 @@ enum TestFont {
             _ = try FontMetrics(data: sfnt)
         }
     }
+
+    @Test func nameTablePrioritizesEnglishAndBoundsReadsToTableLength() throws {
+        func u16(_ v: Int) -> [UInt8] { [UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+        func utf16BE(_ s: String) -> [UInt8] {
+            s.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] }
+        }
+        struct NameRec {
+            let platform: Int
+            let encoding: Int
+            let language: Int
+            let nameID: Int
+            let bytes: [UInt8]
+            let customOffset: Int?
+            init(_ platform: Int, _ encoding: Int, _ language: Int, _ nameID: Int, _ bytes: [UInt8], customOffset: Int? = nil) {
+                self.platform = platform
+                self.encoding = encoding
+                self.language = language
+                self.nameID = nameID
+                self.bytes = bytes
+                self.customOffset = customOffset
+            }
+        }
+        func makeNameTable(_ records: [NameRec]) -> [UInt8] {
+            let storageOffset = 6 + 12 * records.count
+            var out: [UInt8] = u16(0) + u16(records.count) + u16(storageOffset)
+            var storage: [UInt8] = []
+            for rec in records {
+                let off = rec.customOffset ?? storage.count
+                out += u16(rec.platform) + u16(rec.encoding) + u16(rec.language) + u16(rec.nameID)
+                out += u16(rec.bytes.count) + u16(off)
+                if rec.customOffset == nil {
+                    storage += rec.bytes
+                }
+            }
+            out += storage
+            return out
+        }
+        func makeSFNT(nameTable: [UInt8], trailingTable: (String, [UInt8])? = nil) -> Data {
+            let advances = [600] + (0x20...0x7E).map(TestFont.advance(forChar:))
+            var tables: [(String, [UInt8])] = [
+                ("cmap", TestFont.cmapFormat4()),
+                ("head", TestFont.head(upem: 1000)),
+                ("hhea", TestFont.hhea(ascender: 800, descender: -200, lineGap: 0, numberOfHMetrics: advances.count)),
+                ("hmtx", TestFont.hmtx(advances: advances)),
+                ("maxp", TestFont.maxp(numGlyphs: advances.count)),
+                ("name", nameTable),
+            ]
+            if let trailingTable { tables.append(trailingTable) }
+            return Data(TestFont.assemble(tables: tables))
+        }
+
+        // 1. German (0x0407) records appear BEFORE English (0x0409), with localized
+        //    nameID 17 = "Fett" alongside English nameID 17 = "Bold".
+        //    English family name must lead, and English "Bold" must permit nameID 16.
+        let localizedFirst = makeNameTable([
+            NameRec(3, 1, 0x0407, 1, utf16BE("Beispielschrift")),
+            NameRec(3, 1, 0x0407, 16, utf16BE("Beispiel Typo")),
+            NameRec(3, 1, 0x0407, 17, utf16BE("Fett")),
+            NameRec(3, 1, 0x0409, 1, utf16BE("Example Sans")),
+            NameRec(3, 1, 0x0409, 16, utf16BE("Example Typo")),
+            NameRec(3, 1, 0x0409, 17, utf16BE("Bold")),
+        ])
+        let metrics = try FontMetrics(data: makeSFNT(nameTable: localizedFirst))
+        #expect(metrics.familyNames.first == "Example Sans")
+        #expect(metrics.familyNames.contains("Example Typo"))
+        #expect(metrics.familyNames.contains("Beispielschrift"))
+        #expect(metrics.familyNames.firstIndex(of: "Example Sans")! < metrics.familyNames.firstIndex(of: "Beispielschrift")!)
+
+        // 2. Non-RIBBI English nameID 17 ("Light") still excludes nameID 16 even if
+        //    another language says "Regular".
+        let splitLight = makeNameTable([
+            NameRec(3, 1, 0x0407, 17, utf16BE("Regular")),
+            NameRec(3, 1, 0x0409, 1, utf16BE("Calibri Light")),
+            NameRec(3, 1, 0x0409, 16, utf16BE("Calibri")),
+            NameRec(3, 1, 0x0409, 17, utf16BE("Light")),
+        ])
+        let splitMetrics = try FontMetrics(data: makeSFNT(nameTable: splitLight))
+        #expect(splitMetrics.familyNames == ["Calibri Light"])
+
+        // 3. A name record whose string offset extends past name.length into a
+        //    following SFNT table ("zzzz") must be ignored rather than reading out-of-table.
+        let stolenBytes = utf16BE("StolenFromNextTable")
+        let goodBytes = utf16BE("CleanFamily")
+        // Place the clean record at offset 0 (size goodBytes.count), and point the bad
+        // record past the padded end of `name` directly into the next table's bytes.
+        let paddedGoodLen = (goodBytes.count + 3) & ~3
+        let outOfBoundsName = makeNameTable([
+            NameRec(3, 1, 0x0409, 1, goodBytes),
+            NameRec(3, 1, 0x0409, 1, stolenBytes, customOffset: paddedGoodLen),
+        ])
+        let boundedMetrics = try FontMetrics(
+            data: makeSFNT(nameTable: outOfBoundsName, trailingTable: ("zzzz", stolenBytes))
+        )
+        #expect(boundedMetrics.familyNames == ["CleanFamily"])
+    }
 }
 
 @Suite struct TextMeasurerTests {
