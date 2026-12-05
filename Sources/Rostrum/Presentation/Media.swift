@@ -49,11 +49,48 @@ public extension ShapeCollection {
     /// A `p:timing` node is written so the clip has play controls and starts
     /// on click — PowerPoint's own default for an inserted clip. Auto-play on
     /// slide entry is a different start condition and is not written.
+    private static func isValidFileExtension(_ ext: String) -> Bool {
+        !ext.isEmpty && ext.unicodeScalars.allSatisfy { s in
+            (s.value >= 0x30 && s.value <= 0x39)
+                || (s.value >= 0x41 && s.value <= 0x5A)
+                || (s.value >= 0x61 && s.value <= 0x7A)
+        }
+    }
+
+    private static func isValidMediaContentType(_ contentType: String) -> Bool {
+        let parts = contentType.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return false }
+        func isToken(_ segment: Substring) -> Bool {
+            segment.unicodeScalars.allSatisfy { s in
+                switch s.value {
+                case 0x30...0x39, 0x41...0x5A, 0x61...0x7A,
+                     0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B, 0x2D, 0x2E,
+                     0x5E, 0x5F, 0x60, 0x7C, 0x7E:
+                    return true
+                default:
+                    return false
+                }
+            }
+        }
+        return isToken(parts[0]) && isToken(parts[1])
+    }
+
     @discardableResult
     func addMedia(_ data: Data, format: MediaFormat, frame: Rect,
                   poster: Data? = nil, name: String? = nil) throws -> Picture {
         guard let package else {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
+        }
+        guard Self.isValidFileExtension(format.fileExtension) else {
+            throw RostrumError.packageInvalid("invalid media file extension: \(format.fileExtension)")
+        }
+        guard Self.isValidMediaContentType(format.contentType) else {
+            throw RostrumError.packageInvalid("invalid media content type: \(format.contentType)")
+        }
+        guard frame.width.rawValue > 0, frame.height.rawValue > 0,
+              [frame.x.rawValue, frame.y.rawValue, frame.width.rawValue, frame.height.rawValue]
+                .allSatisfy(OOXMLBounds.coordinate.contains) else {
+            throw RostrumError.packageInvalid("media frame must have positive bounded dimensions")
         }
 
         // Validate the poster BEFORE touching the package. Sniffing after the
@@ -65,10 +102,11 @@ public extension ShapeCollection {
                 "unrecognized poster image format (PNG, JPEG and GIF are supported)")
         }
 
-        // Preflight slide DOM, shape ID, and target container before mutating the package.
+        // Preflight slide DOM, shape ID, timing ID, and target container before mutating the package.
         let slideDOM = try part.dom()
         let id = try Slide.nextShapeID(of: part)
         let container = try mutableContainer()
+        let timingNodeID = try Self.nextTimingID(in: slideDOM.firstChild(named: "p:timing"))
 
         // The media part. Numbering spans every media clip regardless of
         // extension — PowerPoint numbers them sequentially, and a per-extension
@@ -82,12 +120,13 @@ public extension ShapeCollection {
         if let existing {
             mediaURI = existing
         } else {
+            let untypedLower = Set(package.untypedEntries.map { "/" + $0.name.lowercased() })
             var usedStems: Set<Int> = []
             var highestBounded = 0
-            for uri in package.parts.keys {
-                let name = uri.filename
-                guard uri.value.hasPrefix("/ppt/media/media"), name.hasPrefix("media") else { continue }
-                let stem = name.prefix(while: { $0 != "." }).dropFirst("media".count)
+            for lower in package.parts.keys.map({ $0.value.lowercased() }) + Array(untypedLower) {
+                guard lower.hasPrefix("/ppt/media/media") else { continue }
+                let filename = lower.dropFirst("/ppt/media/".count)
+                let stem = filename.prefix(while: { $0 != "." }).dropFirst("media".count)
                 // Bounded: stems come from zip entry names, so keep the max
                 // search below 1_000_000 to avoid Int.max overflow while still
                 // tracking every existing numeric stem to prevent collisions.
@@ -96,8 +135,16 @@ public extension ShapeCollection {
                 if n < 1_000_000, n > highestBounded { highestBounded = n }
             }
             var candidate = highestBounded + 1
-            while usedStems.contains(candidate) { candidate += 1 }
-            mediaURI = PackURI("/ppt/media/media\(candidate).\(format.fileExtension)")
+            while true {
+                let probe = PackURI("/ppt/media/media\(candidate).\(format.fileExtension)")
+                if !usedStems.contains(candidate),
+                   (try? package.part(at: probe)) == nil,
+                   !untypedLower.contains(probe.value.lowercased()) {
+                    mediaURI = probe
+                    break
+                }
+                candidate += 1
+            }
             package.addPart(uri: mediaURI, contentType: format.contentType, blob: data)
             // A Default covers it; an Override would be redundant and is not
             // what PowerPoint writes.
@@ -180,9 +227,26 @@ public extension ShapeCollection {
         pic.appendElement(spPr)
 
         container.insertChild(pic, beforeAnyOf: ["p:extLst"])
-        registerMediaTiming(in: slideDOM, shapeID: id, isAudio: format.isAudio)
+        registerMediaTiming(in: slideDOM, shapeID: id, nodeID: timingNodeID, isAudio: format.isAudio)
         part.markDirty()
         return Picture(element: pic, part: part, package: package)
+    }
+
+    private static func nextTimingID(in timing: XML.Element?) throws -> Int {
+        guard let timing else { return 2 }
+        let usedIDs = Set(timingIDs(in: timing).filter { OOXMLBounds.drawingElementID.contains($0) })
+        let maxID = OOXMLBounds.drawingElementID.upperBound
+        let highest = Swift.max(1, usedIDs.max() ?? 1)
+        if highest < maxID {
+            return highest + 1
+        }
+        var candidate = 2
+        while candidate <= maxID {
+            if !usedIDs.contains(candidate) { return candidate }
+            if candidate == maxID { break }
+            candidate += 1
+        }
+        throw RostrumError.packageInvalid("slide timing node IDs exhausted")
     }
 
     /// Give the clip play controls.
@@ -203,10 +267,10 @@ public extension ShapeCollection {
     /// click-sequence play effect; that wants implementing against the observed
     /// shape and then opening in PowerPoint, which is the part nothing here can
     /// do. See ROADMAP.
-    private func registerMediaTiming(in slide: XML.Element, shapeID: Int, isAudio: Bool) {
+    private func registerMediaTiming(in slide: XML.Element, shapeID: Int, nodeID: Int, isAudio: Bool) {
         // p:timing precedes p:extLst in CT_Slide schema order.
         let timing = slide.getOrAddChild("p:timing", beforeAnyOf: ["p:extLst"])
-        let tnLst = timing.getOrAddChild("p:tnLst")
+        let tnLst = timing.getOrAddChild("p:tnLst", beforeAnyOf: ["p:bldLst", "p:extLst"])
 
         // The timing root: one p:par > p:cTn[nodeType=tmRoot] per slide.
         let par: XML.Element
@@ -222,12 +286,7 @@ public extension ShapeCollection {
             tnLst.appendElement(par)
         }
         guard let root = par.firstChild(named: "p:cTn") else { return }
-        let childTnLst = root.getOrAddChild("p:childTnLst")
-
-        // Timing node ids must be unique within the slide; 1 is the root.
-        // Bounded on the way in: a p:cTn@id of Int.max would overflow the +1.
-        let usedIDs = Self.timingIDs(in: timing).filter { OOXMLBounds.drawingElementID.contains($0) }
-        let nodeID = Swift.min(usedIDs.max() ?? 1, OOXMLBounds.drawingElementID.upperBound - 1) + 1
+        let childTnLst = root.getOrAddChild("p:childTnLst", beforeAnyOf: ["p:subTnLst"])
 
         let media = XML.Element(isAudio ? "p:audio" : "p:video")
         let cMediaNode = XML.Element("p:cMediaNode", attributes: [("vol", "80000")])
@@ -255,10 +314,13 @@ public extension ShapeCollection {
     /// Every `p:cTn@id` already used in a timing tree.
     private static func timingIDs(in element: XML.Element) -> [Int] {
         var ids: [Int] = []
-        if element.name == "p:cTn", let id = element[attribute: "id"].flatMap({ Int($0) }) {
-            ids.append(id)
+        var stack: [XML.Element] = [element]
+        while let current = stack.popLast() {
+            if current.name == "p:cTn", let id = current[attribute: "id"].flatMap({ Int($0) }) {
+                ids.append(id)
+            }
+            for child in current.childElements.reversed() { stack.append(child) }
         }
-        for child in element.childElements { ids += timingIDs(in: child) }
         return ids
     }
 
@@ -285,6 +347,7 @@ public extension Picture {
     var mediaPart: Part? {
         guard let rId = mediaRelationshipID,
               let rel = part.rels.relationship(withId: rId),
+              !rel.isExternal,
               let package else { return nil }
         return try? package.part(
             at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI))

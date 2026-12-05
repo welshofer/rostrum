@@ -236,6 +236,94 @@ import Testing
         #expect(group.contents.count == 1)
         #expect(group.element.children(named: "p:pic").contains { $0 === groupedMedia.element })
     }
+
+    @Test func addMediaValidatesFormatAndFrameAvoidsM112AndTimingIDCollisionsOrdersTimingAndRejectsExternalMediaPart() throws {
+        // 1. Invalid fileExtension (traversal/punctuation/empty), invalid contentType, and invalid frame throw atomically.
+        for badFormat in [
+            MediaFormat(fileExtension: "", contentType: "video/mp4", isAudio: false),
+            MediaFormat(fileExtension: "../evil", contentType: "video/mp4", isAudio: false),
+            MediaFormat(fileExtension: "mp4/x", contentType: "video/mp4", isAudio: false),
+            MediaFormat(fileExtension: ".mp4", contentType: "video/mp4", isAudio: false),
+            MediaFormat(fileExtension: "mp4", contentType: "video/mp4\" injected=\"1", isAudio: false),
+            MediaFormat(fileExtension: "mp4", contentType: "not-a-mime", isAudio: false),
+        ] {
+            let deck = try Presentation()
+            let before = try deck.serializedData()
+            #expect(throws: RostrumError.self) {
+                try deck.slides[0].shapes.addMedia(clip, format: badFormat, frame: frame)
+            }
+            #expect(try deck.serializedData() == before)
+        }
+        for badFrame in [
+            Rect(x: .zero, y: .zero, width: .zero, height: .inches(1)),
+            Rect(x: .zero, y: .zero, width: EMU(-100), height: .inches(1)),
+            Rect(x: EMU(Int.max), y: .zero, width: .inches(1), height: .inches(1)),
+        ] {
+            let deck = try Presentation()
+            let before = try deck.serializedData()
+            #expect(throws: RostrumError.self) {
+                try deck.slides[0].shapes.addMedia(clip, format: .mp4, frame: badFrame)
+            }
+            #expect(try deck.serializedData() == before)
+        }
+
+        // 2. Uppercase /ppt/media/Media1.mp4 must not suffer an M1.12 case collision.
+        let caseDeck = try Presentation()
+        caseDeck.package.addPart(
+            uri: PackURI("/ppt/media/Media1.mp4"),
+            contentType: MediaFormat.mp4.contentType,
+            blob: Data("existing-upper".utf8)
+        )
+        let added = try caseDeck.slides[0].shapes.addMedia(Data("new-lower".utf8), format: .mp4, frame: frame)
+        let mediaURIs = caseDeck.package.parts.keys.filter { $0.value.lowercased().hasPrefix("/ppt/media/media") }
+        #expect(mediaURIs.count == 2)
+        #expect(Set(mediaURIs.map { $0.value.lowercased() }).count == 2, "M1.12 case collision with Media1.mp4")
+        #expect(added.mediaPart?.uri.value.lowercased() != "/ppt/media/media1.mp4")
+
+        // 3. Existing p:cTn@id = Int32.max must not be duplicated, and p:tnLst/p:childTnLst maintain schema order.
+        let timingDeck = try Presentation()
+        let timingSlide = try timingDeck.slides[0]
+        let slideDOM = try timingSlide.part.dom()
+        slideDOM.appendElement(try XML.parse(Data("""
+        <p:timing><p:bldLst/><p:extLst/></p:timing>
+        """.utf8)))
+        timingSlide.part.markDirty()
+        _ = try timingDeck.slides[0].shapes.addMedia(Data("first-clip".utf8), format: .mp4, frame: frame)
+        let timing = try #require(slideDOM.firstChild(named: "p:timing"))
+        let timingChildren = timing.childElements.map(\.name)
+        let tnIdx = try #require(timingChildren.firstIndex(of: "p:tnLst"))
+        let bldIdx = try #require(timingChildren.firstIndex(of: "p:bldLst"))
+        #expect(tnIdx < bldIdx, "p:tnLst must precede p:bldLst")
+
+        // Inject Int32.max timing ID and a p:subTnLst on tmRoot (removing childTnLst first to test insertion order).
+        let rootCTn = try #require(timing.firstChild(named: "p:tnLst")?.firstChild(named: "p:par")?.firstChild(named: "p:cTn"))
+        rootCTn.removeChildren(named: "p:childTnLst")
+        rootCTn.appendElement(XML.Element("p:subTnLst", children: [
+            .element(XML.Element("p:par", children: [
+                .element(XML.Element("p:cTn", attributes: [("id", String(OOXMLBounds.drawingElementID.upperBound))]))
+            ]))
+        ]))
+        _ = try timingDeck.slides[0].shapes.addMedia(Data("second-clip".utf8), format: .mp4, frame: frame)
+        let rootChildren = rootCTn.childElements.map(\.name)
+        let childTnIdx = try #require(rootChildren.firstIndex(of: "p:childTnLst"))
+        let subTnIdx = try #require(rootChildren.firstIndex(of: "p:subTnLst"))
+        #expect(childTnIdx < subTnIdx, "p:childTnLst must precede p:subTnLst")
+        let ids = ShapeCollection.timingIDsForTesting(in: timing)
+        #expect(Set(ids).count == ids.count, "p:cTn@id must never duplicate Int32.max: \(ids)")
+
+        // 4. External media relationship must cause Picture.mediaPart to return nil even if target matches an internal path.
+        let extDeck = try Presentation()
+        let pic = try extDeck.slides[0].shapes.addMedia(clip, format: .mp4, frame: frame)
+        let slidePart = try extDeck.slides[0].part
+        let updatedRels = slidePart.rels.items.map { rel -> Relationship in
+            if rel.type == RelType.video {
+                return Relationship(rId: rel.rId, type: rel.type, target: rel.target, isExternal: true)
+            }
+            return rel
+        }
+        slidePart.rels.setItems(updatedRels)
+        #expect(pic.mediaPart == nil, "external media relationship must not resolve to an internal part")
+    }
 }
 
 /// What PowerPoint actually writes for a video, measured against what Rostrum
