@@ -70,6 +70,8 @@ public enum RenderError: Error {
 /// mutated, and saved entirely inside here — only a `DeckResult` (URLs + value
 /// types) leaves.
 public actor DeckRenderer {
+    static let deckReadLimits = ZipReader.Limits(totalUncompressedBytes: DeckInspector.defaultReadLimit)
+
     public init() {}
 
     /// Recompose only the requested slide in a copy of the existing package.
@@ -105,7 +107,7 @@ public actor DeckRenderer {
             result.recoveryURL = snapshotURL
             return result
         }
-        let presentation = try Presentation(data: Data(contentsOf: sourceURL))
+        let presentation = try Presentation(data: Data(contentsOf: sourceURL, options: .mappedIfSafe), limits: Self.deckReadLimits)
         let missingFonts = Self.registerInstalledFonts(for: presentation)
         guard let index = (0..<presentation.slides.count).first(where: { (try? presentation.slides[$0].part.dom().firstChild(named: "p:cSld")?[attribute: "name"]) == "Lectern:" + slideID }) else {
             throw RenderError.renderFailed(underlying: "This deck no longer contains the saved slide. The original was left unchanged.")
@@ -120,7 +122,7 @@ public actor DeckRenderer {
         let result = try render(one, designURL: designURL, notesEnabled: saved.notesEnabled,
             into: temporary, images: saved.images, useSmartArt: saved.useSmartArt, template: template,
             layoutVariants: [slideID: variant])
-        let rendered = try Presentation(data: Data(contentsOf: result.url))
+        let rendered = try Presentation(data: Data(contentsOf: result.url, options: .mappedIfSafe), limits: Self.deckReadLimits)
         if needsOpener { try rendered.slides.remove(at: 0) }
         try Self.replaceAuthoredPages(in: presentation, startingAt: index, with: rendered,
             input: input, savedIDs: Set(saved.deck.slides.map(\.id)))
@@ -273,7 +275,7 @@ public actor DeckRenderer {
             try Task.checkCancellation()
             let preparation = PipelineTrace.begin("generation.prepare")
             defer { preparation?.end(outcome: "interrupted") }
-            let presentation = try template.map { try Presentation.fromTemplate(data: $0.data) } ?? Presentation()
+            let presentation = try template.map { try Presentation.fromTemplate(data: $0.data, limits: PowerPointTemplate.readLimits) } ?? Presentation()
             if template == nil, let designURL { _ = try presentation.applyDesign(contentsOf: designURL) }
             if template == nil {
                 try presentation.compileThemeMaster()
@@ -310,6 +312,7 @@ public actor DeckRenderer {
             defer { composition?.end(outcome: "interrupted") }
             var tablePages: [String: Slide] = [:]
             var builtSlides: [String: Slide] = [:]
+            var fullBleedInk: [PackURI: Color] = [:]
             for slide in deck.slides {
                 try Task.checkCancellation()
                 // Decided before the builder runs: reserving the panel changes
@@ -351,23 +354,25 @@ public actor DeckRenderer {
                     case .fullBleed:
                         // Edge-to-edge background behind the text, dimmed only
                         // as much as this image needs to keep the ink legible.
-                        let foreground = built.title?.textFrame?.paragraphs.first?.runs.first?.color
-                            ?? presentation.style.ink
-                        let dark = foreground.relativeLuminance > 0.5
+                        let dark = Self.paintsADarkBackground(slide.kind, presentation.style)
                         // At working strength the field reads as the scrim
                         // colour, so the ink Rostrum picks against that colour
                         // is the ink the scrim has to serve.
                         let ink: Color = dark ? .white : .black
-                        for shape in built.shapes.all {
-                            shape.textFrame?.setColor(ink)
-                        }
                         let scrimmed = Self.scrimmed(data, dark: dark,
                                                      textLuminance: ink.relativeLuminance)
                         // No alt text: a background fill is not a shape, and a
                         // decorative backdrop is what assistive tech should
                         // skip anyway.
-                        do { try built.setBackground(.image(scrimmed, .stretch)) }
-                        catch { Self.noteLostImage(on: slide, into: &dropped) }
+                        do {
+                            try built.setBackground(.image(scrimmed, .stretch))
+                            for shape in built.shapes.all {
+                                shape.textFrame?.setColor(ink)
+                            }
+                            fullBleedInk[built.part.uri] = ink
+                        } catch {
+                            Self.noteLostImage(on: slide, into: &dropped)
+                        }
                     case .sidePanel(let side):
                         // A framed panel on the right (title/content sit left).
                         if let picture = try? built.shapes.addPicture(
@@ -396,8 +401,7 @@ public actor DeckRenderer {
                 Self.addFurniture(deck, to: presentation)
                 // Full-bleed furniture uses the same foreground as the content.
                 for slide in presentation.slides {
-                    if (try? slide.part.dom())?.firstChild(named: "p:cSld")?.firstChild(named: "p:bg")?.firstChild(named: "p:bgPr")?.firstChild(named: "a:blipFill") != nil {
-                        let ink = slide.title?.textFrame?.paragraphs.first?.runs.first?.color ?? presentation.style.ink
+                    if let ink = fullBleedInk[slide.part.uri] {
                         for shape in slide.shapes.all {
                             shape.textFrame?.setColor(ink)
                         }
@@ -929,7 +933,7 @@ public actor DeckRenderer {
     }
     #endif
 
-    private static func scrimmed(_ data: Data, dark: Bool, textLuminance: Double) -> Data {
+    static func scrimmed(_ data: Data, dark: Bool, textLuminance: Double) -> Data {
         #if canImport(CoreGraphics)
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
               let img = CGImageSourceCreateImageAtIndex(src, 0, nil),
@@ -940,9 +944,9 @@ public actor DeckRenderer {
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return data }
         let rect = CGRect(x: 0, y: 0, width: img.width, height: img.height)
         ctx.draw(img, in: rect)
-        let alpha = max(0.6, scrimAlpha(luminances: sampledLuminances(of: img),
+        let alpha = scrimAlpha(luminances: sampledLuminances(of: img),
                                scrimIsBlack: dark,
-                               textLuminance: textLuminance))
+                               textLuminance: textLuminance)
         ctx.setFillColor(dark ? CGColor(red: 0, green: 0, blue: 0, alpha: alpha)
                               : CGColor(red: 1, green: 1, blue: 1, alpha: alpha))
         ctx.fill(rect)

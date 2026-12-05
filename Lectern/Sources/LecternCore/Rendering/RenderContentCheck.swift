@@ -13,7 +13,13 @@ public struct RenderContentCheck: Sendable, Codable {
     public var checkedNotes = 0
 
     public static func inspect(_ url: URL, expected: DeckIR, notesEnabled: Bool = true) throws -> Self {
-        let presentation = try Presentation(contentsOf: url)
+        try inspect(url, expected: expected, notesEnabled: notesEnabled,
+                    limits: .init(totalUncompressedBytes: DeckInspector.defaultReadLimit))
+    }
+
+    static func inspect(_ url: URL, expected: DeckIR, notesEnabled: Bool = true,
+                        limits: ZipReader.Limits) throws -> Self {
+        let presentation = try Presentation(contentsOf: url, limits: limits)
         let outline = presentation.outline()
         var result = Self()
         result.issues = outline.warnings.map { "Read-back: \($0)" }

@@ -14,8 +14,16 @@ public struct PowerPointTemplate: Sendable {
     public let masters: [Master]
     public var selectedMasterID: String?
 
+    public static let maximumFileBytes = DeckTemplate.maximumFileBytes
+    static let readLimits = ZipReader.Limits(totalUncompressedBytes: 512 * 1024 * 1024)
+
     public init(data: Data, name: String) throws {
-        let deck = try Presentation.fromTemplate(data: data)
+        try self.init(data: data, name: name, limits: Self.readLimits, maximumFileBytes: Self.maximumFileBytes)
+    }
+
+    init(data: Data, name: String, limits: ZipReader.Limits, maximumFileBytes: Int = PowerPointTemplate.maximumFileBytes) throws {
+        guard data.count <= maximumFileBytes else { throw DeckTemplateError.tooLarge }
+        let deck = try Presentation.fromTemplate(data: data, limits: limits)
         try deck.validateTemplateBindings()
         self.data = data
         self.name = name

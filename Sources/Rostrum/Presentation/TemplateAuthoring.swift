@@ -84,8 +84,8 @@ public extension Presentation {
     /// Start a new deck from a POTX. All masters, layouts, themes and their
     /// assets remain in the package. Starter slides and their exclusively-owned
     /// parts are removed; opening/saving a template normally remains lossless.
-    static func fromTemplate(data: Data) throws -> Presentation {
-        let deck = try Presentation(data: data)
+    static func fromTemplate(data: Data, limits: ZipReader.Limits = .default) throws -> Presentation {
+        let deck = try Presentation(data: data, limits: limits)
         guard deck.documentKind == .template else {
             throw RostrumError.packageInvalid("Choose a PowerPoint .potx template.")
         }
