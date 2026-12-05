@@ -89,6 +89,31 @@ struct AuthoredRecoveryAndNormalizerTests {
             in: deck, startingAt: 1, with: rendered, input: input, savedIDs: ["s0", "topic"]
         )
         #expect(deck.slides.count == 3)
+
+        // Section-bearing malformed p:sldIdLst: stripping slide 0's `id` while a section
+        // exists actually exercises `idsBefore[index]` (index 1). Previously `compactMap`
+        // shrank `idsBefore` to 1 element and trapped with Index out of range; now it
+        // resolves positionally without trapping and lets Rostrum throw a catchable error.
+        let sectionedDeck = try Presentation()
+        while sectionedDeck.slides.count > 0 { try sectionedDeck.slides.remove(at: 0) }
+        let sec0 = try sectionedDeck.titleSlide("Opener")
+        let sec1 = try sectionedDeck.bulletSlide("Topic", ["Point A"])
+        try sec0.part.dom().firstChild(named: "p:cSld")?[attribute: "name"] = "Lectern:s0"
+        try sec1.part.dom().firstChild(named: "p:cSld")?[attribute: "name"] = "Lectern:topic"
+        sec0.part.markDirty(); sec1.part.markDirty()
+        try sectionedDeck.setSections([(name: "Part A", startSlide: 0)])
+
+        let secMain = try sectionedDeck.package.mainDocumentPart()
+        let secDom = try secMain.dom()
+        let secFirstEntry = try #require(secDom.firstChild(named: "p:sldIdLst")?.children(named: "p:sldId").first)
+        secFirstEntry[attribute: "id"] = nil
+        secMain.markDirty()
+
+        #expect(throws: RostrumError.self) {
+            try DeckRenderer.replaceAuthoredPages(
+                in: sectionedDeck, startingAt: 1, with: rendered, input: input, savedIDs: ["s0", "topic"]
+            )
+        }
     }
 
     @Test func normalizerClampsNonPositiveThresholdsAndGuardsChunkSizes() {

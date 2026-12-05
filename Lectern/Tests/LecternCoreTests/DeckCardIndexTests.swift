@@ -279,21 +279,22 @@ import Rostrum
         task1.cancel()
 
         // Race task1 completion against a bounded timeout BEFORE releasing the parse gate.
-        enum Outcome { case returned(DeckCard?), timedOut }
+        enum Outcome { case returned(DeckCard?), timedOut, cancelled }
         let outcome = await withTaskGroup(of: Outcome.self) { group in
             group.addTask { .returned(await task1.value) }
             group.addTask {
                 do {
                     try await Task.sleep(nanoseconds: 500_000_000)
                 } catch {
-                    return .returned(nil)
+                    return .cancelled
                 }
-                // Release the gate on timeout so structured TaskGroup cleanup unwinds
-                // cleanly while still failing the test with `.timedOut`.
-                await probe.releaseAll()
                 return .timedOut
             }
             let first = await group.next()!
+            if case .timedOut = first {
+                // Unblock structured TaskGroup cleanup after capturing the timeout verdict.
+                await probe.releaseAll()
+            }
             group.cancelAll()
             return first
         }
@@ -303,6 +304,8 @@ import Rostrum
             #expect(card == nil)
         case .timedOut:
             Issue.record("Cancelled coalesced caller hung waiting for another caller's in-flight parse")
+        case .cancelled:
+            Issue.record("Unexpected cancellation of timeout task before caller returned")
         }
 
         await probe.releaseAll()
