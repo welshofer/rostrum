@@ -21,12 +21,14 @@ extension ShapeCollection {
         graphicFrame.appendElement(nvPr)
 
         // graphicFrame carries its transform directly (p:xfrm, not inside spPr).
+        let clampedWidth = Swift.max(0, frame.width.rawValue)
+        let clampedHeight = Swift.max(0, frame.height.rawValue)
         let xfrm = XML.Element("p:xfrm")
         xfrm.appendElement(XML.Element("a:off", attributes: [
             ("x", String(frame.x.rawValue)), ("y", String(frame.y.rawValue)),
         ]))
         xfrm.appendElement(XML.Element("a:ext", attributes: [
-            ("cx", String(frame.width.rawValue)), ("cy", String(frame.height.rawValue)),
+            ("cx", String(clampedWidth)), ("cy", String(clampedHeight)),
         ]))
         graphicFrame.appendElement(xfrm)
 
@@ -42,16 +44,16 @@ extension ShapeCollection {
         tbl.appendElement(tblPr)
 
         let grid = XML.Element("a:tblGrid")
-        let colWidth = frame.width.rawValue / columns
+        let colWidth = clampedWidth / columns
         for column in 0..<columns {
-            let width = column == columns - 1 ? frame.width.rawValue - colWidth * (columns - 1) : colWidth
+            let width = column == columns - 1 ? clampedWidth - colWidth * (columns - 1) : colWidth
             grid.appendElement(XML.Element("a:gridCol", attributes: [("w", String(width))]))
         }
         tbl.appendElement(grid)
 
-        let rowHeight = frame.height.rawValue / rows
+        let rowHeight = clampedHeight / rows
         for row in 0..<rows {
-            let height = row == rows - 1 ? frame.height.rawValue - rowHeight * (rows - 1) : rowHeight
+            let height = row == rows - 1 ? clampedHeight - rowHeight * (rows - 1) : rowHeight
             let tr = XML.Element("a:tr", attributes: [("h", String(height))])
             for _ in 0..<columns {
                 tr.appendElement(Table.makeCell())
@@ -63,7 +65,7 @@ extension ShapeCollection {
         graphic.appendElement(graphicData)
         graphicFrame.appendElement(graphic)
 
-        try Slide.spTree(of: part).appendElement(graphicFrame)
+        try appendShapeElement(graphicFrame)
         part.markDirty()
         return Table(tbl: tbl, part: part, graphicFrame: graphicFrame, package: package)
     }
@@ -96,7 +98,7 @@ public final class Table {
     @discardableResult
     public func columnWidths(_ widths: [EMU]) -> Table {
         let cols = tbl.firstChild(named: "a:tblGrid")?.children(named: "a:gridCol") ?? []
-        for (i, w) in widths.enumerated() where i < cols.count { cols[i][attribute: "w"] = String(w.rawValue) }
+        for (i, w) in widths.enumerated() where i < cols.count { cols[i][attribute: "w"] = String(max(0, w.rawValue)) }
         syncFrameExtent()
         part.markDirty()
         return self
@@ -106,7 +108,7 @@ public final class Table {
     @discardableResult
     public func rowHeights(_ heights: [EMU]) -> Table {
         let rows = TableGridSnapshot(tbl).rows
-        for (i, h) in heights.enumerated() where i < rows.count { rows[i][attribute: "h"] = String(h.rawValue) }
+        for (i, h) in heights.enumerated() where i < rows.count { rows[i][attribute: "h"] = String(max(0, h.rawValue)) }
         syncFrameExtent()
         part.markDirty()
         return self
@@ -145,8 +147,8 @@ public final class Table {
         // Int sum over unbounded widths overflows — which is a crash, not an
         // error the caller can handle.
         let cx = (tbl.firstChild(named: "a:tblGrid")?.children(named: "a:gridCol") ?? [])
-            .reduce(0) { $0 + ($1.coordinate("w") ?? 0) }
-        let cy = rows.reduce(0) { $0 + ($1.coordinate("h") ?? 0) }
+            .reduce(0) { $0 + max(0, $1.coordinate("w") ?? 0) }
+        let cy = rows.reduce(0) { $0 + max(0, $1.coordinate("h") ?? 0) }
         ext[attribute: "cx"] = String(cx)
         ext[attribute: "cy"] = String(cy)
     }
@@ -204,7 +206,7 @@ public final class Table {
     public func setColumnWidth(_ column: Int, _ width: EMU) {
         guard let cols = tbl.firstChild(named: "a:tblGrid")?.children(named: "a:gridCol"),
               cols.indices.contains(column) else { return }
-        cols[column][attribute: "w"] = String(width.rawValue)
+        cols[column][attribute: "w"] = String(max(0, width.rawValue))
         syncFrameExtent()
         part.markDirty()
     }
@@ -212,7 +214,7 @@ public final class Table {
     public func setRowHeight(_ row: Int, _ height: EMU) {
         let rows = TableGridSnapshot(tbl).rows
         guard rows.indices.contains(row) else { return }
-        rows[row][attribute: "h"] = String(height.rawValue)
+        rows[row][attribute: "h"] = String(max(0, height.rawValue))
         syncFrameExtent()
         part.markDirty()
     }
