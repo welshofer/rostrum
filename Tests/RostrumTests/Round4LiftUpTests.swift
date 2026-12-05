@@ -400,4 +400,70 @@ import Testing
         #expect(report.problems.isEmpty)
         #expect(report.svg.contains("patternTransform=\"rotate(-45"))
     }
+
+    @Test func fitShapeToTextResolvesInheritedPlaceholderStylesThemeAndInsets() throws {
+        let deck = try Presentation()
+        let fontBytes = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/Typography/DejaVuSans.ttf"))
+        try deck.fonts.register(fontBytes, aliases: ["FitThemeFont"])
+        deck.theme.majorFont = "FitThemeFont"
+        deck.theme.minorFont = "FitThemeFont"
+
+        let layout = try #require(deck.layout(type: "obj"))
+        let layoutSpTree = try #require(layout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree"))
+        let layoutTitle = try #require(layoutSpTree.children(named: "p:sp").first {
+            $0.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") != nil
+        })
+        let layoutTxBody = layoutTitle.getOrAddChild("p:txBody")
+        let layoutBodyPr = layoutTxBody.getOrAddChild("a:bodyPr", beforeAnyOf: ["a:lstStyle", "a:p"])
+        layoutBodyPr[attribute: "tIns"] = "381000" // 30pt
+        layoutBodyPr[attribute: "bIns"] = "381000" // 30pt
+        let lstStyle = layoutTxBody.getOrAddChild("a:lstStyle", beforeAnyOf: ["a:p"])
+        let lvl1 = lstStyle.getOrAddChild("a:lvl1pPr")
+        let defRPr = lvl1.getOrAddChild("a:defRPr")
+        defRPr[attribute: "sz"] = "6000" // 60pt inherited size
+        let latin = defRPr.getOrAddChild("a:latin")
+        latin[attribute: "typeface"] = "+mj-lt"
+        layout.part.markDirty()
+
+        let slide = try deck.slides.add(clonedFrom: layout)
+        let title = try #require(slide.shapes.all.first {
+            $0.element.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") != nil
+        })
+        title.frame = Rect(x: .inches(0.5), y: .inches(0.5), width: .inches(2.5), height: .inches(0.25))
+        let tf = try #require(title.textFrame)
+        // Clear any local insets so effective tIns/bIns must inherit from layout a:bodyPr.
+        if let localBodyPr = tf.txBody.firstChild(named: "a:bodyPr") {
+            localBodyPr[attribute: "tIns"] = nil
+            localBodyPr[attribute: "bIns"] = nil
+        }
+        tf.text = "Big Inherited Title Heading"
+
+        let inherited = RichTextLayout.inheritedStyles(for: title.element, owner: slide.part, package: deck.package)
+        let expectedLayout = RichTextLayout(
+            textBody: tf.txBody,
+            width: Double(title.frame.width.rawValue) / Double(EMU.perPoint),
+            height: 10000.0,
+            fonts: deck.fonts,
+            theme: deck.theme,
+            inheritedStyles: inherited,
+            maxLines: 256
+        )
+        let expectedEMU = EMU.points(max(18.0, expectedLayout.contentHeight)).rawValue + 381000 + 381000
+
+        tf.fitShapeToText(fonts: deck.fonts)
+        #expect(tf.shapeAutoFit)
+        #expect(title.frame.height.rawValue == expectedEMU)
+        #expect(title.frame.height.points > 150.0)
+
+        // Extreme inherited/local insets must clamp cleanly to OOXMLBounds.coordinate.upperBound without trapping.
+        let clampBox = try slide.shapes.addTextBox(Rect(x: .inches(0.5), y: .inches(3.0), width: .inches(2.0), height: .inches(0.5)))
+        let clampTF = try #require(clampBox.textFrame)
+        clampTF.text = "Bounded"
+        let clampBodyPr = clampTF.txBody.getOrAddChild("a:bodyPr", beforeAnyOf: ["a:lstStyle", "a:p"])
+        clampBodyPr[attribute: "tIns"] = String(OOXMLBounds.coordinate.upperBound)
+        clampBodyPr[attribute: "bIns"] = String(OOXMLBounds.coordinate.upperBound)
+        clampTF.fitShapeToText(fonts: deck.fonts)
+        #expect(clampBox.frame.height.rawValue == OOXMLBounds.coordinate.upperBound)
+    }
 }
