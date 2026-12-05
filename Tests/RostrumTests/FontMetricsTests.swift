@@ -317,6 +317,81 @@ enum TestFont {
         let hostileMetrics = try FontMetrics(data: hostileSFNT)
         #expect(hostileMetrics.familyNames.count <= 16)
     }
+
+    @Test func cmapScoresUnicodeAboveSymbolRejectsWindowsCodepagesAndBoundsTableLength() throws {
+        let u16 = TestFont.be16, u32 = TestFont.be32
+        func format4Subtable(firstGlyph: Int) -> [UInt8] {
+            var sub = u16(4) + u16(32) + u16(0)
+            sub += u16(4) + u16(4) + u16(1) + u16(0)
+            sub += u16(0x5A) + u16(0xFFFF)
+            sub += u16(0)
+            sub += u16(0x41) + u16(0xFFFF)
+            sub += u16((firstGlyph - 0x41) & 0xFFFF) + u16(1)
+            sub += u16(0) + u16(0)
+            return sub
+        }
+        func makeCmap(_ entries: [(platform: Int, encoding: Int, subtable: [UInt8])]) -> [UInt8] {
+            var header = u16(0) + u16(entries.count)
+            var body: [UInt8] = []
+            let headerLen = 4 + 8 * entries.count
+            for entry in entries {
+                header += u16(entry.platform) + u16(entry.encoding) + u32(headerLen + body.count)
+                body += entry.subtable
+            }
+            return header + body
+        }
+
+        // 1. Windows (3,2) ShiftJIS before (3,1) Unicode BMP must pick (3,1).
+        let shiftJISAndUnicode = makeCmap([
+            (3, 2, format4Subtable(firstGlyph: 10)),
+            (3, 1, format4Subtable(firstGlyph: 34)),
+        ])
+        let m1 = try FontMetrics(data: TestFont.standard(cmap: shiftJISAndUnicode))
+        #expect(m1.glyphID(for: "A") == 34)
+
+        // 2. Windows (3,0) Symbol before (3,1) Unicode BMP must pick (3,1).
+        let symbolAndWinUnicode = makeCmap([
+            (3, 0, format4Subtable(firstGlyph: 12)),
+            (3, 1, format4Subtable(firstGlyph: 34)),
+        ])
+        let m2 = try FontMetrics(data: TestFont.standard(cmap: symbolAndWinUnicode))
+        #expect(m2.glyphID(for: "A") == 34)
+
+        // 3. Windows (3,0) Symbol before (0,3) Unicode BMP must pick (0,3).
+        let symbolAndUniBMP = makeCmap([
+            (3, 0, format4Subtable(firstGlyph: 12)),
+            (0, 3, format4Subtable(firstGlyph: 34)),
+        ])
+        let m3 = try FontMetrics(data: TestFont.standard(cmap: symbolAndUniBMP))
+        #expect(m3.glyphID(for: "A") == 34)
+
+        // 4. Only Windows (3,2) ShiftJIS codepage must be rejected.
+        let shiftJISOnly = makeCmap([(3, 2, format4Subtable(firstGlyph: 10))])
+        #expect(throws: RostrumError.self) {
+            _ = try FontMetrics(data: TestFont.standard(cmap: shiftJISOnly))
+        }
+
+        // 5. Pure Windows (3,0) Symbol font still parses as fallback when no Unicode cmap exists.
+        let symbolOnly = makeCmap([(3, 0, format4Subtable(firstGlyph: 12))])
+        let m5 = try FontMetrics(data: TestFont.standard(cmap: symbolOnly))
+        #expect(m5.glyphID(for: "A") == 12)
+
+        // 6. A cmap subtable whose declared length exceeds cmap.length (even if reader.count is larger) must fail.
+        var overflowingSub = format4Subtable(firstGlyph: 34)
+        overflowingSub.replaceSubrange(2..<4, with: u16(64)) // claims 64 bytes while cmap only has 44
+        let overflowingCmap = makeCmap([(3, 1, overflowingSub)])
+        let advances = [600] + (0x20...0x7E).map(TestFont.advance(forChar:))
+        let sfnt = Data(TestFont.assemble(tables: [
+            ("cmap", overflowingCmap),
+            ("head", TestFont.head(upem: 1000)),
+            ("hhea", TestFont.hhea(ascender: 800, descender: -200, lineGap: 0, numberOfHMetrics: advances.count)),
+            ("hmtx", TestFont.hmtx(advances: advances)),
+            ("maxp", TestFont.maxp(numGlyphs: advances.count)),
+        ]))
+        #expect(throws: RostrumError.self) {
+            _ = try FontMetrics(data: sfnt)
+        }
+    }
 }
 
 @Suite struct TextMeasurerTests {
