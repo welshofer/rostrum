@@ -168,7 +168,8 @@ extension ShapeCollection {
             // Clamp each inset to 0...49_999 so opposing edges never round to
             // 50_000 + 50_000 == 100_000 (empty source rect) under extreme ratios.
             func pct(_ v: Double) -> String {
-                let raw = v.isFinite ? Int((v * 100_000).rounded()) : 0
+                let clamped = v.isFinite ? Swift.min(Swift.max(v, 0), 0.5) : 0
+                let raw = Int((clamped * 100_000).rounded())
                 return String(Swift.min(Swift.max(raw, 0), 49_999))
             }
             blipFill.appendElement(XML.Element("a:srcRect", attributes: [

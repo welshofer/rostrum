@@ -81,6 +81,15 @@ import Testing
             }
         }
         #expect(try deck.serializedData() == before)
+
+        // Blank/whitespace-only typeface names must also be rejected atomically.
+        let sfnt = TestFont.standard(familyName: "Valid")
+        for blank in ["", "   \t\n"] {
+            #expect(throws: RostrumError.self) {
+                try deck.embedFont(blank, faces: FontFaces(regular: sfnt))
+            }
+            #expect(try deck.serializedData() == before)
+        }
     }
 
     @Test func eotLiteUnwrapValidatesStructureAndVersions() {

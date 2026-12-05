@@ -50,11 +50,13 @@ public extension ShapeCollection {
     /// on click — PowerPoint's own default for an inserted clip. Auto-play on
     /// slide entry is a different start condition and is not written.
     private static func isValidFileExtension(_ ext: String) -> Bool {
-        !ext.isEmpty && ext.unicodeScalars.allSatisfy { s in
+        guard !ext.isEmpty, ext.unicodeScalars.allSatisfy({ s in
             (s.value >= 0x30 && s.value <= 0x39)
                 || (s.value >= 0x41 && s.value <= 0x5A)
                 || (s.value >= 0x61 && s.value <= 0x7A)
-        }
+        }) else { return false }
+        let lower = ext.lowercased()
+        return lower != "rels" && lower != "xml"
     }
 
     private static func isValidMediaContentType(_ contentType: String) -> Bool {
