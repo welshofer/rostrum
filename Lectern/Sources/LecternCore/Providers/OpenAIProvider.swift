@@ -46,7 +46,7 @@ public struct OpenAIProvider: LLMProvider {
 
     public func draft(_ request: DeckRequest, repairing: RepairContext?,
                       emit: @Sendable (GenerationEvent) -> Void) async throws -> RawDraft {
-        guard !apiKey.isEmpty else { throw LecternError.noKey }
+        let key = try HTTPRetry.normalizedAPIKey(apiKey)
         emit(.preparingSource)
         emit(.outlining)
 
@@ -58,7 +58,8 @@ public struct OpenAIProvider: LLMProvider {
             system: PromptTemplates.system(for: request),
             user: user,
             request: request,
-            toolDescription: "Return the finished slide deck as a \(DeckIR.currentVersion) object."))
+            toolDescription: "Return the finished slide deck as a \(DeckIR.currentVersion) object."),
+            apiKey: key)
         try Self.rejectIfTruncated(data, request: request)
         let json = try extractDeckJSON(from: data)
         emit(.drafting(completed: request.slideCount, total: request.slideCount))
@@ -67,12 +68,13 @@ public struct OpenAIProvider: LLMProvider {
 
     public func revise(_ request: DeckRequest, deckJSON: String,
                        emit: @Sendable (GenerationEvent) -> Void) async throws -> RawDraft {
-        guard !apiKey.isEmpty else { throw LecternError.noKey }
+        let key = try HTTPRetry.normalizedAPIKey(apiKey)
         let (data, usage) = try await send(payload(
             system: PromptTemplates.editorSystem(for: request),
             user: PromptTemplates.editorUser(deckJSON: deckJSON, request: request),
             request: request,
-            toolDescription: "Return the improved slide deck as a \(DeckIR.currentVersion) object."))
+            toolDescription: "Return the improved slide deck as a \(DeckIR.currentVersion) object."),
+            apiKey: key)
         // A truncated revision is thrown away rather than adopted: the caller
         // treats a failed QA pass as "keep the draft", which is the right
         // outcome for half an edit.
@@ -155,7 +157,7 @@ public struct OpenAIProvider: LLMProvider {
     /// POST, retrying rate limits, server faults and dropped connections on the
     /// shared schedule in `HTTPRetry`. Auth failures and other 4xx are final —
     /// asking again cannot change the answer.
-    private func send(_ payload: [String: Any]) async throws -> (Data, Usage) {
+    private func send(_ payload: [String: Any], apiKey: String) async throws -> (Data, Usage) {
         var attempt = 0
         let startedAt = now()
         while true {
@@ -173,6 +175,8 @@ public struct OpenAIProvider: LLMProvider {
             let data: Data, response: URLResponse
             do {
                 (data, response) = try await http(req)
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
             } catch let error as URLError where error.code == .notConnectedToInternet {
                 throw LecternError.networkOffline
             } catch let error as URLError where HTTPRetry.isRetriable(error) {
@@ -184,6 +188,8 @@ public struct OpenAIProvider: LLMProvider {
                 try await self.wait(wait)
                 attempt += 1
                 continue
+            } catch let error as URLError {
+                throw LecternError.providerError(status: 0, message: error.localizedDescription)
             }
 
             guard let http = response as? HTTPURLResponse else {
@@ -194,6 +200,8 @@ public struct OpenAIProvider: LLMProvider {
                 return (data, parseUsage(data))
             case 401, 403:
                 throw LecternError.authFailed(provider: displayName)
+            case let status where HTTPRetry.isOpenAIRequestTooLarge(status: status, data: data):
+                throw LecternError.requestTooLarge
             case 429 where HTTPRetry.openAIInsufficientQuotaMessage(in: data) != nil:
                 throw LecternError.providerError(
                     status: 429,

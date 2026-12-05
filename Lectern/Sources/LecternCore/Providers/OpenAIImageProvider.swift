@@ -67,29 +67,82 @@ public struct OpenAIImageProvider: ImageProvider {
     }
 
     public func validate() async throws {
-        guard !apiKey.isEmpty else { throw LecternError.noKey }
-        var req = URLRequest(url: try Self.endpoint(model: model), timeoutInterval: 30)
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        let (data, http) = try await perform(req)
-        switch http.statusCode {
-        case 200:
-            return
-        case 401, 403:
-            throw LecternError.authFailed(provider: "OpenAI")
-        case 404:
-            throw LecternError.providerError(status: 404, message: "\(model) isn't available to this OpenAI project.")
-        case 429:
-            if let quota = HTTPRetry.openAIInsufficientQuotaMessage(in: data) {
-                throw LecternError.providerError(status: 429, message: quota)
+        let key = try HTTPRetry.normalizedAPIKey(apiKey)
+        let endpoint = try Self.endpoint(model: model)
+        var attempt = 0
+        let startedAt = now()
+        while true {
+            try Task.checkCancellation()
+            guard let timeout = HTTPRetry.timeout(
+                startedAt: startedAt, cap: 30, deadline: HTTPRetry.overallDeadline, now: now()
+            ) else {
+                throw LecternError.providerError(
+                    status: 0, message: "the validation request ran out of time before it could finish")
             }
-            throw LecternError.rateLimited(afterSeconds: Int(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 5)
-        default:
-            throw LecternError.providerError(status: http.statusCode, message: message(data))
+            var req = URLRequest(url: endpoint, timeoutInterval: timeout)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")  // never logged (I1)
+
+            let data: Data, response: URLResponse
+            do {
+                (data, response) = try await send(req)
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .notConnectedToInternet {
+                throw LecternError.networkOffline
+            } catch let error as URLError where HTTPRetry.isRetriable(error) {
+                let delay = HTTPRetry.backoff(attempt: attempt, retryAfter: nil)
+                guard attempt + 1 < HTTPRetry.maxAttempts,
+                      HTTPRetry.hasTimeToRetry(
+                        startedAt: startedAt, nextWait: delay, deadline: HTTPRetry.overallDeadline, now: now()) else {
+                    throw LecternError.providerError(status: 0, message: error.localizedDescription)
+                }
+                try await wait(delay)
+                attempt += 1
+                continue
+            } catch let error as URLError {
+                throw LecternError.providerError(status: 0, message: error.localizedDescription)
+            }
+
+            guard let http = response as? HTTPURLResponse else {
+                throw LecternError.providerError(status: 0, message: "no response")
+            }
+            switch http.statusCode {
+            case 200:
+                guard (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) != nil else {
+                    throw LecternError.providerError(status: 200, message: "OpenAI returned an unexpected model response")
+                }
+                return
+            case 401, 403:
+                throw LecternError.authFailed(provider: "OpenAI")
+            case 404:
+                throw LecternError.providerError(status: 404, message: "\(model) isn't available to this OpenAI project.")
+            case 429 where HTTPRetry.openAIInsufficientQuotaMessage(in: data) != nil:
+                throw LecternError.providerError(
+                    status: 429,
+                    message: HTTPRetry.openAIInsufficientQuotaMessage(in: data) ?? message(data))
+            case let status where HTTPRetry.isRetriable(status: status):
+                let retryAfter = HTTPRetry.retryAfterSeconds(http)
+                let delay = HTTPRetry.backoff(attempt: attempt, retryAfter: retryAfter)
+                if attempt + 1 < HTTPRetry.maxAttempts,
+                   HTTPRetry.hasTimeToRetry(
+                    startedAt: startedAt, nextWait: delay, deadline: HTTPRetry.overallDeadline, now: now()) {
+                    try await wait(delay)
+                    attempt += 1
+                    continue
+                }
+                if status == 429 {
+                    throw LecternError.rateLimited(
+                        afterSeconds: retryAfter ?? HTTPRetry.backoff(attempt: attempt, retryAfter: nil))
+                }
+                throw LecternError.providerError(status: status, message: message(data))
+            default:
+                throw LecternError.providerError(status: http.statusCode, message: message(data))
+            }
         }
     }
 
     public func image(prompt: String, style: String?, aspect: ImageAspect, role: ImageRole) async throws -> Data {
-        guard !apiKey.isEmpty else { throw LecternError.noKey }
+        let key = try HTTPRetry.normalizedAPIKey(apiKey)
         let full = ImageStyleDirective.compose(style: style, role: role, subject: prompt, aspect: aspect)
         let body: [String: Any] = ["model": model, "prompt": full, "size": aspect.openAISize, "n": 1, "quality": quality.rawValue, "output_format": "png"]
         let bodyData = try JSONSerialization.data(withJSONObject: body)
@@ -108,13 +161,15 @@ public struct OpenAIImageProvider: ImageProvider {
 
             var req = URLRequest(url: endpoint, timeoutInterval: timeout)
             req.httpMethod = "POST"
-            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")   // never logged (I1)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")   // never logged (I1)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = bodyData
 
             let data: Data, response: URLResponse
             do {
                 (data, response) = try await send(req)
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
             } catch let error as URLError where error.code == .notConnectedToInternet {
                 throw LecternError.networkOffline
             } catch let error as URLError where HTTPRetry.isRetriable(error) {
@@ -130,6 +185,8 @@ public struct OpenAIImageProvider: ImageProvider {
                 try await wait(delay)
                 attempt += 1
                 continue
+            } catch let error as URLError {
+                throw LecternError.providerError(status: 0, message: error.localizedDescription)
             }
 
             guard let http = response as? HTTPURLResponse else {
@@ -146,6 +203,8 @@ public struct OpenAIImageProvider: ImageProvider {
                 return bytes
             case 401, 403:
                 throw LecternError.authFailed(provider: "OpenAI")
+            case let status where HTTPRetry.isOpenAIRequestTooLarge(status: status, data: data):
+                throw LecternError.requestTooLarge
             case 429 where HTTPRetry.openAIInsufficientQuotaMessage(in: data) != nil:
                 throw LecternError.providerError(
                     status: 429,
@@ -172,28 +231,6 @@ public struct OpenAIImageProvider: ImageProvider {
             default:
                 throw LecternError.providerError(status: http.statusCode, message: message(data))
             }
-        }
-    }
-
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        var attempt = 0
-        while true {
-            try Task.checkCancellation()
-            let data: Data, response: URLResponse
-            do {
-                (data, response) = try await send(request)
-            } catch let error as URLError where error.code == .notConnectedToInternet {
-                throw LecternError.networkOffline
-            } catch let error as URLError where HTTPRetry.isRetriable(error)
-                        && attempt + 1 < HTTPRetry.maxAttempts {
-                try await wait(HTTPRetry.backoff(attempt: attempt, retryAfter: nil))
-                attempt += 1
-                continue
-            }
-            guard let http = response as? HTTPURLResponse else {
-                throw LecternError.providerError(status: 0, message: "no response")
-            }
-            return (data, http)
         }
     }
 
