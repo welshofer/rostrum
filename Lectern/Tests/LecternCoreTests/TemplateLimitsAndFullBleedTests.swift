@@ -99,16 +99,18 @@ struct TemplateLimitsAndFullBleedTests {
     }
 
     @Test func powerPointTemplateEnforcesMaximumFileBytesAndExplicitLimits() throws {
-        let source = try Presentation()
-        source.documentKind = .template
-        let potx = try source.serializedData()
-
+        // Non-ZIP bytes exceeding maximumFileBytes must fail with .tooLarge BEFORE ZIP parsing.
         #expect {
-            _ = try PowerPointTemplate(data: potx, name: "TooBig.potx", limits: PowerPointTemplate.readLimits, maximumFileBytes: 128)
+            _ = try PowerPointTemplate(data: Data(repeating: 0x41, count: 256), name: "TooBig.potx",
+                                       limits: PowerPointTemplate.readLimits, maximumFileBytes: 128)
         } throws: { error in
             guard case DeckTemplateError.tooLarge = error else { return false }
             return true
         }
+
+        let source = try Presentation()
+        source.documentKind = .template
+        let potx = try source.serializedData()
 
         #expect {
             _ = try PowerPointTemplate(data: potx, name: "TightLimit.potx", limits: ZipReader.Limits(totalUncompressedBytes: 64))
@@ -119,6 +121,35 @@ struct TemplateLimitsAndFullBleedTests {
 
         let valid = try PowerPointTemplate(data: potx, name: "Valid.potx")
         #expect(!valid.masters.isEmpty)
+    }
+
+    @Test func retrySlideEnforces1GiBZipDecompressionCeilingOnSourceDeck() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lectern-retry-limits-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let deck = DeckIR(meta: Meta(title: "Retry"), slides: [
+            IRSlide(id: "s1", layout: "title", title: "Retry Deck"),
+            IRSlide(id: "s2", layout: "bullets", title: "Points", body: Body(bullets: [Bullet(text: "A"), Bullet(text: "B")])),
+        ])
+        let snapshot = RenderSnapshot(deck: deck, images: [:], design: nil, template: nil, notesEnabled: false, useSmartArt: false)
+        let snapshotURL = try snapshot.save(in: dir)
+
+        let base = try Presentation()
+        _ = try base.titleSlide("Retry Deck")
+        let pptx = try base.serializedData()
+        let over1GiB = try Self.archiveWithDeclaredSize(baseZip: pptx, declaredUncompressedBytes: 1_200 * 1024 * 1024)
+        let sourceURL = dir.appendingPathComponent("oversized-source.pptx")
+        try over1GiB.write(to: sourceURL)
+
+        await #expect {
+            _ = try await DeckRenderer().retrySlide(
+                snapshotURL: snapshotURL, sourceURL: sourceURL, slideID: "s2", variant: 1, into: dir
+            )
+        } throws: { error in
+            guard case RostrumError.readBudgetExceeded = error else { return false }
+            return true
+        }
     }
 
     /// Minimal valid 1x1 dark PNG (67 bytes).
@@ -133,6 +164,34 @@ struct TemplateLimitsAndFullBleedTests {
         0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
         0xAE, 0x42, 0x60, 0x82,
     ])
+
+    @Test func paintsADarkBackgroundRespectsClosingAccentAndDeckTheme() throws {
+        let lightDeck = try Presentation()
+        lightDeck.theme.setColor(.accent1, Color("0F2D52"))
+        let lightDeckDarkAccent = DeckStyle(
+            theme: lightDeck.theme,
+            design: Design.parse("# Light\n## Color palette\n- Background: #FFFFFF\n- Ink: #223344\n")
+        )
+        #expect(lightDeckDarkAccent.accent(1) == Color("0F2D52"))
+        #expect(!lightDeckDarkAccent.isDark)
+        #expect(DeckRenderer.paintsADarkBackground(.closing, lightDeckDarkAccent))
+        #expect(!DeckRenderer.paintsADarkBackground(.bigNumber, lightDeckDarkAccent))
+        #expect(!DeckRenderer.paintsADarkBackground(.quote, lightDeckDarkAccent))
+        #expect(!DeckRenderer.paintsADarkBackground(.statement, lightDeckDarkAccent))
+
+        let darkDeck = try Presentation()
+        darkDeck.theme.setColor(.accent1, Color("E8EEF5"))
+        let darkDeckLightAccent = DeckStyle(
+            theme: darkDeck.theme,
+            design: Design.parse("# Dark\n## Color palette\n- Background: #141820\n- Ink: #D0D7E2\n")
+        )
+        #expect(darkDeckLightAccent.accent(1) == Color("E8EEF5"))
+        #expect(darkDeckLightAccent.isDark)
+        #expect(!DeckRenderer.paintsADarkBackground(.closing, darkDeckLightAccent))
+        #expect(DeckRenderer.paintsADarkBackground(.bigNumber, darkDeckLightAccent))
+        #expect(DeckRenderer.paintsADarkBackground(.quote, darkDeckLightAccent))
+        #expect(DeckRenderer.paintsADarkBackground(.statement, darkDeckLightAccent))
+    }
 
     @Test func fullBleedSlidesPreserveResolvedInkAcrossContentAndFurniture() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lectern-fullbleed-\(UUID().uuidString)")
@@ -204,13 +263,22 @@ struct TemplateLimitsAndFullBleedTests {
             return nil
         }
 
-        func effectiveTextColors(on slide: Slide) throws -> [Color] {
+        func hasBlipBackground(_ slide: Slide) throws -> Bool {
+            try slide.part.dom()
+                .firstChild(named: "p:cSld")?
+                .firstChild(named: "p:bg")?
+                .firstChild(named: "p:bgPr")?
+                .firstChild(named: "a:blipFill") != nil
+        }
+
+        func effectiveTextColors(on slide: Slide) throws -> (colors: [Color], hasSlideNumberField: Bool) {
             let theme = slide.master?.theme
             let spNodes = try slide.part.dom()
                 .firstChild(named: "p:cSld")?
                 .firstChild(named: "p:spTree")?
                 .children(named: "p:sp") ?? []
             var colors: [Color] = []
+            var hasSlideNumberField = false
             for sp in spNodes {
                 guard let txBody = sp.firstChild(named: "p:txBody") else { continue }
                 let phIdx = sp.firstChild(named: "p:nvSpPr")?
@@ -224,6 +292,7 @@ struct TemplateLimitsAndFullBleedTests {
                 }
                 for p in txBody.children(named: "a:p") {
                     for item in p.childElements where item.name == "a:r" || item.name == "a:fld" {
+                        if item.name == "a:fld" { hasSlideNumberField = true }
                         if let direct = resolveFillColor(item.firstChild(named: "a:rPr"), theme: theme) {
                             colors.append(direct)
                         } else if let inherited = phColor {
@@ -232,25 +301,33 @@ struct TemplateLimitsAndFullBleedTests {
                     }
                 }
             }
-            return colors
+            return (colors, hasSlideNumberField)
         }
 
-        // Light-background full-bleed slides (bigNumber, quote, statement) use pure black (.black) ink.
+        // Light-background full-bleed slides (bigNumber, quote, statement) get a:blipFill
+        // and use pure black (.black) ink across both content and slide-number/footer furniture.
         for idx in [1, 2, 3] {
-            let colors = try effectiveTextColors(on: try openedLight.slides[idx])
-            #expect(!colors.isEmpty)
-            #expect(colors.allSatisfy { $0 == .black }, "Slide \(idx + 1) expected pure black ink, got \(colors)")
+            let slide = try openedLight.slides[idx]
+            #expect(try hasBlipBackground(slide), "Slide \(idx + 1) expected full-bleed blip background")
+            let info = try effectiveTextColors(on: slide)
+            #expect(!info.colors.isEmpty)
+            #expect(info.hasSlideNumberField, "Slide \(idx + 1) expected slide-number furniture field")
+            #expect(info.colors.allSatisfy { $0 == .black }, "Slide \(idx + 1) expected pure black ink, got \(info.colors)")
         }
-        // Light-deck closing slide paints a dark brand accent -> dark scrim + pure white (.white) ink.
-        let closingColors = try effectiveTextColors(on: try openedLight.slides[4])
-        #expect(!closingColors.isEmpty)
-        #expect(closingColors.allSatisfy { $0 == .white }, "Closing slide expected pure white ink on dark accent scrim, got \(closingColors)")
+        // Closing ignores decorative full-bleed images (imagePlacement == .none) and keeps solid dark accent with white text.
+        let closingSlide = try openedLight.slides[4]
+        #expect(try !hasBlipBackground(closingSlide))
+        let closingInfo = try effectiveTextColors(on: closingSlide)
+        #expect(!closingInfo.colors.isEmpty)
+        #expect(closingInfo.colors.allSatisfy { $0 == .white })
 
-        // Failed background image must record dropped content and NOT overwrite any slide text to pure black.
+        // Failed background image must record dropped content, omit a:blipFill, and NOT overwrite any slide text to pure black.
         #expect(!lightResult.droppedContent.isEmpty)
-        let failedSlideColors = try effectiveTextColors(on: try openedLight.slides[5])
-        #expect(!failedSlideColors.isEmpty)
-        #expect(failedSlideColors.allSatisfy { $0 != .black }, "Failed background image clobbered text to pure black: \(failedSlideColors)")
+        let failedSlide = try openedLight.slides[5]
+        #expect(try !hasBlipBackground(failedSlide))
+        let failedInfo = try effectiveTextColors(on: failedSlide)
+        #expect(!failedInfo.colors.isEmpty)
+        #expect(failedInfo.colors.allSatisfy { $0 != .black }, "Failed background image clobbered text to pure black: \(failedInfo.colors)")
 
         // Dark deck with off-white ink (#D0D7E2): full-bleed slides must keep pure white (.white), not be clobbered back to #D0D7E2.
         let darkDesign = dir.appendingPathComponent("dark-design.md")
@@ -283,15 +360,18 @@ struct TemplateLimitsAndFullBleedTests {
         )
         let openedDark = try Presentation(contentsOf: darkResult.url)
         for idx in [1, 2] {
-            let colors = try effectiveTextColors(on: try openedDark.slides[idx])
-            #expect(!colors.isEmpty)
-            #expect(colors.allSatisfy { $0 == .white }, "Dark full-bleed slide \(idx + 1) expected pure white ink, got \(colors)")
+            let slide = try openedDark.slides[idx]
+            #expect(try hasBlipBackground(slide), "Dark slide \(idx + 1) expected full-bleed blip background")
+            let info = try effectiveTextColors(on: slide)
+            #expect(!info.colors.isEmpty)
+            #expect(info.hasSlideNumberField, "Dark slide \(idx + 1) expected slide-number furniture field")
+            #expect(info.colors.allSatisfy { $0 == .white }, "Dark full-bleed slide \(idx + 1) expected pure white ink, got \(info.colors)")
         }
     }
 
     #if canImport(CoreGraphics)
     @Test func scrimmedHonorsAdaptiveFloorInsteadOfHardClampingAtSixtyPercent() throws {
-        // Solid calm dark-blue frame (~rgb 60, 60, 60 -> luminance ~0.045, already > 4.5:1 vs white).
+        // Solid calm dark frame (rgb 60, 60, 60 -> luminance ~0.045, already > 4.5:1 vs white).
         // Adaptive scrimAlpha returns scrimFloor (0.28), yielding ~43/255 channel brightness,
         // whereas the old hardcoded max(0.6, ...) crushed it down to ~24/255.
         let w = 64, h = 36
@@ -313,15 +393,15 @@ struct TemplateLimitsAndFullBleedTests {
         let scrimmedData = DeckRenderer.scrimmed(pngData as Data, dark: true, textLuminance: 1.0)
         let outSrc = try #require(CGImageSourceCreateWithData(scrimmedData as CFData, nil))
         let outImg = try #require(CGImageSourceCreateImageAtIndex(outSrc, 0, nil))
-        var px = [UInt8](repeating: 0, count: 4)
-        let sampleCtx = try #require(px.withUnsafeMutableBytes { raw in
-            CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                      space: CGColorSpaceCreateDeviceRGB(),
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        })
+        let sampleCtx = try #require(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
         sampleCtx.draw(outImg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let redChannel = try #require(sampleCtx.data).load(as: UInt8.self)
         // Expected ~60 * (1 - 0.28) = 43.2; old 0.60 clamp gave ~24.
-        #expect(px[0] >= 36 && px[0] <= 50, "Expected adaptive 0.28 scrim brightness ~43, got \(px[0])")
+        #expect(redChannel >= 36 && redChannel <= 50, "Expected adaptive 0.28 scrim brightness ~43, got \(redChannel)")
     }
     #endif
 }
