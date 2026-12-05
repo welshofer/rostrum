@@ -105,4 +105,54 @@ import Testing
         #expect(run.width == 9.2)
         #expect(TextShaper(try FontMetrics(data: font)).shape("AV", pointSize: 10, kerning: false).width == 10)
     }
+
+    @Test func outOfRangeLatinLigatureReplacementIsClampedAndDiagnosed() throws {
+        let u = TestFont.be16
+        func makeFont(replacementGlyph: Int) -> Data {
+            let advances = [600] + (0x20...0x7E).map(TestFont.advance(forChar:))
+            var gsub: [UInt8] = []
+            // Header (10): ScriptList=10, FeatureList=30, LookupList=44
+            gsub += u(1) + u(0) + u(10) + u(30) + u(44)
+            // ScriptList at 10 (20): "latn" -> defaultLangSys -> feature 0
+            gsub += u(1) + Array("latn".utf8) + u(8)
+            gsub += u(4) + u(0) + u(0) + u(65535) + u(1) + u(0)
+            // FeatureList at 30 (14): "liga" -> lookup 0
+            gsub += u(1) + Array("liga".utf8) + u(8)
+            gsub += u(0) + u(1) + u(0)
+            // LookupList at 44: 1 lookup at +4 (Type 4 Ligature)
+            gsub += u(1) + u(4)
+            gsub += u(4) + u(0) + u(1) + u(8)
+            // LigatureSubstFormat1: format=1, cov=+8, ligSetCount=1, ligSet=+14
+            gsub += u(1) + u(8) + u(1) + u(14)
+            // Coverage at +8: format=1, count=1, glyph=71 ('f')
+            gsub += u(1) + u(1) + u(71)
+            // LigatureSet at +14: count=1, ligature=+4
+            gsub += u(1) + u(4)
+            // Ligature at +18: ligGlyph=replacementGlyph, compCount=2, comp[0]=74 ('i')
+            gsub += u(replacementGlyph) + u(2) + u(74)
+            return Data(TestFont.assemble(tables: [
+                ("head", TestFont.head(upem: 1000)),
+                ("hhea", TestFont.hhea(ascender: 800, descender: -200, lineGap: 0, numberOfHMetrics: 96)),
+                ("maxp", TestFont.maxp(numGlyphs: 96)), ("hmtx", TestFont.hmtx(advances: advances)),
+                ("cmap", TestFont.cmapFormat4()), ("GSUB", gsub)
+            ]))
+        }
+
+        // Out-of-range replacement (65535 >= 96) must clamp to .notdef (0) and diagnose.
+        let badMetrics = try FontMetrics(data: makeFont(replacementGlyph: 65535))
+        let badRun = TextShaper(badMetrics).shape("fi", pointSize: 10)
+        #expect(!badRun.isSupported)
+        #expect(badRun.diagnostics.contains(.unsupportedLayoutFeature("Latin ligature substitution references an out-of-range glyph")))
+        #expect(badRun.glyphs.map(\.glyphID) == [0])
+        #expect(badRun.glyphs.allSatisfy { $0.glyphID < badMetrics.glyphCount })
+        #expect(badRun.width == 6.0)
+
+        // Positive control: in-range replacement succeeds with zero diagnostics.
+        let goodMetrics = try FontMetrics(data: makeFont(replacementGlyph: 75))
+        let goodRun = TextShaper(goodMetrics).shape("fi", pointSize: 10)
+        #expect(goodRun.isSupported)
+        #expect(goodRun.diagnostics.isEmpty)
+        #expect(goodRun.glyphs.map(\.glyphID) == [75])
+    }
 }
+
