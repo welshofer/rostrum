@@ -79,18 +79,13 @@ public final class Theme {
 
     // MARK: - Palette
 
-    /// The concrete RGB of a theme slot (`a:srgbClr@val`, or `a:sysClr@lastClr`).
+    /// The concrete RGB of a theme slot across DrawingML color models and transforms.
     public func color(_ slot: ThemeSlot) -> Color? {
         guard let el = clrScheme?.firstChild(named: "a:\(slot.rawValue)") else { return nil }
-        // A theme comes out of the file, so a malformed value must read as
-        // "no color", not abort the process.
-        if let srgb = el.firstChild(named: "a:srgbClr")?[attribute: "val"] {
-            return Color(validating: srgb)
-        }
-        if let last = el.firstChild(named: "a:sysClr")?[attribute: "lastClr"] {
-            return Color(validating: last)
-        }
-        return nil
+        // Passing `theme: nil` resolves every concrete DrawingML color model
+        // (`srgbClr`, `sysClr` with or without `lastClr`, `prstClr`, `scrgbClr`,
+        // `hslClr`) and child color transforms while refusing cyclic `schemeClr`.
+        return DrawingColor.resolve(in: el, theme: nil)?.color
     }
 
     /// Set a slot to a concrete RGB (replaces sysClr/srgbClr with srgbClr).
@@ -158,13 +153,17 @@ public final class Theme {
         case .lt2: return .lt2
         case .phClr: return nil
         default:
-            // clrMap attribute value is a theme-slot name.
-            guard let clrMap = colorMap ?? (try? master?.dom().firstChild(named: "p:clrMap")),
-                  let mapped = clrMap[attribute: scheme.rawValue] else {
-                // No master/clrMap: accents map to themselves.
-                return ThemeSlot(rawValue: scheme.rawValue)
+            // A partial overrideClrMapping only overrides the attributes it
+            // declares; omitted attributes cascade to the master's p:clrMap.
+            if let mapped = colorMap?[attribute: scheme.rawValue] {
+                return ThemeSlot(rawValue: mapped)
             }
-            return ThemeSlot(rawValue: mapped)
+            if let masterMap = try? master?.dom().firstChild(named: "p:clrMap"),
+               let mapped = masterMap[attribute: scheme.rawValue] {
+                return ThemeSlot(rawValue: mapped)
+            }
+            // No master/clrMap: accents map to themselves.
+            return ThemeSlot(rawValue: scheme.rawValue)
         }
     }
 }
