@@ -252,7 +252,7 @@ enum SVGEmbeddedImage {
                 }) else { return false }
                 if isValidFragmentURL(val) {
                     let lowerProp = prop.lowercased()
-                    if lowerProp == "mask" || lowerProp == "clip-path" {
+                    if lowerProp != "fill" && lowerProp != "stroke" {
                         let refID = String(val.dropFirst(5).dropLast())
                         if classRefs[className]?.contains(refID) != true {
                             classRefs[className, default: []].append(refID)
@@ -322,11 +322,9 @@ enum SVGEmbeddedImage {
                 }
             }
             if !classRefs.isEmpty, let rawClasses = node[attribute: "class"] {
-                let classNames = rawClasses.split { ch in
-                    ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\u{0C}"
-                }
-                for cls in classNames {
-                    if let refs = classRefs[String(cls)] {
+                for slice in rawClasses.utf8.split(whereSeparator: Self.isASCIIWhitespace) {
+                    let cls = String(decoding: slice, as: UTF8.self)
+                    if let refs = classRefs[cls] {
                         for id in refs { addTarget(id) }
                     }
                 }

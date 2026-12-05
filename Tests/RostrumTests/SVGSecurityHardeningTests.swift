@@ -293,7 +293,57 @@ import Testing
             """.utf8)
         #expect(SVGEmbeddedImage.size(gradientCycle) == nil)
 
-        // 4. Positive control: valid nested SVG xmlns, xlink, mask, clipPath, and gradient href succeed.
+        // 4. Combining-mark and CRLF class-separator bypasses, mask-image/vendor-prefixed
+        //    CSS properties, child xmlns:xlink, and >=64-deep <defs> chains must all be rejected.
+        let childBadXlink = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <g xmlns:xlink="http://evil.example/xlink"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(childBadXlink) == nil)
+
+        let combiningClassCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <style>.c0 { mask: url(#m1); }</style>
+              <defs>
+                <mask id="m1"><g class="c0 \u{0300}"/></mask>
+              </defs>
+              <rect width="100" height="100" mask="url(#m1)"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(combiningClassCycle) == nil)
+
+        let crlfClassCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <style>.c0 { clip-path: url(#c1); }</style>
+              <defs>
+                <clipPath id="c1"><g class="c0&#13;&#10;other"/></clipPath>
+              </defs>
+              <rect width="100" height="100" clip-path="url(#c1)"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(crlfClassCycle) == nil)
+
+        let maskImageCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <style>.mi { mask-image: url(#m1); }</style>
+              <defs>
+                <mask id="m1"><g class="mi"/></mask>
+              </defs>
+              <rect width="100" height="100" class="mi"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(maskImageCycle) == nil)
+
+        var deepGradientChain = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><defs>"
+        deepGradientChain += "<linearGradient id=\"g0\"><stop offset=\"0%\" stop-color=\"#000\"/></linearGradient>"
+        for i in 1...65 {
+            deepGradientChain += "<linearGradient id=\"g\(i)\" href=\"#g\(i - 1)\"/>"
+        }
+        deepGradientChain += "</defs><rect width=\"100\" height=\"100\" fill=\"url(#g65)\"/></svg>"
+        #expect(SVGEmbeddedImage.size(Data(deepGradientChain.utf8)) == nil)
+
+        // 5. Positive control: valid nested SVG xmlns, xlink, mask, clipPath, and gradient href succeed.
         let validComplex = Data("""
             <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="50">
               <style>.masked { mask: url(#m1); clip-path: url(#c1); }</style>
