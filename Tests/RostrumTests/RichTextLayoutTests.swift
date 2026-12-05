@@ -280,4 +280,45 @@ import Testing
         #expect(try deck.serializedData() == before)
         #expect(svg == (try deck.renderSVG(slideAt: 0)))
     }
+
+    @Test func zeroWidthSpaceBreaksContinuationMarkerAlignmentAndInheritedAutoNumStartAt() throws {
+        let font = try FontMetrics(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/Typography/DejaVuSans.ttf"))
+
+        // 1. Latin U+200B break opportunities inside a single run and across runs with registered metrics.
+        let singleRun = try body("<a:p><a:r><a:rPr sz=\"1200\"/><a:t>Alpha\u{200B}Beta</a:t></a:r></a:p>")
+        let singleLayout = RichTextLayout(textBody: singleRun, width: 50, height: 100, fallbackMetrics: font)
+        #expect(!singleLayout.usedEmergencyLineBreak)
+        #expect(singleLayout.lines.map { $0.spans.map(\.run.text).joined() } == ["Alpha", "Beta"])
+
+        let splitRun = try body("<a:p><a:r><a:rPr sz=\"1200\"/><a:t>Alpha</a:t></a:r><a:r><a:rPr sz=\"1200\"/><a:t>\u{200B}</a:t></a:r><a:r><a:rPr sz=\"1200\"/><a:t>Beta</a:t></a:r></a:p>")
+        let splitLayout = RichTextLayout(textBody: splitRun, width: 50, height: 100, fallbackMetrics: font)
+        #expect(!splitLayout.usedEmergencyLineBreak)
+        #expect(splitLayout.lines.map { $0.spans.map(\.run.text).joined() } == ["Alpha", "Beta"])
+
+        // 2. Non-native bullet continuation lines align at marL (left), not marL + max(0, indent + bulletAdvance).
+        let bulletXML = try body("""
+        <a:p><a:pPr marL="254000" indent="0"><a:buChar char="–"/></a:pPr><a:r><a:rPr sz="1200"/><a:t>FirstWord SecondWord</a:t></a:r></a:p>
+        """)
+        let bulletLayout = RichTextLayout(textBody: bulletXML, width: 105, height: 120, fallbackMetrics: font)
+        #expect(bulletLayout.lines.count == 2)
+        // First line text starts after the bullet marker (> 20pt), continuation line aligns at marL (20pt).
+        #expect(bulletLayout.lines[0].spans.count >= 2)
+        #expect(bulletLayout.lines[0].spans[1].x > 20.0)
+        #expect(abs(bulletLayout.lines[1].spans[0].x - 20.0) < 0.01)
+
+        // 3. Inherited <a:buAutoNum startAt="3"/> increments across sibling paragraphs while local startAt resets.
+        let listBody = try XML.parse(Data("""
+        <p:txBody><a:bodyPr lIns="0" rIns="0" tIns="0" bIns="0"/>
+        <a:lstStyle><a:lvl1pPr><a:buAutoNum type="arabicPeriod" startAt="3"/></a:lvl1pPr></a:lstStyle>
+        <a:p><a:r><a:rPr sz="1200"/><a:t>One</a:t></a:r></a:p>
+        <a:p><a:r><a:rPr sz="1200"/><a:t>Two</a:t></a:r></a:p>
+        <a:p><a:r><a:rPr sz="1200"/><a:t>Three</a:t></a:r></a:p>
+        <a:p><a:pPr><a:buAutoNum type="arabicPeriod" startAt="10"/></a:pPr><a:r><a:rPr sz="1200"/><a:t>Ten</a:t></a:r></a:p>
+        <a:p><a:r><a:rPr sz="1200"/><a:t>Eleven</a:t></a:r></a:p>
+        </p:txBody>
+        """.utf8))
+        let listLayout = RichTextLayout(textBody: listBody, width: 200, height: 200, fallbackMetrics: font)
+        #expect(listLayout.lines.map { $0.spans.first?.run.text } == ["3. ", "4. ", "5. ", "10. ", "11. "])
+    }
 }
