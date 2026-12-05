@@ -13,25 +13,32 @@ public final class FontLibrary {
     private var byFace: [FontFaceKey: FontMetrics] = [:]
     private var sourceData: [FontFaceKey: Data] = [:]
     private var sourceFontIndex: [FontFaceKey: Int] = [:]
-    private var extractedSources: [FontFaceKey: Data] = [:]
+    private var nextSourceID: UInt64 = 0
+    private var sourceIDByFace: [FontFaceKey: UInt64] = [:]
+    private var extractedSources: [UInt64: Data] = [:]
     private var extractedBytes = 0
-    private var encodedSources: [FontFaceKey: String] = [:]
+    private var encodedSources: [UInt64: String] = [:]
     private var encodedBytes = 0
     private let encodedByteLimit = 4 * 1024 * 1024
     private let extractedByteLimit = 16 * 1024 * 1024
 
+    var cachedExtractedSourceCountForTesting: Int { extractedSources.count }
+    var cachedEncodedSourceCountForTesting: Int { encodedSources.count }
+    var cachedExtractedBytesForTesting: Int { extractedBytes }
+    var cachedEncodedBytesForTesting: Int { encodedBytes }
+
     /// Standalone `sfnt` bytes suitable for `@font-face` embedding (extracting
     /// the registered `fontIndex` when the source is a `.ttc` collection).
     func embeddableSFNTData(for face: FontFaceKey) throws -> Data? {
-        if let cached = extractedSources[face] { return cached }
-        guard let data = sourceData[face] else { return nil }
+        guard let sourceID = sourceIDByFace[face], let data = sourceData[face] else { return nil }
+        if let cached = extractedSources[sourceID] { return cached }
         let index = sourceFontIndex[face] ?? 0
         if Array(data.prefix(4)) != [0x74, 0x74, 0x63, 0x66], index == 0 {
             return data
         }
         let extracted = try FontMetrics.extractStandaloneSFNT(from: data, fontIndex: index)
         if extracted.count <= extractedByteLimit - extractedBytes {
-            extractedSources[face] = extracted
+            extractedSources[sourceID] = extracted
             extractedBytes += extracted.count
         }
         return extracted
@@ -40,11 +47,12 @@ public final class FontLibrary {
     /// Reuse immutable registered bytes across slides, with bounded retention.
     /// Registration invalidates the cache, including all aliases of a face.
     func encodedSource(for face: FontFaceKey) -> String? {
-        if let cached = encodedSources[face] { return cached }
+        guard let sourceID = sourceIDByFace[face] else { return nil }
+        if let cached = encodedSources[sourceID] { return cached }
         guard let data = try? embeddableSFNTData(for: face) else { return nil }
         let encoded = data.base64EncodedString()
         if encoded.utf8.count <= encodedByteLimit - encodedBytes {
-            encodedSources[face] = encoded
+            encodedSources[sourceID] = encoded
             encodedBytes += encoded.utf8.count
         }
         return encoded
@@ -79,6 +87,10 @@ public final class FontLibrary {
 
     public init() {}
 
+    private static func isNonBlankFamily(_ name: String) -> Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Register a font from raw bytes under its own family names (`name`
     /// table IDs 1 and 16) plus any `aliases`. Returns the primary name it
     /// registered under. Throws when the font is unparseable, or when it has
@@ -112,9 +124,12 @@ public final class FontLibrary {
     /// embedded-face tags. Metrics and bytes always come from the same snapshot.
     @discardableResult
     public func register(_ font: PreparedFont, face: FontFaceKey, aliases: [String] = []) throws -> String {
-        try register(font.metrics, data: font.data, fontIndex: font.fontIndex,
-                     names: [face.family] + font.metrics.familyNames + aliases,
-                     bold: face.bold, italic: face.italic)
+        guard Self.isNonBlankFamily(face.family) else {
+            throw RostrumError.fontCorrupt("font has no family name; pass aliases: when registering")
+        }
+        return try register(font.metrics, data: font.data, fontIndex: font.fontIndex,
+                            names: [face.family] + font.metrics.familyNames + aliases,
+                            bold: face.bold, italic: face.italic)
     }
 
     /// Register a deck-embedded font under its declared `face`, adding internal
@@ -123,8 +138,12 @@ public final class FontLibrary {
     /// families such as Calibri or Arial.
     @discardableResult
     func registerEmbedded(_ data: Data, face: FontFaceKey, fontIndex: Int = 0) throws -> String {
+        guard Self.isNonBlankFamily(face.family) else {
+            throw RostrumError.fontCorrupt("font has no family name; pass aliases: when registering")
+        }
         let prepared = try PreparedFont(data: data, fontIndex: fontIndex)
         let extraAliases = prepared.metrics.familyNames.filter { alias in
+            guard Self.isNonBlankFamily(alias) else { return false }
             let key = FontFaceKey(family: alias, bold: face.bold, italic: face.italic)
             return key != face && byFace[key] == nil
         }
@@ -134,16 +153,21 @@ public final class FontLibrary {
     }
 
     private func register(_ metrics: FontMetrics, data: Data, fontIndex: Int, names: [String], bold: Bool, italic: Bool) throws -> String {
-        guard let primary = names.first else {
+        let validNames = names.filter(Self.isNonBlankFamily)
+        guard let primary = validNames.first else {
             throw RostrumError.fontCorrupt("font has no family name; pass aliases: when registering")
         }
         extractedSources.removeAll(); extractedBytes = 0
         encodedSources.removeAll(); encodedBytes = 0
-        for name in names {
+        nextSourceID &+= 1
+        if nextSourceID == 0 { nextSourceID = 1 }
+        let sourceID = nextSourceID
+        for name in validNames {
             let key = FontFaceKey(family: name, bold: bold, italic: italic)
             byFace[key] = metrics
             sourceData[key] = data
             sourceFontIndex[key] = fontIndex
+            sourceIDByFace[key] = sourceID
         }
         return primary
     }
@@ -180,7 +204,7 @@ public final class FontLibrary {
         preparedFaces.reserveCapacity(faceCount)
         for index in 0..<faceCount {
             let prepared = try PreparedFont(data: data, fontIndex: index)
-            guard !(prepared.metrics.familyNames + aliases).isEmpty else {
+            guard (prepared.metrics.familyNames + aliases).contains(where: Self.isNonBlankFamily) else {
                 throw RostrumError.fontCorrupt("font has no family name; pass aliases: when registering")
             }
             preparedFaces.append(prepared)
