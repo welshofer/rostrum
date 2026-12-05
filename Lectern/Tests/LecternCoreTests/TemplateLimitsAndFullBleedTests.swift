@@ -371,37 +371,59 @@ struct TemplateLimitsAndFullBleedTests {
 
     #if canImport(CoreGraphics)
     @Test func scrimmedHonorsAdaptiveFloorInsteadOfHardClampingAtSixtyPercent() throws {
-        // Solid calm dark frame (rgb 60, 60, 60 -> luminance ~0.045, already > 4.5:1 vs white).
-        // Adaptive scrimAlpha returns scrimFloor (0.28), yielding ~43/255 channel brightness,
-        // whereas the old hardcoded max(0.6, ...) crushed it down to ~24/255.
-        let w = 64, h = 36
-        let ctx = try #require(CGContext(
-            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.setFillColor(CGColor(red: 60.0 / 255.0, green: 60.0 / 255.0, blue: 60.0 / 255.0, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        let img = try #require(ctx.makeImage())
-        let pngData = NSMutableData()
-        let dest = try #require(CGImageDestinationCreateWithData(
-            pngData as CFMutableData, UTType.png.identifier as CFString, 1, nil
-        ))
-        CGImageDestinationAddImage(dest, img, nil)
-        try #require(CGImageDestinationFinalize(dest))
+        func makeSolidPNG(channel: UInt8) throws -> Data {
+            let w = 64, h = 36
+            let ctx = try #require(CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            let c = CGFloat(channel) / 255.0
+            ctx.setFillColor(CGColor(red: c, green: c, blue: c, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            let img = try #require(ctx.makeImage())
+            let pngData = NSMutableData()
+            let dest = try #require(CGImageDestinationCreateWithData(
+                pngData as CFMutableData, UTType.png.identifier as CFString, 1, nil
+            ))
+            CGImageDestinationAddImage(dest, img, nil)
+            try #require(CGImageDestinationFinalize(dest))
+            return pngData as Data
+        }
 
-        let scrimmedData = DeckRenderer.scrimmed(pngData as Data, dark: true, textLuminance: 1.0)
-        let outSrc = try #require(CGImageSourceCreateWithData(scrimmedData as CFData, nil))
-        let outImg = try #require(CGImageSourceCreateImageAtIndex(outSrc, 0, nil))
-        let sampleCtx = try #require(CGContext(
-            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        sampleCtx.draw(outImg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        let redChannel = try #require(sampleCtx.data).load(as: UInt8.self)
-        // Expected ~60 * (1 - 0.28) = 43.2; old 0.60 clamp gave ~24.
-        #expect(redChannel >= 36 && redChannel <= 50, "Expected adaptive 0.28 scrim brightness ~43, got \(redChannel)")
+        func sampleRedChannel(_ data: Data) throws -> UInt8 {
+            let src = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+            let img = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+            let sampleCtx = try #require(CGContext(
+                data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            sampleCtx.draw(img, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return try #require(sampleCtx.data).load(as: UInt8.self)
+        }
+
+        // Calm dark frame (rgb 60 -> luminance ~0.045, already > 4.5:1 vs white).
+        // Adaptive scrimAlpha returns scrimFloor (0.28), preserving ~72% of decoded brightness,
+        // whereas the old hardcoded max(0.6, ...) crushed it down to <= 40%.
+        let darkPNG = try makeSolidPNG(channel: 60)
+        let darkBaseline = try sampleRedChannel(darkPNG)
+        let darkScrimmed = try sampleRedChannel(DeckRenderer.scrimmed(darkPNG, dark: true, textLuminance: 1.0))
+        let darkRetention = Double(darkScrimmed) / Double(darkBaseline)
+        #expect(
+            darkRetention >= 0.58 && darkRetention <= 0.85,
+            "Expected adaptive 0.28 scrim retention ~0.72 (baseline \(darkBaseline), scrimmed \(darkScrimmed), ratio \(darkRetention))"
+        )
+
+        // Bright frame (rgb 240) still pays near-ceiling scrim (~0.78 -> retention ~0.22).
+        let brightPNG = try makeSolidPNG(channel: 240)
+        let brightBaseline = try sampleRedChannel(brightPNG)
+        let brightScrimmed = try sampleRedChannel(DeckRenderer.scrimmed(brightPNG, dark: true, textLuminance: 1.0))
+        let brightRetention = Double(brightScrimmed) / Double(brightBaseline)
+        #expect(
+            brightRetention < 0.40,
+            "Expected bright frame to be dimmed strongly (baseline \(brightBaseline), scrimmed \(brightScrimmed), ratio \(brightRetention))"
+        )
     }
     #endif
 }
