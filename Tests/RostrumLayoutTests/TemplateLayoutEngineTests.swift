@@ -286,4 +286,53 @@ import Testing
             #expect(frames.allSatisfy { $0.x >= region.x && $0.y >= region.y && $0.maxX <= region.maxX && $0.maxY <= region.maxY })
         }
     }
+
+    @Test func structuredLayoutFramesStayWithinEMUBoundsAndCycleComposeMatchesValidate() throws {
+        // 1. Prime/odd EMU dimensions must never overflow region.maxX or region.maxY by +1 EMU.
+        let trickyRegions = [
+            Rect(x: EMU(508_001), y: EMU(1_270_001), width: EMU(9_144_002), height: EMU(5_334_002)),
+            Rect(x: EMU(127_003), y: EMU(254_003), width: EMU(6_858_001), height: EMU(4_572_001)),
+        ]
+        for region in trickyRegions {
+            for kind in [StructuredKind.metrics, .process, .cycle, .pyramid, .timeline, .quadrant, .bands] {
+                for count in [3, 5, 6, 7, 9] {
+                    guard let frames = try? StructuredLayout.frames(kind: kind, count: count, in: region, scale: 1) else {
+                        continue
+                    }
+                    #expect(frames.count == count)
+                    for frame in frames {
+                        #expect(frame.x >= region.x && frame.y >= region.y,
+                                "underflow for \(kind) count=\(count): \(frame) outside \(region)")
+                        #expect(frame.maxX <= region.maxX && frame.maxY <= region.maxY,
+                                "overflow for \(kind) count=\(count): \(frame.maxX.rawValue) > \(region.maxX.rawValue) or \(frame.maxY.rawValue) > \(region.maxY.rawValue)")
+                    }
+                }
+            }
+        }
+
+        // 2. A tight .cycle that passes validate() MUST succeed in compose() and stay within region.
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let engine = TemplateLayoutEngine(presentation: deck, measure: { _ in 20 })
+        let items = [
+            StructuredItem("Discover"),
+            StructuredItem("Design"),
+            StructuredItem("Build"),
+            StructuredItem("Measure"),
+        ]
+        // Height 160pt -> available 132pt -> 2 rows of 58pt (>= 48pt minimum, 20pt heading fits in 34pt).
+        // Pre-fix compose() expands rowHeight to 64pt -> 144pt + 28pt loopSpace = 172pt > 160pt and throws.
+        let tightCycleRegion = Rect(x: .points(40), y: .points(100), width: .points(640), height: .points(160))
+        try StructuredLayout.validate(kind: .cycle, items: items, in: tightCycleRegion, style: deck.style, engine: engine)
+        let boundary = try StructuredLayout.compose(
+            kind: .cycle, items: items, in: tightCycleRegion, on: slide, style: deck.style, engine: engine
+        )
+        #expect(boundary.explicitFrame == tightCycleRegion)
+        for shape in slide.shapes.all {
+            if let frame = shape.explicitFrame {
+                #expect(frame.x >= tightCycleRegion.x && frame.y >= tightCycleRegion.y)
+                #expect(frame.maxX <= tightCycleRegion.maxX && frame.maxY <= tightCycleRegion.maxY)
+            }
+        }
+    }
 }

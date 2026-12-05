@@ -17,44 +17,76 @@ public enum StructuredLayout {
               region.width > .zero, region.height > .zero else {
             throw LayoutError.cannotFit("Structured content needs 1–12 items and a positive region.")
         }
-        let gap = 16.0 * scale, w = region.width.points, h = region.height.points
-        func rect(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> Rect {
-            Rect(x: region.x + .points(x), y: region.y + .points(y), width: .points(width), height: .points(height))
+        let maxSafePoints = Double(Int.max / EMU.perPoint / 16)
+        let gapPts = 16.0 * scale
+        guard gapPts.isFinite, gapPts < maxSafePoints, 72.0 * scale < maxSafePoints else {
+            throw LayoutError.cannotFit("The template content region is too small for this structure.")
+        }
+        let gapEMU = EMU.points(gapPts).rawValue
+        let regionW = region.width.rawValue
+        let regionH = region.height.rawValue
+        func rect(_ x: Int, _ y: Int, _ width: Int, _ height: Int) -> Rect {
+            Rect(x: region.x + EMU(x), y: region.y + EMU(y), width: EMU(width), height: EMU(height))
         }
         if kind == .cycle {
-            let columns = count == 4 ? 2 : min(3, count), rows = Int(ceil(Double(count) / Double(columns)))
-            let cw = (w - Double(columns - 1) * gap) / Double(columns)
-            let ch = (h - Double(rows - 1) * gap) / Double(rows)
-            guard cw >= 72 * scale, ch >= 48 * scale else {
+            let columns = count == 4 ? 2 : min(3, count)
+            let rows = (count + columns - 1) / columns
+            let totalGapX = (columns - 1) * gapEMU
+            let totalGapY = (rows - 1) * gapEMU
+            guard regionW > totalGapX, regionH > totalGapY else {
+                throw LayoutError.cannotFit("The template content region is too small for this structure.")
+            }
+            let cwEMU = (regionW - totalGapX) / columns
+            let chEMU = (regionH - totalGapY) / rows
+            guard EMU(cwEMU).points >= 72 * scale, EMU(chEMU).points >= 48 * scale else {
                 throw LayoutError.cannotFit("The template content region is too small for this structure.")
             }
             // A serpentine cycle remains legible with long labels and has explicit
             // ordered arrows; circular arrangements otherwise waste text width.
             return (0..<count).map { i in
                 let row = i / columns, col = row % 2 == 0 ? i % columns : columns - 1 - i % columns
-                return rect(Double(col) * (cw + gap), Double(row) * (ch + gap), cw, ch)
+                return rect(col * (cwEMU + gapEMU), row * (chEMU + gapEMU), cwEMU, chEMU)
             }
         }
         if kind == .bands || kind == .pyramid {
-            let ch = (h - Double(count - 1) * gap) / Double(count)
-            let minWidth = kind == .pyramid ? w * (0.55 + 0.45 / Double(count)) : w
-            guard minWidth >= 72 * scale, ch >= 28 * scale else {
+            let totalGapY = (count - 1) * gapEMU
+            guard regionH > totalGapY else {
                 throw LayoutError.cannotFit("The template content region is too small for this structure.")
             }
-            return (0..<count).map { i in
-                let width = kind == .pyramid ? w * (0.55 + 0.45 * Double(i + 1) / Double(count)) : w
-                return rect((w - width) / 2, Double(i) * (ch + gap), width, ch)
+            let chEMU = (regionH - totalGapY) / count
+            func bandWidthEMU(level: Int) -> Int {
+                guard kind == .pyramid else { return regionW }
+                let fraction: Double = 0.55 + 0.45 * Double(level) / Double(count)
+                let floored: Double = (Double(regionW) * fraction).rounded(.down)
+                return max(0, min(regionW, Int(floored)))
+            }
+            let minWidthEMU = bandWidthEMU(level: 1)
+            guard EMU(minWidthEMU).points >= 72 * scale, EMU(chEMU).points >= 28 * scale else {
+                throw LayoutError.cannotFit("The template content region is too small for this structure.")
+            }
+            return (0..<count).map { i -> Rect in
+                let widthEMU = bandWidthEMU(level: i + 1)
+                let xOffset = (regionW - widthEMU) / 2
+                let yOffset = i * (chEMU + gapEMU)
+                return rect(xOffset, yOffset, widthEMU, chEMU)
             }
         }
         let columns = kind == .quadrant ? 2 : min(count, count > 4 ? 3 : count)
-        let rows = Int(ceil(Double(count) / Double(columns)))
-        let cw = (w - Double(columns - 1) * gap) / Double(columns)
-        let ch = (h - Double(rows - 1) * gap) / Double(rows)
-        guard cw >= 72 * scale, ch >= 48 * scale else { throw LayoutError.cannotFit("The template content region is too small for this structure.") }
+        let rows = (count + columns - 1) / columns
+        let totalGapX = (columns - 1) * gapEMU
+        let totalGapY = (rows - 1) * gapEMU
+        guard regionW > totalGapX, regionH > totalGapY else {
+            throw LayoutError.cannotFit("The template content region is too small for this structure.")
+        }
+        let cwEMU = (regionW - totalGapX) / columns
+        let chEMU = (regionH - totalGapY) / rows
+        guard EMU(cwEMU).points >= 72 * scale, EMU(chEMU).points >= 48 * scale else {
+            throw LayoutError.cannotFit("The template content region is too small for this structure.")
+        }
         return (0..<count).map { i in
             let row = i / columns
             let col = [.process, .timeline].contains(kind) && row % 2 == 1 ? columns - 1 - i % columns : i % columns
-            return rect(Double(col) * (cw + gap), Double(row) * (ch + gap), cw, ch)
+            return rect(col * (cwEMU + gapEMU), row * (chEMU + gapEMU), cwEMU, chEMU)
         }
     }
 
@@ -63,11 +95,23 @@ public enum StructuredLayout {
         _ = try preflight(kind: kind, items: items, in: region, style: style, engine: engine)
     }
 
+    private struct PreflightPlan {
+        let typography: [(Double, Double, Double)]
+        let cells: [Rect]
+        let availableRegion: Rect
+        let loopSpace: EMU
+    }
+
     private static func preflight(kind: StructuredKind, items: [StructuredItem], in region: Rect,
-                                  style: DeckStyle, engine: TemplateLayoutEngine) throws -> [(Double, Double, Double)] {
+                                  style: DeckStyle, engine: TemplateLayoutEngine) throws -> PreflightPlan {
         let scale = engine.objectScale
+        let maxSafePoints = Double(Int.max / EMU.perPoint / 16)
+        guard scale.isFinite, scale > 0, 28.0 * scale < maxSafePoints else {
+            throw LayoutError.cannotFit("Structured content needs 1–12 items and a positive region.")
+        }
+        let loopSpace = kind == .cycle ? EMU.points(28 * scale) : .zero
         let availableRegion = Rect(x: region.x, y: region.y, width: region.width,
-            height: region.height - .points(kind == .cycle ? 28 * scale : 0))
+            height: region.height - loopSpace)
         let cells = try frames(kind: kind, count: items.count, in: availableRegion, scale: scale)
         // Preflight all text before mutating the slide. No truncation or silent
         // fallback to paragraphs when a semantic structure cannot fit.
@@ -86,25 +130,41 @@ public enum StructuredLayout {
             guard width > 0, hh + dh <= available else { throw LayoutError.cannotFit("Structured item ‘\(item.heading)’ needs a roomier template layout.") }
             typography.append((hs.sizePt, hh, dh))
         }
-        return typography
+        return PreflightPlan(typography: typography, cells: cells, availableRegion: availableRegion, loopSpace: loopSpace)
     }
 
     @discardableResult
     public static func compose(kind: StructuredKind, items: [StructuredItem], in region: Rect,
                                on slide: Slide, style: DeckStyle, engine: TemplateLayoutEngine) throws -> Shape {
         let scale = engine.objectScale
-        let typography = try preflight(kind: kind, items: items, in: region, style: style, engine: engine)
-        let originalCells = try frames(kind: kind, count: items.count, in: region, scale: scale)
-        let rows = Set(originalCells.map { $0.y.points }).count
+        let planned = try preflight(kind: kind, items: items, in: region, style: style, engine: engine)
+        let typography = planned.typography
+        let rows = Set(planned.cells.map(\.y)).count
         let rowHeight = max(64 * scale, typography.map { $0.1 + $0.2 + 24 * scale }.max() ?? 64 * scale)
-        let compactHeight = min(region.height.points, rowHeight * Double(rows) + 16 * scale * Double(rows - 1))
-        let loopSpace = kind == .cycle ? 28.0 * scale : 0
-        guard compactHeight + loopSpace <= region.height.points else {
-            throw LayoutError.cannotFit("The cycle needs space for its return path.")
+        let gapEMU = EMU.points(16 * scale).rawValue
+        let availableHeightEMU = planned.availableRegion.height.rawValue
+        let compactHeightEMU: EMU
+        if rowHeight.isFinite, rowHeight < planned.availableRegion.height.points {
+            let rowHeightEMU = Int(ceil(rowHeight * Double(EMU.perPoint)))
+            let (rowsHeight, rowsOverflow) = rowHeightEMU.multipliedReportingOverflow(by: rows)
+            let totalGapY = (rows - 1) * gapEMU
+            let (desiredRaw, addOverflow) = rowsHeight.addingReportingOverflow(totalGapY)
+            if !rowsOverflow, !addOverflow, desiredRaw < availableHeightEMU {
+                compactHeightEMU = EMU(desiredRaw)
+            } else {
+                compactHeightEMU = planned.availableRegion.height
+            }
+        } else {
+            compactHeightEMU = planned.availableRegion.height
         }
-        let compact = Rect(x: region.x, y: region.y + .points((region.height.points - compactHeight - loopSpace) / 2),
-                           width: region.width, height: .points(compactHeight))
-        let cells = try frames(kind: kind, count: items.count, in: compact, scale: scale)
+        let yOffset = EMU((availableHeightEMU - compactHeightEMU.rawValue) / 2)
+        let compact = Rect(x: region.x, y: region.y + yOffset, width: region.width, height: compactHeightEMU)
+        let cells: [Rect]
+        if compact == planned.availableRegion {
+            cells = planned.cells
+        } else {
+            cells = try frames(kind: kind, count: items.count, in: compact, scale: scale)
+        }
         let boundary = try slide.shapes.addShape(.rectangle, frame: region, fill: .none)
         for (i, pair) in zip(items, cells).enumerated() {
             let (item, cell) = pair, (size, hh, dh) = typography[i]
@@ -147,8 +207,10 @@ public enum StructuredLayout {
         if kind == .cycle {
             var local = style
             local.type = local.type.overriding(.body) { $0.sizePt = 14 * scale }
+            let labelGap = EMU.points(6 * scale)
+            let labelHeight = max(.zero, planned.loopSpace - labelGap)
             let labelShape = try slide.shapes.addText("Repeat cycle",
-                in: Rect(x: compact.x, y: compact.maxY + .points(6 * scale), width: compact.width, height: .points(22 * scale)),
+                in: Rect(x: compact.x, y: compact.maxY + labelGap, width: compact.width, height: labelHeight),
                 role: .body, style: local, align: .center)
             labelShape.textFrame?.setMargins(left: .zero, top: .zero, right: .zero, bottom: .zero)
         }
