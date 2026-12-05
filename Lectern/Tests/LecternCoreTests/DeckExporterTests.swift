@@ -88,4 +88,44 @@ import Rostrum
         #expect(plainOutcome.directory.standardizedFileURL.deletingLastPathComponent().path == plainParent.standardizedFileURL.path)
         #expect(plainOutcome.directory.lastPathComponent == "Plain")
     }
+
+    @Test func extensionOnlyDotNamesAndRootPathsFallBackToDeck() throws {
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/.pptx")) == "Deck")
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/tmp/.pptx")) == "Deck")
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/tmp/.potx")) == "Deck")
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/tmp/.ppsx")) == "Deck")
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/tmp/.pptm")) == "Deck")
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/")) == "Deck")
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/tmp/.hidden.pptx")) == "hidden")
+        #expect(DeckExporter.folderName(for: URL(fileURLWithPath: "/tmp/.hidden")) == "hidden")
+
+        let root = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let parent = root.appendingPathComponent("exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        try slide.addComment("Check Q2 numbers", author: "Ada")
+        _ = try slide.shapes.addChart(
+            .line,
+            data: ChartData(categories: ["Q1", "Q2"], name: "ARR", values: [12, 18]),
+            frame: Rect(x: .inches(1), y: .inches(1), width: .inches(5), height: .inches(3))
+        )
+        try deck.setSections([("Overview", 0)])
+
+        let deckURL = root.appendingPathComponent(".pptx")
+        try deck.serializedData().write(to: deckURL)
+        let outcome = try DeckExporter.export(deckAt: deckURL, into: parent)
+        #expect(outcome.directory.lastPathComponent == "Deck")
+        #expect(outcome.markdownFile.lastPathComponent == "Deck.md")
+        #expect(outcome.chartsWritten == 1)
+        #expect(outcome.warnings.isEmpty)
+        let markdown = try String(contentsOf: outcome.markdownFile, encoding: .utf8)
+        #expect(markdown.contains("## Sections"))
+        #expect(markdown.contains("Overview"))
+        #expect(markdown.contains("## Slide 1 comments"))
+        #expect(markdown.contains("Check Q2 numbers"))
+        #expect(FileManager.default.fileExists(atPath: outcome.directory.appendingPathComponent("slide-01/chart-1.csv").path))
+    }
 }
