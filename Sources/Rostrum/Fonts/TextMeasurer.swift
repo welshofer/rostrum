@@ -222,11 +222,13 @@ extension TextFrame {
             return Autofit(fontScale: 100, lineSpacingReduction: 0, fits: layout.fits && !unverifiedReduction)
         }
         var result = Autofit(fontScale: 25, lineSpacingReduction: 20, fits: false)
+        let preparation = RichTextLayout.Preparation()
         for step in TextMeasurer.autofitLadder {
             let layout = RichTextLayout(textBody: txBody, width: width, height: height,
                 fonts: fonts, fallbackMetrics: fallbackMetrics, theme: theme,
                 inheritedStyles: inheritedStyles, defaultPointSize: defaultPointSize,
-                lineSpacing: lineSpacing, fontScale: step.scale, lineSpacingReduction: step.reduction, maxLines: 64)
+                lineSpacing: lineSpacing, fontScale: step.scale, lineSpacingReduction: step.reduction,
+                maxLines: 64, preparation: preparation)
             if layout.fits {
                 result = Autofit(fontScale: step.scale, lineSpacingReduction: step.reduction, fits: true)
                 break

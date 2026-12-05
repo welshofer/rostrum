@@ -273,8 +273,15 @@ public struct TextShaper: Sendable {
                 }
                 if let replacement, let last = matched.last {
                     let range = first.scalarRange.lowerBound..<glyphs[last].scalarRange.upperBound
-                    next.append(ShapedGlyph(glyphID: replacement, scalarRange: range,
-                        advance: Double(metrics.advance(ofGlyph: replacement)) * scale,
+                    let glyphID: Int
+                    if replacement >= 0 && replacement < metrics.glyphCount {
+                        glyphID = replacement
+                    } else {
+                        diagnostics.append(.unsupportedLayoutFeature("Latin ligature substitution references an out-of-range glyph"))
+                        glyphID = 0
+                    }
+                    next.append(ShapedGlyph(glyphID: glyphID, scalarRange: range,
+                        advance: Double(metrics.advance(ofGlyph: glyphID)) * scale,
                         xOffset: 0, yOffset: 0, bidiLevel: first.bidiLevel))
                     // Preserve skipped glyphs; their source belongs to the merged
                     // ligature cluster even though they were not substituted.

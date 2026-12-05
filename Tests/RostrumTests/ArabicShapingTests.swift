@@ -200,4 +200,32 @@ import Testing
             #expect(!rejected.diagnostics.isEmpty)
         }
     }
+
+    @Test func longContextualRunsStayWithinBudgetAndPreserveNestedLigatureTracking() throws {
+        let metrics = try FontMetrics(contentsOf: fixture.appendingPathComponent("ArabicContexts.ttf"))
+        let shaper = TextShaper(metrics)
+        let spaceGlyph = metrics.glyphID(for: " ".unicodeScalars.first!)
+
+        // Contextual single substitution repeated across a long paragraph:
+        // linear locate() + unconditional surviving-origin scans exhaust the O(N) budget quadratically.
+        let singleSample = shaper.shape("ابتث", pointSize: Double(metrics.unitsPerEm), direction: .rightToLeft)
+        #expect(singleSample.isSupported)
+        let longSingleText = Array(repeating: "ابتث", count: 160).joined(separator: "\u{200C}")
+        let longSingle = shaper.shape(longSingleText, pointSize: Double(metrics.unitsPerEm), direction: .rightToLeft)
+        #expect(longSingle.isSupported, "\(longSingle.diagnostics)")
+        let expectedSingleGlyphs = Array(repeating: singleSample.glyphs.map(\.glyphID), count: 160)
+            .joined(separator: [spaceGlyph])
+        #expect(longSingle.glyphs.map(\.glyphID) == Array(expectedSingleGlyphs))
+
+        // Contextual ligature repeated across a long paragraph:
+        // verifies surviving-origin compaction when glyphs.count shrinks inside a context rule.
+        let ligatureSample = shaper.shape("اةتثج", pointSize: Double(metrics.unitsPerEm), direction: .rightToLeft)
+        #expect(ligatureSample.isSupported)
+        let longLigatureText = Array(repeating: "اةتثج", count: 140).joined(separator: "\u{200C}")
+        let longLigature = shaper.shape(longLigatureText, pointSize: Double(metrics.unitsPerEm), direction: .rightToLeft)
+        #expect(longLigature.isSupported, "\(longLigature.diagnostics)")
+        let expectedLigatureGlyphs = Array(repeating: ligatureSample.glyphs.map(\.glyphID), count: 140)
+            .joined(separator: [spaceGlyph])
+        #expect(longLigature.glyphs.map(\.glyphID) == Array(expectedLigatureGlyphs))
+    }
 }

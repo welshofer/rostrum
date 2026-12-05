@@ -176,9 +176,13 @@ struct ArabicTextShaper {
             return nil
         }
         mutating func locate(_ origin: Int) throws -> Int? {
-            for i in glyphs.indices {
-                try spend(glyphs[i].origins.count)
-                if glyphs[i].origins.first == origin { return i }
+            var low = 0, high = glyphs.count
+            while low < high {
+                try spend()
+                let mid = low + (high - low) / 2
+                let candidate = glyphs[mid].origins[0]
+                if candidate == origin { return mid }
+                if candidate < origin { low = mid + 1 } else { high = mid }
             }
             return nil
         }
@@ -254,10 +258,13 @@ struct ArabicTextShaper {
                             // earlier ligatures remove consumed component slots.
                             guard record.sequence < origins.count,
                                   let target = try locate(origins[record.sequence]) else { continue }
+                            let countBefore = glyphs.count
                             _ = try apply(record.lookup, at: target, depth: depth + 1)
-                            var surviving: [Int] = []
-                            for origin in origins where try locate(origin) != nil { surviving.append(origin) }
-                            origins = surviving
+                            if glyphs.count != countBefore {
+                                var surviving: [Int] = []
+                                for origin in origins where try locate(origin) != nil { surviving.append(origin) }
+                                origins = surviving
+                            }
                         }
                         if let last = origins.last, let end = try locate(last) { return end + 1 }
                         return position + 1
