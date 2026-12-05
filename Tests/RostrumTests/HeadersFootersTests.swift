@@ -80,4 +80,66 @@ import Testing
         b += be32(0); b += Array("IEND".utf8); b += be32(0)
         return Data(b)
     }
+
+    @Test func slideNumbersDisplayIndexFieldGuidsAreUniqueAndBackdropResolvesThemeAndInheritedFills() throws {
+        // 1. showSlideNumbers displays 1-based slide index on each slide (including with from: 1).
+        let deck = try Presentation()
+        try deck.titleSlide("Slide 1")
+        try deck.bulletSlide("Slide 2", ["a"])
+        try deck.bulletSlide("Slide 3", ["b"])
+        try deck.showSlideNumbers(from: 1)
+        let texts1 = descendants(try deck.slides[1].part.dom())
+            .filter { $0.name == "a:fld" && $0[attribute: "type"] == "slidenum" }
+            .map(\.textContent)
+        let texts2 = descendants(try deck.slides[2].part.dom())
+            .filter { $0.name == "a:fld" && $0[attribute: "type"] == "slidenum" }
+            .map(\.textContent)
+        #expect(texts1 == ["2"], "slide index 1 must display '2'")
+        #expect(texts2 == ["3"], "slide index 2 must display '3'")
+
+        // 2. Repeated field boxes on the same slide must generate strictly unique a:fld@id GUIDs.
+        try deck.showSlideNumbers(from: 1)
+        let fieldIDs = descendants(try deck.slides[1].part.dom())
+            .filter { $0.name == "a:fld" }
+            .compactMap { $0[attribute: "id"]?.uppercased() }
+        #expect(fieldIDs.count == 2)
+        #expect(Set(fieldIDs).count == 2, "repeated a:fld elements must not share duplicate GUIDs")
+
+        // 3. Slide.backdrop resolves a:schemeClr, p:bgRef, and layout-inherited solid/picture backgrounds.
+        let themed = try Presentation()
+        themed.applyDesign(Design.parse(
+            "## Palette\n- Background: #FFFFFF\n- Text: #111111\n- Accent 1: #12263A"))
+        let s = themed.style
+
+        // 3a. Slide-level a:schemeClr (dk1 = #111111).
+        let schemeSlide = try themed.slides.add()
+        let schemeCSld = try #require(schemeSlide.part.dom().firstChild(named: "p:cSld"))
+        schemeCSld.insertChild(try XML.parse(Data(
+            "<p:bg><p:bgPr><a:solidFill><a:schemeClr val=\"dk1\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>".utf8
+        )), beforeAnyOf: ["p:spTree"])
+        schemeSlide.part.markDirty()
+        #expect(themed.furnitureColor(on: schemeSlide, style: s).contrastRatio(with: Color("111111")) >= 4.5)
+
+        // 3b. Slide-level p:bgRef referencing accent1 (#12263A).
+        let refSlide = try themed.slides.add()
+        let refCSld = try #require(refSlide.part.dom().firstChild(named: "p:cSld"))
+        refCSld.insertChild(try XML.parse(Data(
+            "<p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"accent1\"/></p:bgRef></p:bg>".utf8
+        )), beforeAnyOf: ["p:spTree"])
+        refSlide.part.markDirty()
+        #expect(themed.furnitureColor(on: refSlide, style: s).contrastRatio(with: Color("12263A")) >= 4.5)
+
+        // 3c. Inherited layout dark solid background (no slide-level p:bg).
+        let inheritedSlide = try themed.slides.add()
+        let layoutRel = try #require(inheritedSlide.part.rels.first(ofType: RelType.slideLayout))
+        let layoutPart = try themed.package.part(
+            at: PackURI.resolve(target: layoutRel.target, relativeTo: inheritedSlide.part.uri.baseURI))
+        let layoutCSld = try #require(layoutPart.dom().firstChild(named: "p:cSld"))
+        layoutCSld.removeChildren(named: "p:bg")
+        layoutCSld.insertChild(try XML.parse(Data(
+            "<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"0D1B2A\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>".utf8
+        )), beforeAnyOf: ["p:spTree"])
+        layoutPart.markDirty()
+        #expect(themed.furnitureColor(on: inheritedSlide, style: s).contrastRatio(with: Color("0D1B2A")) >= 4.5)
+    }
 }

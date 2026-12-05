@@ -210,4 +210,72 @@ import Testing
         #expect(!(d.headingFont ?? "").contains("\""))
     }
 
+    @Test func applyDesignPrioritizesBackgroundOverSurfaceAndExcludesFinalTextFromAccents() throws {
+        // 1. Explicit background must win .lt1 over alphabetically later surface (surface lands on .lt2).
+        let surfaceDeck = try Presentation()
+        surfaceDeck.applyDesign(Design.parse("""
+        ## Palette
+        - Background: #FFFFFF
+        - Surface: #F2F4F7
+        - Text: #1F2937
+        - Brand Teal: #18A999
+        """))
+        #expect(surfaceDeck.theme.color(.lt1) == Color("FFFFFF"), "background must take precedence over surface for .lt1")
+        #expect(surfaceDeck.theme.color(.lt2) == Color("F2F4F7"), "surface should fall back to .lt2 when background sets .lt1")
+        #expect(surfaceDeck.theme.accent(1) == Color("18A999"))
+
+        // Surface alone still populates .lt1 when no explicit background/bg/page role exists.
+        let surfaceOnlyDeck = try Presentation()
+        surfaceOnlyDeck.applyDesign(Design.parse("""
+        ## Palette
+        - Surface: #F2F4F7
+        - Text: #1F2937
+        """))
+        #expect(surfaceOnlyDeck.theme.color(.lt1) == Color("F2F4F7"))
+
+        // 2. Explicit text color must not leak into accent1 when a darker brand color exists.
+        let explicitTextDeck = try Presentation()
+        explicitTextDeck.applyDesign(Design.parse("""
+        ## Palette
+        - Background: #FFFFFF
+        - Text: #22303F
+        - Brand Deep: #0A1420
+        """))
+        #expect(explicitTextDeck.theme.color(.dk1) == Color("22303F"))
+        #expect(explicitTextDeck.theme.accent(1) == Color("0A1420"), "explicit text must not leak into accent1")
+
+        // 3. Contrast-guarded .dk1 replacement (#FFFFFF) and original explicit ink (#444444) must not leak into accent1.
+        let darkGuardDeck = try Presentation()
+        var darkDesign = Design()
+        darkDesign.themeMode = "dark"
+        darkDesign.palette = [Color("444444"), Color("FFFFFF"), Color("FF5500"), Color("0A0A0A")]
+        darkDesign.colors = ["background": Color("0A0A0A"), "ink": Color("444444")]
+        darkGuardDeck.applyDesign(darkDesign)
+        #expect(darkGuardDeck.theme.color(.lt1) == Color("0A0A0A"))
+        let chosenText = try #require(darkGuardDeck.theme.color(.dk1))
+        #expect(chosenText == Color("FFFFFF"))
+        #expect(Design.contrastRatio(chosenText, Color("0A0A0A")) >= 4.5)
+        #expect(darkGuardDeck.theme.accent(1) != chosenText, "contrast-guarded .dk1 must not leak into accent1")
+        #expect(darkGuardDeck.theme.accent(1) != Color("444444"), "explicit ink must not leak into accent1")
+        #expect(darkGuardDeck.theme.accent(1) == Color("FF5500"))
+
+        // 4. Elevated surface (contrast >= 1.3 against dark bg) and secondary explicit text alias (ink alongside text)
+        //    must never leak into accent1 or accent2 even when brand tokens sort after "surface"/"ink".
+        let darkSurfaceDeck = try Presentation()
+        darkSurfaceDeck.applyDesign(Design.parse("""
+        ## Palette
+        - Background: #020617
+        - Surface: #1E293B
+        - Text: #F8FAFC
+        - Ink: #CBD5E1
+        - Violet: #8B5CF6
+        """))
+        #expect(darkSurfaceDeck.theme.color(.lt1) == Color("020617"))
+        #expect(darkSurfaceDeck.theme.color(.lt2) == Color("1E293B"))
+        #expect(darkSurfaceDeck.theme.color(.dk1) == Color("F8FAFC"))
+        #expect(darkSurfaceDeck.theme.accent(1) == Color("8B5CF6"), "surface/ink must not leak into accent1")
+        #expect(darkSurfaceDeck.theme.accent(2) != Color("1E293B"), "surface must not leak into accent2")
+        #expect(darkSurfaceDeck.theme.accent(2) != Color("CBD5E1"), "secondary ink alias must not leak into accent2")
+    }
+
 }

@@ -50,6 +50,14 @@ public struct TypeScale: Sendable, Equatable {
         copy[role] = style
         return TypeScale(copy)
     }
+
+    mutating func updateAll(_ mutate: (TypeRole, inout TextStyle) -> Void) {
+        for role in TypeRole.allCases {
+            guard var style = styles[role] else { continue }
+            mutate(role, &style)
+            styles[role] = style
+        }
+    }
 }
 
 /// A named EMU scale (spacing or corner-radius). Built-in defaults overlaid by
@@ -206,17 +214,64 @@ public struct DeckStyle: Sendable, Equatable {
 
     // MARK: - Overrides (value semantics)
 
+    private static let headingFontRoles: Set<TypeRole> = [.display, .title, .heading, .stat, .quote]
+    private static let inkColorRoles: Set<TypeRole> = [.display, .title, .heading, .body, .quote]
+    private static let mutedInkColorRoles: Set<TypeRole> = [.subhead, .caption]
+    private static let emphasisColorRoles: Set<TypeRole> = [.kicker, .stat]
+
     public func with(background: Color? = nil, ink: Color? = nil, accents: [Color]? = nil,
                      headingFont: String? = nil, bodyFont: String? = nil,
                      margin: EMU? = nil, gutter: EMU? = nil) -> DeckStyle {
         var c = self
-        if let background { c.background = background; c.isDark = background.relativeLuminance < 0.5 }
+        let oldHeadingFont = headingFont != nil ? self.headingFont : nil
+        let oldBodyFont = bodyFont != nil ? self.bodyFont : nil
+        let colorsChanged = background != nil || ink != nil || accents != nil
+        let oldInk = self.ink
+        let oldMutedInk = self.mutedInk
+        let oldEmphasis = colorsChanged
+            ? DeckStyle.legibleEmphasis(accent(1), on: self.background, ink: self.ink)
+            : nil
+
+        if let background {
+            c.background = background
+            c.isDark = background.relativeLuminance < 0.5
+            c.surface = c.isDark ? background.lighten(0.08) : background
+        }
         if let ink { c.ink = ink }
+        if background != nil || ink != nil {
+            c.mutedInk = DeckStyle.legibleMuted(c.ink, on: c.background)
+        }
         if let accents { c.accents = accents }
         if let headingFont { c.headingFont = headingFont }
         if let bodyFont { c.bodyFont = bodyFont }
         if let margin { c.margin = margin }
         if let gutter { c.gutter = gutter }
+
+        if oldHeadingFont != nil || oldBodyFont != nil || colorsChanged {
+            let newEmphasis = colorsChanged
+                ? DeckStyle.legibleEmphasis(c.accent(1), on: c.background, ink: c.ink)
+                : nil
+            c.type.updateAll { role, style in
+                if let headingFont, let oldHeadingFont,
+                   Self.headingFontRoles.contains(role), style.font == oldHeadingFont {
+                    style.font = headingFont
+                }
+                if let bodyFont, let oldBodyFont,
+                   !Self.headingFontRoles.contains(role), style.font == oldBodyFont {
+                    style.font = bodyFont
+                }
+                if colorsChanged {
+                    if Self.inkColorRoles.contains(role), style.color == oldInk {
+                        style.color = c.ink
+                    } else if Self.mutedInkColorRoles.contains(role), style.color == oldMutedInk {
+                        style.color = c.mutedInk
+                    } else if Self.emphasisColorRoles.contains(role),
+                              let oldEmphasis, let newEmphasis, style.color == oldEmphasis {
+                        style.color = newEmphasis
+                    }
+                }
+            }
+        }
         return c
     }
 
