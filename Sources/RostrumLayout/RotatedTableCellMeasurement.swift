@@ -24,9 +24,14 @@ struct RotatedTableCellMeasurement {
         var result: [TableLayoutIssue] = []
         if geometry.truncated || geometry.lines.count > 64 { result.append(.lineLimit) }
         if geometry.usedEmergencyLineBreak { result.append(.wordSplit) }
-        if !geometry.fits || input.insets.top + input.insets.bottom >= width.points
-            || input.insets.left + input.insets.right >= height.points {
+        let blockAvailable = width.points - input.insets.top - input.insets.bottom
+        if !(blockAvailable > 0) || !geometry.contentHeight.isFinite
+            || geometry.contentHeight > blockAvailable + 0.01 {
             result.append(.horizontalOverflow)
+        }
+        let inlineAvailable = height.points - input.insets.left - input.insets.right
+        if !(inlineAvailable > 0) || geometry.overflowsWidth {
+            result.append(.heightLimit)
         }
         return result
     }

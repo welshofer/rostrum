@@ -66,6 +66,84 @@ struct LecternIRTests {
         }
     }
 
+    @Test("double-encoded sections decode and nested errors inside double-encoded slides preserve path and underlyingError")
+    func doubleEncodedSectionsAndNestedSlideErrorsPreserveDetails() throws {
+        // 1. Double-encoded `sections` rescues into `[IRSection]` instead of dropping to `nil`.
+        let doubleSectionsJSON = #"{"meta": {"title": "Q3"}, "sections": "[{\"id\": \"sec-1\", \"title\": \"Intro\", \"slideIds\": [\"s1\"]}]", "slides": [{"id": "s1", "layout": "title"}]}"#
+        let deck = try JSONDecoder().decode(DeckIR.self, from: Data(doubleSectionsJSON.utf8))
+        #expect(deck.sections == [IRSection(id: "sec-1", title: "Intro", slideIds: ["s1"])])
+
+        // Tolerant fallback: null or unrecoverable `sections` still decode as nil.
+        let nullSectionsJSON = #"{"meta": {"title": "Q3"}, "sections": null, "slides": [{"id": "s1", "layout": "title"}]}"#
+        #expect(try JSONDecoder().decode(DeckIR.self, from: Data(nullSectionsJSON.utf8)).sections == nil)
+        let garbageSectionsJSON = #"{"meta": {"title": "Q3"}, "sections": "not json", "slides": [{"id": "s1", "layout": "title"}]}"#
+        #expect(try JSONDecoder().decode(DeckIR.self, from: Data(garbageSectionsJSON.utf8)).sections == nil)
+
+        // 2. Missing required key inside double-encoded `slides` preserves field name, path, and underlyingError.
+        let missingLayoutJSON = #"{"meta": {"title": "Q3"}, "slides": "[{\"id\": \"s1\"}]"}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(missingLayoutJSON.utf8))
+            Issue.record("expected DecodingError.dataCorrupted for missing layout in double-encoded slides")
+        } catch let DecodingError.dataCorrupted(context) {
+            #expect(context.debugDescription.contains("layout"))
+            #expect(context.debugDescription.contains("[0]"))
+            #expect(context.debugDescription.contains("real JSON array"))
+            if case let DecodingError.keyNotFound(missingKey, _)? = context.underlyingError {
+                #expect(missingKey.stringValue == "layout")
+            } else {
+                Issue.record("expected underlyingError DecodingError.keyNotFound(layout), got \(String(describing: context.underlyingError))")
+            }
+        } catch {
+            Issue.record("expected DecodingError.dataCorrupted, got \(error)")
+        }
+
+        // 3. Wrong nested field type inside double-encoded `slides` preserves nested path and underlyingError.
+        let wrongBodyJSON = #"{"meta": {"title": "Q3"}, "slides": "[{\"id\": \"s1\", \"layout\": \"title\", \"body\": 42}]"}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(wrongBodyJSON.utf8))
+            Issue.record("expected DecodingError.dataCorrupted for wrong body type in double-encoded slides")
+        } catch let DecodingError.dataCorrupted(context) {
+            #expect(context.debugDescription.contains("[0].body"))
+            #expect(context.debugDescription.contains("real JSON array"))
+            if case DecodingError.typeMismatch? = context.underlyingError {
+                // expected
+            } else {
+                Issue.record("expected underlyingError DecodingError.typeMismatch, got \(String(describing: context.underlyingError))")
+            }
+        } catch {
+            Issue.record("expected DecodingError.dataCorrupted, got \(error)")
+        }
+
+        // 4. Null value for non-optional field inside double-encoded `slides` preserves nested path and valueNotFound underlyingError.
+        let nullIdJSON = #"{"meta": {"title": "Q3"}, "slides": "[{\"id\": null, \"layout\": \"title\"}]"}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(nullIdJSON.utf8))
+            Issue.record("expected DecodingError.dataCorrupted for null slide id in double-encoded slides")
+        } catch let DecodingError.dataCorrupted(context) {
+            #expect(context.debugDescription.contains("[0].id"))
+            #expect(context.debugDescription.contains("real JSON array"))
+            if case DecodingError.valueNotFound? = context.underlyingError {
+                // expected
+            } else {
+                Issue.record("expected underlyingError DecodingError.valueNotFound, got \(String(describing: context.underlyingError))")
+            }
+        } catch {
+            Issue.record("expected DecodingError.dataCorrupted, got \(error)")
+        }
+
+        // 5. Malformed stringified JSON still carries both 'real JSON array' hint and non-nil underlyingError.
+        let malformedStringJSON = #"{"meta": {"title": "Q3"}, "slides": "[{\"id\": bad}]"}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(malformedStringJSON.utf8))
+            Issue.record("expected DecodingError.dataCorrupted for malformed stringified slides")
+        } catch let DecodingError.dataCorrupted(context) {
+            #expect(context.debugDescription.contains("real JSON array"))
+            #expect(context.underlyingError != nil)
+        } catch {
+            Issue.record("expected DecodingError.dataCorrupted, got \(error)")
+        }
+    }
+
     @Test("every known layout name round-trips")
     func vocabulary() {
         for kind in SlideLayoutKind.knownCases { #expect(SlideLayoutKind(kind.name) == kind) }

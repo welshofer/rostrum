@@ -34,7 +34,11 @@ public struct DeckIR: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.irVersion = (try? c.decodeIfPresent(String.self, forKey: .irVersion)) ?? DeckIR.currentVersion
         self.meta = try c.decode(Meta.self, forKey: .meta)
-        self.sections = (try? c.decodeIfPresent([IRSection].self, forKey: .sections)) ?? nil
+        if c.contains(.sections), (try? c.decodeNil(forKey: .sections)) != true {
+            self.sections = try? c.decodeArray([IRSection].self, forKey: .sections)
+        } else {
+            self.sections = nil
+        }
         self.slides = try c.decodeArray([IRSlide].self, forKey: .slides)
     }
 }
@@ -68,23 +72,43 @@ public extension KeyedDecodingContainer {
         do {
             return try JSONDecoder().decode([T].self, from: data)
         } catch {
-            // Keep the underlying error attached: the line and column live in
-            // its debug description, and that is the only part a repair
+            // Keep the underlying error attached: the line and column or nested
+            // schema path live inside it, and that is the only part a repair
             // attempt can actually act on.
-            // Foundation nests it: the DecodingError says only "not valid
-            // JSON", and the line and column are in the error underneath it.
-            var detail = (error as NSError).userInfo["NSDebugDescription"] as? String
-            if case let DecodingError.dataCorrupted(inner) = error,
-               let deeper = (inner.underlyingError as NSError?)?
-                   .userInfo["NSDebugDescription"] as? String {
-                detail = deeper
+            func formatPath(_ path: [any CodingKey]) -> String {
+                path.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+            }
+            let summary: String
+            switch error {
+            case let DecodingError.keyNotFound(missing, ctx):
+                let path = formatPath(ctx.codingPath)
+                let location = path.isEmpty ? "" : "at \(path): "
+                summary = "decoding failed — \(location)missing required key '\(missing.stringValue)' (\(ctx.debugDescription))"
+            case let DecodingError.typeMismatch(expected, ctx):
+                let path = formatPath(ctx.codingPath)
+                let location = path.isEmpty ? "" : "at \(path): "
+                summary = "decoding failed — \(location)type mismatch expecting \(expected) (\(ctx.debugDescription))"
+            case let DecodingError.valueNotFound(expected, ctx):
+                let path = formatPath(ctx.codingPath)
+                let location = path.isEmpty ? "" : "at \(path): "
+                summary = "decoding failed — \(location)null value where \(expected) was expected (\(ctx.debugDescription))"
+            case let DecodingError.dataCorrupted(ctx):
+                // Foundation nests syntax errors: the DecodingError says only "not valid
+                // JSON", and the line and column are in the error underneath it.
+                let deeper = (ctx.underlyingError as NSError?)?.userInfo["NSDebugDescription"] as? String
+                let detail = deeper ?? (!ctx.debugDescription.isEmpty ? ctx.debugDescription : nil)
+                let path = formatPath(ctx.codingPath)
+                let location = path.isEmpty ? "" : " at \(path)"
+                summary = "that JSON is malformed\(location)" + (detail.map { " — \($0)" } ?? "")
+            default:
+                let detail = (error as NSError).userInfo["NSDebugDescription"] as? String
+                summary = "that JSON is malformed" + (detail.map { " — \($0)" } ?? "")
             }
             throw DecodingError.dataCorrupted(DecodingError.Context(
                 codingPath: codingPath + [key],
-                debugDescription: "was sent as a string containing JSON, and that JSON is "
-                    + "malformed" + (detail.map { " — \($0)" } ?? "")
+                debugDescription: "was sent as a string containing JSON, and \(summary)"
                     + ". Send it as a real JSON array, not a quoted string.",
-                underlyingError: nil))
+                underlyingError: error))
         }
     }
 }

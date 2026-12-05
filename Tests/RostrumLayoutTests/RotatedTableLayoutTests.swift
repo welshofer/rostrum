@@ -129,6 +129,45 @@ import Testing
         #expect(!many.fits && many.cells[1].issues.contains(.lineLimit))
     }
 
+    @Test func rotatedCellIssuesSeparateColumnWidthOverflowFromRowHeightAndLineLimit() throws {
+        // (a) >65 lines (truncating at maxLines: 65) in a wide column must report only .lineLimit, never spurious .horizontalOverflow.
+        let manyLines = Array(repeating: "Break", count: 66).joined(separator: "\n")
+        let (deck, table) = try fixture([[manyLines], ["Unwrapped rotated label"], ["Narrow"]])
+        for row in 0..<3 { try table.cell(row, 0).textDirection = .vertical }
+        try table.cell(1, 0).tc.firstChild(named: "a:txBody")?.firstChild(named: "a:bodyPr")?[attribute: "wrap"] = "none"
+        let engine = TableLayoutEngine(presentation: deck)
+        let widePlan = try engine.plan(table, columnWidths: [.points(3000)])
+        #expect(!widePlan.fits)
+        #expect(widePlan.cells[0].issues == [.lineLimit])
+
+        // (b) wrap="none" exceeding physical row height in a wide column reports .heightLimit, not .horizontalOverflow.
+        var source = try TableLayoutSource(table: table, theme: deck.theme)
+        let unwrappedInput = try #require(TableCellInput.resolve(source: &source, row: 1, column: 0, pagination: false).first)
+        let shortHeight = EMU.points(30)
+        let wideWidth = EMU.points(300)
+        let unwrappedGeometry = RotatedTableCellMeasurement.layout(unwrappedInput, width: wideWidth, height: shortHeight,
+            fonts: deck.fonts, theme: deck.theme)
+        let unwrappedIssues = RotatedTableCellMeasurement.issues(unwrappedGeometry, input: unwrappedInput,
+            width: wideWidth, height: shortHeight)
+        #expect(unwrappedIssues.contains(.heightLimit))
+        #expect(!unwrappedIssues.contains(.horizontalOverflow))
+
+        // (c) Vertical (inline) insets exceeding physical row height in a wide column report .heightLimit, not .horizontalOverflow.
+        let narrowInput = try #require(TableCellInput.resolve(source: &source, row: 2, column: 0, pagination: false).first)
+        let insetBlockedHeight = EMU.points(10) // default lIns + rIns = 14.4pt > 10pt
+        let insetGeometry = RotatedTableCellMeasurement.layout(narrowInput, width: wideWidth, height: insetBlockedHeight,
+            fonts: deck.fonts, theme: deck.theme)
+        let insetIssues = RotatedTableCellMeasurement.issues(insetGeometry, input: narrowInput,
+            width: wideWidth, height: insetBlockedHeight)
+        #expect(insetIssues.contains(.heightLimit))
+        #expect(!insetIssues.contains(.horizontalOverflow))
+
+        // (d) Narrow column width still reports .horizontalOverflow.
+        let narrowPlan = try engine.plan(table, columnWidths: [.points(8)])
+        #expect(!narrowPlan.fits)
+        #expect(narrowPlan.cells[2].issues.contains(.horizontalOverflow))
+    }
+
     @Test func rectangularRotatedAnchorsUseBothColumnAndRowSpans() throws {
         let words = "A rotated rectangular anchor retains its original words"
         let (deck, table) = try fixture([[words, "", "Neighbor"], ["", "", "Another neighbor"]])
