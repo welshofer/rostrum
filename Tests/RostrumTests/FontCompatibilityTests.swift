@@ -141,4 +141,48 @@ import Testing
             #expect(run.glyphs.map(\.scalarRange.lowerBound) == [2, 1, 0])
         }
     }
+
+    @Test func gposKerningSupersedesUnsupportedLegacyKernTable() throws {
+        let u = TestFont.be16
+        let s16: (Int) -> [UInt8] = { TestFont.be16(Int(UInt16(bitPattern: Int16($0)))) }
+        // Apple AAT v1 kern table (version 0x00010000) — unsupported by legacy format-0 parser.
+        let appleV1Kern: [UInt8] = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+
+        // Valid GPOS PairPosFormat1 kerning 'A' (glyph 34) + 'V' (glyph 55) by -80 units.
+        let glyphA = 0x41 - 0x20 + 1
+        let glyphV = 0x56 - 0x20 + 1
+        var gpos: [UInt8] = []
+        gpos += u(1) + u(0) + u(10) + u(30) + u(44)
+        gpos += u(1) + Array("latn".utf8) + u(8) + u(4) + u(0) + u(0) + u(65535) + u(1) + u(0)
+        gpos += u(1) + Array("kern".utf8) + u(8) + u(0) + u(1) + u(0)
+        gpos += u(1) + u(4)
+        gpos += u(2) + u(0) + u(1) + u(8)
+        gpos += u(1) + u(12) + u(4) + u(0) + u(1) + u(18)
+        gpos += u(1) + u(1) + u(glyphA)
+        gpos += u(1) + u(glyphV) + s16(-80)
+
+        let combined = FontLayoutTables(tables: ["GPOS": gpos, "kern": appleV1Kern])
+        #expect(combined.diagnostics.isEmpty)
+        #expect(combined.legacyPairs.isEmpty)
+
+        let advances = [600] + (0x20...0x7E).map(TestFont.advance(forChar:))
+        let font = Data(TestFont.assemble(tables: [
+            ("GPOS", gpos),
+            ("cmap", TestFont.cmapFormat4()),
+            ("head", TestFont.head(upem: 1000)),
+            ("hhea", TestFont.hhea(ascender: 800, descender: -200, lineGap: 0, numberOfHMetrics: 96)),
+            ("hmtx", TestFont.hmtx(advances: advances)),
+            ("kern", appleV1Kern),
+            ("maxp", TestFont.maxp(numGlyphs: 96)),
+        ]))
+        let metrics = try FontMetrics(data: font)
+        let run = TextShaper(metrics).shape("AV", pointSize: 1000)
+        #expect(run.isSupported)
+        #expect(run.glyphs.count == 2)
+        #expect(run.glyphs[0].advance == Double(metrics.advance(ofGlyph: glyphA)) - 80)
+
+        // Control: without GPOS pairLookups, the same Apple v1 kern table is still diagnosed.
+        let kernOnly = FontLayoutTables(tables: ["kern": appleV1Kern])
+        #expect(kernOnly.diagnostics.contains("Malformed or unsupported kern table"))
+    }
 }

@@ -129,15 +129,6 @@ struct FontLayoutTables: Sendable {
             catch is BudgetExceeded { diagnostics.append("GDEF layout expansion exceeds the parsing budget") }
             catch { diagnostics.append("Malformed or unsupported GDEF table") }
         }
-        if let bytes = tables["kern"] {
-            var budget = Budget(bytes: bytes.count)
-            do { try readKern(SFNTReader(bytes: bytes), budget: &budget) }
-            catch is BudgetExceeded {
-                legacyPairs = [:]
-                diagnostics.append("kern layout expansion exceeds the parsing budget")
-            }
-            catch { diagnostics.append("Malformed or unsupported kern table") }
-        }
         for tag in ["GSUB", "GPOS"] {
             guard let bytes = tables[tag] else { continue }
             var budget = Budget(bytes: bytes.count)
@@ -149,6 +140,18 @@ struct FontLayoutTables: Sendable {
             catch {
                 if tag == "GSUB" { ligatureLookups = [] } else { pairLookups = []; markLookups = [] }
                 diagnostics.append("Malformed or unsupported \(tag) Latin layout table")
+            }
+        }
+        if pairLookups.isEmpty, let bytes = tables["kern"] {
+            var budget = Budget(bytes: bytes.count)
+            do { try readKern(SFNTReader(bytes: bytes), budget: &budget) }
+            catch is BudgetExceeded {
+                legacyPairs = [:]
+                diagnostics.append("kern layout expansion exceeds the parsing budget")
+            }
+            catch {
+                legacyPairs = [:]
+                diagnostics.append("Malformed or unsupported kern table")
             }
         }
         if let bytes = tables["GSUB"] {
