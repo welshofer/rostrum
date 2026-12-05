@@ -122,6 +122,35 @@ import Foundation
         #expect(list.serialized().contains("Renamed"))
     }
 
+    @Test func indentedCommentsAndProcessingInstructionsKeepLogicalSlots() throws {
+        // Pretty-printed lists carry `.text` whitespace nodes between elements,
+        // comments, and PIs. Dropping `.text` must not shift carried markup forward.
+        let indented = """
+        <p:sldIdLst>
+          <!-- before-all -->
+          <p:sldId id="1"/>
+          <!-- between-1-and-2 -->
+          <p:sldId id="2"/>
+          <?deck note?>
+          <p:sldId id="3"/>
+          <!-- after-all -->
+        </p:sldIdLst>
+        """
+        let noop = try list(indented)
+        noop.replaceChildElements(with: noop.childElements)
+        #expect(
+            noop.serialized()
+                == "<p:sldIdLst><!-- before-all --><p:sldId id=\"1\"/><!-- between-1-and-2 --><p:sldId id=\"2\"/><?deck note?><p:sldId id=\"3\"/><!-- after-all --></p:sldIdLst>"
+        )
+
+        let reversed = try list(indented)
+        reversed.replaceChildElements(with: reversed.childElements.reversed())
+        #expect(
+            reversed.serialized()
+                == "<p:sldIdLst><!-- before-all --><p:sldId id=\"3\"/><!-- between-1-and-2 --><p:sldId id=\"2\"/><?deck note?><p:sldId id=\"1\"/><!-- after-all --></p:sldIdLst>"
+        )
+    }
+
     private static func find(_ name: String, under element: XML.Element) -> XML.Element? {
         if element.name == name { return element }
         for case .element(let child) in element.children {

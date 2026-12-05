@@ -18,6 +18,11 @@ public struct Relationship: Sendable, Equatable {
 /// live collection while the object model mutates it.
 public final class Relationships {
     public private(set) var items: [Relationship]
+    /// First-occurrence index of each `rId` in `items` for O(1) lookup.
+    private var indexById: [String: Int] = [:]
+    /// Monotonic probe hint for `add(type:target:isExternal:)`, reset on
+    /// removals or wholesale replacements so exact post-removal numbering holds.
+    private var nextAutoId: Int = 1
 
     /// The bytes this collection was parsed from, and the items they encoded.
     /// An untouched `.rels` part re-emits verbatim — the same pristine-blob
@@ -40,12 +45,22 @@ public final class Relationships {
         items = []
     }
 
+    private func rebuildIndex() {
+        indexById.removeAll(keepingCapacity: true)
+        indexById.reserveCapacity(items.count)
+        for (index, item) in items.enumerated() where indexById[item.rId] == nil {
+            indexById[item.rId] = index
+        }
+    }
+
     /// Take on a parsed collection wholesale — its items **and** the bytes
     /// they came from. The package reader uses this; `setItems` deliberately
     /// does not, because its caller (slide duplication) copies items onto a
     /// different part, whose `.rels` must be written fresh.
     func adopt(_ parsed: Relationships) {
         items = parsed.items
+        indexById = parsed.indexById
+        nextAutoId = 1
         pristine = parsed.pristine
         pristineItems = parsed.pristineItems
         initialPayload = parsed.initialPayload
@@ -72,7 +87,7 @@ public final class Relationships {
     var arrivedAsFile: Bool { pristine != nil }
 
     public func relationship(withId rId: String) -> Relationship? {
-        items.first { $0.rId == rId }
+        indexById[rId].map { items[$0] }
     }
 
     /// First matching relationship of `type`.
@@ -95,21 +110,31 @@ public final class Relationships {
     /// Add a relationship with the next free `rId N`, returning its rId.
     @discardableResult
     public func add(type: String, target: String, isExternal: Bool = false) -> String {
-        var n = items.count + 1
-        while relationship(withId: "rId\(n)") != nil { n += 1 }
+        var n = max(items.count + 1, nextAutoId)
+        while indexById["rId\(n)"] != nil { n += 1 }
         let rId = "rId\(n)"
+        nextAutoId = n + 1
+        let index = items.count
         items.append(Relationship(rId: rId, type: type, target: target, isExternal: isExternal))
+        indexById[rId] = index
         return rId
     }
 
     /// Append a relationship with an explicit rId. Used by deck merge to
     /// preserve a copied part's rId tokens so its XML body never changes.
     func add(rId: String, type: String, target: String, isExternal: Bool = false) {
+        let index = items.count
         items.append(Relationship(rId: rId, type: type, target: target, isExternal: isExternal))
+        if indexById[rId] == nil {
+            indexById[rId] = index
+        }
     }
 
     public func remove(rId: String) {
+        guard indexById[rId] != nil else { return }
         items.removeAll { $0.rId == rId }
+        rebuildIndex()
+        nextAutoId = 1
     }
 
     /// Replace the collection's contents wholesale, preserving rIds exactly.
@@ -117,22 +142,61 @@ public final class Relationships {
     /// untouched, because part XML references them by value (`r:id="rId5"`).
     func setItems(_ items: [Relationship]) {
         self.items = items
+        rebuildIndex()
+        nextAutoId = 1
+    }
+
+    private static func splitQName(_ name: String) -> (prefix: Substring?, local: Substring) {
+        guard let colon = name.firstIndex(of: ":") else {
+            return (nil, name[...])
+        }
+        return (name[..<colon], name[name.index(after: colon)...])
+    }
+
+    private static func isInRelationshipsNamespace(
+        _ element: XML.Element, prefix: Substring?, root: XML.Element
+    ) -> Bool {
+        if let prefix {
+            let attr = "xmlns:\(prefix)"
+            if let bound = element[attribute: attr] ?? root[attribute: attr] {
+                return bound == Self.namespace
+            }
+            return false
+        }
+        if let localNS = element[attribute: "xmlns"] {
+            return localNS == Self.namespace
+        }
+        if let rootNS = root[attribute: "xmlns"] {
+            return rootNS == Self.namespace
+        }
+        return splitQName(root.name).prefix == nil
     }
 
     public static func parse(_ data: Data) throws -> Relationships {
         let root = try XML.parse(data)
-        guard root.name == "Relationships" else {
+        let rootQName = splitQName(root.name)
+        guard rootQName.local == "Relationships",
+              isInRelationshipsNamespace(root, prefix: rootQName.prefix, root: root) else {
             throw RostrumError.packageInvalid(".rels root is <\(root.name)>, expected <Relationships>")
         }
         let rels = Relationships()
-        for child in root.children(named: "Relationship") {
+        for child in root.childElements {
+            let childQName = splitQName(child.name)
+            guard childQName.local == "Relationship",
+                  isInRelationshipsNamespace(child, prefix: childQName.prefix, root: root) else {
+                continue
+            }
             guard let rId = child[attribute: "Id"],
                   let type = child[attribute: "Type"],
                   let target = child[attribute: "Target"] else {
                 throw RostrumError.packageInvalid("<Relationship> missing Id, Type or Target")
             }
             let external = child[attribute: "TargetMode"] == "External"
+            let index = rels.items.count
             rels.items.append(Relationship(rId: rId, type: type, target: target, isExternal: external))
+            if rels.indexById[rId] == nil {
+                rels.indexById[rId] = index
+            }
         }
         rels.pristine = data
         rels.pristineItems = rels.items

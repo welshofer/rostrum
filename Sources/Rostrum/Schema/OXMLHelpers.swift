@@ -66,10 +66,16 @@ extension XML.Element {
     /// the closest thing to "where it was" that still exists.
     func replaceChildElements(with elements: [XML.Element]) {
         var carried: [(index: Int, node: XML.Node)] = []
-        for (index, child) in children.enumerated() {
+        var slot = 0
+        for child in children {
             switch child {
-            case .comment, .processingInstruction: carried.append((index, child))
-            case .element, .text: continue
+            case .comment, .processingInstruction:
+                carried.append((slot, child))
+                slot += 1
+            case .element:
+                slot += 1
+            case .text:
+                continue
             }
         }
         var rebuilt: [XML.Node] = elements.map { .element($0) }
