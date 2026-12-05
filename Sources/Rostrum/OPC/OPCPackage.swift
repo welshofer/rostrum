@@ -445,11 +445,11 @@ public final class OPCPackage {
             seenLower[lower] = name
         }
 
-        guard zip.contains(PackURI.contentTypes.memberName) else {
+        guard let contentTypesName = seenLower[Self.asciiLowercased(PackURI.contentTypes.memberName)] else {
             throw RostrumError.packageInvalid("missing [Content_Types].xml — not an OPC package")
         }
         let package = OPCPackage()
-        let contentTypesLoaded = try zip.entryPayload(forEntry: PackURI.contentTypes.memberName)
+        let contentTypesLoaded = try zip.entryPayload(forEntry: contentTypesName)
         var contentTypes = try ContentTypesMap.parse(contentTypesLoaded.decoded)
         contentTypes.initialPayload = Self.initialPayload(
             raw: contentTypesLoaded.raw, entry: contentTypesLoaded.entry)
@@ -468,8 +468,8 @@ public final class OPCPackage {
 
         // First pass: create every non-rels part with its content type.
         for name in zip.entryNames {
-            if name == PackURI.contentTypes.memberName { continue }
-            if name.hasSuffix(".rels") { continue }
+            if name == contentTypesName { continue }
+            if Self.asciiLowercased(name).hasSuffix(".rels") { continue }
             if name.hasSuffix("/") {
                 // A directory placeholder, not a part. Carry it rather than
                 // drop it: `serialize()` re-emits it, so the entry survives.
@@ -565,13 +565,13 @@ public final class OPCPackage {
         // preserving parsed rIds verbatim — part XML references them by value.
         // `adopt`, not `setItems`: the parsed collection carries the bytes it
         // came from, and an untouched `.rels` part must re-emit them verbatim.
-        if zip.contains(PackURI.packageRels.memberName) {
-            package.rels.adopt(try Self.parseRelationships(PackURI.packageRels.memberName, from: zip))
+        var consumed: Set<String> = []
+        if let packageRelsName = seenLower[Self.asciiLowercased(PackURI.packageRels.memberName)] {
+            consumed.insert(packageRelsName)
+            package.rels.adopt(try Self.parseRelationships(packageRelsName, from: zip))
         }
-        var consumed: Set<String> = [PackURI.packageRels.memberName]
         for (uri, part) in package.parts {
-            let relsName = uri.relsURI.memberName
-            guard zip.contains(relsName) else { continue }
+            guard let relsName = seenLower[Self.asciiLowercased(uri.relsURI.memberName)] else { continue }
             consumed.insert(relsName)
             part.rels.adopt(try Self.parseRelationships(relsName, from: zip))
         }
@@ -586,7 +586,7 @@ public final class OPCPackage {
         // ordering is load-bearing: carrying them earlier would emit both the
         // carried entry and the one `serialize()` derives for the real part,
         // giving two zip members with one name.
-        for name in zip.entryNames where name.hasSuffix(".rels") && !consumed.contains(name) {
+        for name in zip.entryNames where Self.asciiLowercased(name).hasSuffix(".rels") && !consumed.contains(name) {
             do {
                 package.orphanRelationshipStreams.append(try loadCarried(name))
             } catch {
@@ -602,11 +602,12 @@ public final class OPCPackage {
 
     public func part(at uri: PackURI) throws -> Part {
         if let part = parts[uri] { return part }
-        if let decoded = uri.percentDecoded, let part = parts[decoded] { return part }
+        let decoded = uri.percentDecoded
+        if let decoded, let part = parts[decoded] { return part }
         if let canonical = partURIByLower[Self.asciiLowercased(uri.value)], let part = parts[canonical] {
             return part
         }
-        if let decoded = uri.percentDecoded,
+        if let decoded,
            let canonical = partURIByLower[Self.asciiLowercased(decoded.value)],
            let part = parts[canonical] {
             return part
@@ -674,14 +675,20 @@ public final class OPCPackage {
     }
 
     public func removePart(at uri: PackURI) {
-        parts[uri] = nil
+        let removed = parts.removeValue(forKey: uri)
         let lower = Self.asciiLowercased(uri.value)
         if partURIByLower[lower] == uri {
             partURIByLower[lower] = parts.keys.first { Self.asciiLowercased($0.value) == lower }
         }
         if let old = compressionCache.removeValue(forKey: uri) { compressionCacheBytes -= old.cost }
         if uri.value.hasPrefix("/ppt/media/") { mediaIndex = nil }
-        contentTypes.removeOverride(partName: uri)
+        if let remainingURI = partURIByLower[lower], let remainingPart = parts[remainingURI] {
+            if removed != nil {
+                contentTypes.setOverride(partName: remainingURI, contentType: remainingPart.contentType)
+            }
+        } else {
+            contentTypes.removeOverride(partName: uri)
+        }
     }
 
     /// The part the package-level officeDocument relationship points at
@@ -932,7 +939,7 @@ public final class OPCPackage {
         }
         var seenPartLower: [String: PackURI] = [:]
         seenPartLower.reserveCapacity(parts.count)
-        for uri in parts.keys {
+        for uri in parts.keys.sorted(by: { $0.value < $1.value }) {
             let lowerMember = Self.asciiLowercased(uri.memberName)
             if let existing = seenPartLower[lowerMember], existing != uri {
                 throw RostrumError.packageInvalid(
