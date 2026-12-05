@@ -6,6 +6,7 @@ import Foundation
 enum TableStyleXML {
     static let drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
     static let relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    static let markupCompatibility = "http://schemas.openxmlformats.org/markup-compatibility/2006"
     static let defaults = ["a": drawing, "r": relationships]
 
     static func bindings(_ node: XML.Element, inheriting: [String: String]) -> [String: String] {
@@ -68,6 +69,7 @@ enum TableStyleXML {
         } else {
             chain = []
         }
+        let mcPrefix = "{\(markupCompatibility)}"
         var scope = defaults
         var inheritedAttrs: [(key: String, name: String, value: String)] = []
         var inheritedIndex: [String: Int] = [:]
@@ -76,7 +78,7 @@ enum TableStyleXML {
             for attribute in ancestor.attributes {
                 let expandedName = expanded(attribute.name, namespaces: scope, attribute: true)
                 let key: String?
-                if expandedName.hasPrefix("{http://schemas.openxmlformats.org/markup-compatibility/2006}") {
+                if expandedName.hasPrefix(mcPrefix) {
                     key = expandedName
                 } else if attribute.name == "xml:space" || attribute.name == "xml:lang" {
                     key = attribute.name
@@ -93,10 +95,10 @@ enum TableStyleXML {
                 }
             }
         }
-        let cloneScope = bindings(clone, inheriting: scope)
+        var cloneScope = bindings(clone, inheriting: scope)
         let cloneKeys = Set(clone.attributes.map { attr in
             let expandedName = expanded(attr.name, namespaces: cloneScope, attribute: true)
-            if expandedName.hasPrefix("{http://schemas.openxmlformats.org/markup-compatibility/2006}") {
+            if expandedName.hasPrefix(mcPrefix) {
                 return expandedName
             }
             return attr.name
@@ -108,7 +110,34 @@ enum TableStyleXML {
         // Markup-compatibility and xml:space/lang context is inherited by
         // descendants just like namespace bindings. Keep it with moved XML.
         for (key, name, value) in inheritedAttrs {
-            if !cloneKeys.contains(key), clone[attribute: name] == nil {
+            guard !cloneKeys.contains(key) else { continue }
+            if key.hasPrefix(mcPrefix) {
+                let (origPrefix, local) = splitQName(name)
+                let emittedPrefix: String
+                if !origPrefix.isEmpty, cloneScope[origPrefix] == markupCompatibility {
+                    emittedPrefix = origPrefix
+                } else if let existing = cloneScope
+                    .filter({ !$0.key.isEmpty && $0.value == markupCompatibility })
+                    .map(\.key)
+                    .sorted()
+                    .first {
+                    emittedPrefix = existing
+                } else {
+                    var candidate = "mc"
+                    var suffix = 1
+                    while cloneScope[candidate] != nil {
+                        candidate = "mc\(suffix)"
+                        suffix += 1
+                    }
+                    clone[attribute: "xmlns:\(candidate)"] = markupCompatibility
+                    cloneScope[candidate] = markupCompatibility
+                    emittedPrefix = candidate
+                }
+                let emittedName = "\(emittedPrefix):\(local)"
+                if clone[attribute: emittedName] == nil {
+                    clone[attribute: emittedName] = value
+                }
+            } else if clone[attribute: name] == nil {
                 clone[attribute: name] = value
             }
         }

@@ -305,4 +305,48 @@ extension TableStyleImportTests {
         }
     }
 
+    @Test func copyPreservesMarkupCompatibilityNamespaceWhenMcPrefixIsRebound() throws {
+        let mcNS = TableStyleXML.markupCompatibility
+
+        // Case A + C: mc prefix rebound on definition itself (and definition also carries urn:other mc:Ignorable).
+        let reboundOnDef = try XML.parse(Data("""
+        <root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:mc="\(mcNS)"
+              xmlns:custom="urn:custom"
+              mc:Ignorable="custom">
+          <a:tblStyle styleId="{1}" xmlns:mc="urn:other" mc:Ignorable="other-val"/>
+        </root>
+        """.utf8))
+        let defA = try #require(reboundOnDef.firstChild(named: "a:tblStyle"))
+        let copyA = TableStyleXML.copy(defA, from: reboundOnDef)
+        #expect(copyA[attribute: "xmlns:mc"] == "urn:other")
+        #expect(copyA[attribute: "mc:Ignorable"] == "other-val")
+        #expect(copyA[attribute: "xmlns:mc1"] == mcNS)
+        #expect(copyA[attribute: "mc1:Ignorable"] == "custom")
+        let scopeA = TableStyleXML.bindings(copyA, inheriting: TableStyleXML.defaults)
+        let mcAttrsA = copyA.attributes.filter {
+            TableStyleXML.expanded($0.name, namespaces: scopeA, attribute: true) == "{\(mcNS)}Ignorable"
+        }
+        #expect(mcAttrsA.count == 1 && mcAttrsA[0].value == "custom")
+
+        // Case B: mc prefix rebound on an intermediate ancestor without any mc:Ignorable on definition.
+        let reboundOnMid = try XML.parse(Data("""
+        <root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:mc="\(mcNS)"
+              xmlns:custom="urn:custom"
+              mc:Ignorable="custom">
+          <wrapper xmlns:mc="urn:other">
+            <a:tblStyle styleId="{2}"/>
+          </wrapper>
+        </root>
+        """.utf8))
+        let midWrapper = try #require(reboundOnMid.firstChild(named: "wrapper"))
+        let defB = try #require(midWrapper.firstChild(named: "a:tblStyle"))
+        let copyB = TableStyleXML.copy(defB, from: reboundOnMid)
+        #expect(copyB[attribute: "xmlns:mc"] == "urn:other")
+        #expect(copyB[attribute: "mc:Ignorable"] == nil, "must not emit inherited mc:Ignorable under rebound urn:other prefix")
+        #expect(copyB[attribute: "xmlns:mc1"] == mcNS)
+        #expect(copyB[attribute: "mc1:Ignorable"] == "custom")
+    }
+
 }

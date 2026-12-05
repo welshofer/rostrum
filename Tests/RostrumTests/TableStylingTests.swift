@@ -141,14 +141,40 @@ import Testing
         let extIdx = try #require(borderChildren.firstIndex(of: "a:extLst"))
         #expect(headIdx < tailIdx && tailIdx < extIdx)
 
-        // Updating without headEnd/tailEnd preserves existing ends.
+        // Updating without headEnd/tailEnd preserves existing ends; specifying .none updates them explicitly.
         cell.setBorder(.top, line: Line(color: Color("00FF00"), width: .points(2)))
         #expect(border.firstChild(named: "a:headEnd")?[attribute: "type"] == "stealth")
         #expect(border.firstChild(named: "a:tailEnd")?[attribute: "type"] == "oval")
+        cell.setBorder(.top, line: Line(color: Color("0000FF"), width: .points(1), headEnd: Arrowhead(.none), tailEnd: Arrowhead(.none)))
+        #expect(border.firstChild(named: "a:headEnd")?[attribute: "type"] == "none")
+        #expect(border.firstChild(named: "a:tailEnd")?[attribute: "type"] == "none")
 
-        // 4. External tableStyles relationship on presentation must be rejected.
+        // 4. Case collision against untypedEntries is also avoided when allocating tableStyles URI.
+        let baseData = try Presentation().serializedData()
+        let reader = try ZipReader(data: baseData)
+        var writer = ZipWriter()
+        for name in reader.entryNames {
+            var bytes = try reader.data(forEntry: name)
+            if name == "[Content_Types].xml" {
+                let text = String(decoding: bytes, as: UTF8.self)
+                    .replacingOccurrences(of: #"<Default Extension="xml" ContentType="application/xml"/>"#, with: "")
+                bytes = Data(text.utf8)
+            }
+            writer.addFile(name: name, data: bytes)
+        }
+        writer.addFile(name: "ppt/TableStyles.xml", data: Data("<junk/>".utf8))
+        let untypedDeck = try Presentation(data: try writer.finalize())
+        #expect(untypedDeck.package.untypedEntries.contains { $0.name == "ppt/TableStyles.xml" })
+        let untypedTable = try untypedDeck.slides[0].shapes.addTable(rows: 1, columns: 1, frame: frame)
+        try untypedTable.setStyleDefinition(customStyle)
+        let allocatedURIs = untypedDeck.package.parts.keys.filter { $0.value.lowercased().hasPrefix("/ppt/tablestyles") }
+        #expect(allocatedURIs.count == 1)
+        #expect(allocatedURIs[0].value.lowercased() != "/ppt/tablestyles.xml", "must avoid case collision with untypedEntries")
+
+        // 5. External tableStyles relationship on presentation must be rejected even when placed after an internal one.
         let extDeck = try Presentation()
         let extTable = try extDeck.slides[0].shapes.addTable(rows: 1, columns: 1, frame: frame)
+        try extTable.setStyleDefinition(customStyle)
         extDeck.presentationPart.rels.add(type: RelType.tableStyles, target: "https://example.invalid/tableStyles.xml", isExternal: true)
         #expect(throws: RostrumError.self) {
             try extTable.setStyleDefinition(customStyle)
