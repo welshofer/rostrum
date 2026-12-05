@@ -14,6 +14,9 @@ struct FontEmbeddingPlan {
 
     init(typeface: String, faces: FontFaces, allowRestrictedLicense: Bool,
          presentation: Part, package: OPCPackage) throws {
+        guard !typeface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw RostrumError.packageInvalid("embedded font typeface must not be empty")
+        }
         root = try presentation.dom()
         rootScope = EmbeddedFontXML.scope(root)
         guard EmbeddedFontXML.expanded(root.name, rootScope) == "{\(EmbeddedFontXML.presentation)}presentation" else {
@@ -77,7 +80,7 @@ struct FontEmbeddingPlan {
                 guard let part = try? package.part(at: uri) else { throw RostrumError.packageInvalid("embedded font part is missing: \(uri)") }
                 let existingBytes = try part.decodedData()
                 let unwrapped = EOTLite.unwrap(existingBytes)
-                guard part.contentType == "application/x-fontdata",
+                guard EOTLite.isFontDataContentType(part.contentType),
                       unwrapped == normalizedData || unwrapped == data else {
                     throw RostrumError.packageInvalid("embedded font conflicts with requested face: \(typeface) \(variant.tag)")
                 }
@@ -99,14 +102,16 @@ struct FontEmbeddingPlan {
     func commit(to package: OPCPackage, presentation: Part) {
         guard !pending.isEmpty else { return }
         let contentType = "application/x-fontdata"
-        let carriedNames = Set(package.untypedEntries.map { "/" + $0.name })
+        let carriedNames = Set(package.untypedEntries.map {
+            ($0.name.hasPrefix("/") ? $0.name : "/" + $0.name).lowercased()
+        })
         if package.contentTypes.defaults["fntdata"] == nil,
-           !carriedNames.contains(where: { $0.lowercased().hasSuffix(".fntdata") }) {
+           !carriedNames.contains(where: { $0.hasSuffix(".fntdata") }) {
             package.contentTypes.setDefault(extension: "fntdata", contentType: contentType)
         }
         var n = 1
         for (tag, blob) in pending {
-            while package.parts[PackURI("/ppt/fonts/font\(n).fntdata")] != nil
+            while (try? package.part(at: PackURI("/ppt/fonts/font\(n).fntdata"))) != nil
                     || carriedNames.contains("/ppt/fonts/font\(n).fntdata") { n += 1 }
             let uri = PackURI("/ppt/fonts/font\(n).fntdata")
             package.addPart(uri: uri, contentType: contentType, blob: blob)
