@@ -264,6 +264,28 @@ public struct ZipReader {
         // own is a legal literal (APPNOTE 4.4.1.4), and an archive with exactly
         // 65535 entries carries it with no zip64 structures at all.
         var realTotalEntries = Int(totalEntries)
+        let maxDirectoryEntries = max(0, cdEnd - cdOffset) / 46
+        if zip64EOCD >= 0 {
+            let zip64DiskNumber = Self.u32(bytes, zip64EOCD + 16)
+            let zip64CDStartDisk = Self.u32(bytes, zip64EOCD + 20)
+            let locator = eocd - 20
+            let locatorDisk = Self.u32(bytes, locator + 4)
+            let locatorOffset = Self.u64(bytes, locator + 8)
+            let locatorTotalDisks = Self.u32(bytes, locator + 16)
+            guard zip64DiskNumber == 0, zip64CDStartDisk == 0,
+                  locatorDisk == 0, locatorTotalDisks == 1 else {
+                throw RostrumError.zipUnsupported("multi-disk archive")
+            }
+            guard locatorOffset == UInt64(zip64EOCD) else {
+                throw RostrumError.zipCorrupt("zip64 locator offset does not match zip64 EOCD")
+            }
+            let zip64CDSize = Self.u64(bytes, zip64EOCD + 40)
+            let zip64CDOffset = Self.u64(bytes, zip64EOCD + 48)
+            guard zip64CDSize == UInt64(max(0, cdEnd - cdOffset)),
+                  zip64CDOffset == UInt64(cdOffset) else {
+                throw RostrumError.zipCorrupt("zip64 central directory geometry disagrees with EOCD")
+            }
+        }
         if totalEntries == 0xFFFF, zip64EOCD >= 0 {
             // The record's position came from the scan, which proved its
             // signature and that it ends exactly where the locator begins. What
@@ -287,11 +309,14 @@ public struct ZipReader {
             // is a lie; refuse before reserving anything. `max(0, ...)` because
             // cdOffset is file-derived too and can exceed eocd, where the
             // subtraction goes negative and the conversion would trap.
-            guard count <= UInt64(max(0, cdEnd - cdOffset) / 46) else {
+            guard count <= UInt64(maxDirectoryEntries) else {
                 throw RostrumError.zipCorrupt(
                     "zip64 record claims \(count) entries, more than the central directory holds")
             }
             realTotalEntries = Int(count)
+        } else if realTotalEntries > maxDirectoryEntries {
+            throw RostrumError.zipCorrupt(
+                "end-of-central-directory claims \(realTotalEntries) entries, more than the central directory holds")
         }
 
         var entries: [Entry] = []
