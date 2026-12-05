@@ -86,8 +86,8 @@ import Testing
             frame: Rect(x: .points(40), y: .points(40), width: .zero, height: .zero)))
 
         let coverEngine = TemplateLayoutEngine(presentation: coverDeck, measure: { _ in 10 })
-        do {
-            let coverPlan = try coverEngine.plan(
+        #expect(throws: LayoutError.self) {
+            _ = try coverEngine.plan(
                 title: "Cover",
                 columns: [[LayoutParagraph("Sub")]],
                 preferredTypes: ["title"],
@@ -95,13 +95,6 @@ import Testing
                 imageAspect: 16.0 / 9.0,
                 layoutURI: coverLayout.part.uri.value
             )
-            // If accepted without a valid picture slot, penalty must be finite and pictureSlot must not be 0x0.
-            #expect(coverPlan.score.penalty.isFinite)
-            if let pic = coverPlan.pictureSlot?.frame {
-                #expect(pic.width > .zero && pic.height > .zero)
-            }
-        } catch is LayoutError {
-            // Rejecting a layout with an invalid 0x0 pic slot is also valid.
         }
 
         // Non-finite imageAspect on a valid cover with a valid picture slot must still produce a finite score.
@@ -127,8 +120,10 @@ import Testing
         //    and caption consuming the full objectFrame when minimumObjectHeight == 0 must throw LayoutError.
         let objDeck = try Presentation()
         let objLayout = try #require(objDeck.layout(type: "obj"))
-        let objSlot = try #require(objLayout.placeholders.first { $0.index == 1 })
-        let objHeightPts = try #require(objSlot.frame?.height.points)
+        let objShape = try #require(ShapeCollection(part: objLayout.part, package: objDeck.package).all.first { $0.placeholder?.idx == 1 })
+        let oddFrame = Rect(x: EMU(508_001), y: EMU(1_600_003), width: EMU(7_620_005), height: EMU(3_810_003))
+        objShape.frame = oddFrame
+        let objHeightPts = oddFrame.height.points
 
         let objEngine = TemplateLayoutEngine(presentation: objDeck, measure: { _ in 10 })
         for badMin in [Double.nan, .infinity, -.infinity, -1.0] {
@@ -156,6 +151,22 @@ import Testing
                 )
             }
         }
+
+        // Valid caption on odd-EMU frame height preserves exact EMU boundary (captionFrame.maxY == oddFrame.maxY).
+        let validCapPlan = try objEngine.plan(
+            title: "Chart",
+            columns: [],
+            preferredTypes: ["obj"],
+            object: "chart",
+            objectCaption: "Source: Q3",
+            minimumObjectHeight: 100,
+            layoutURI: objLayout.part.uri.value
+        )
+        let splitObj = try #require(validCapPlan.objectFrame)
+        let splitCap = try #require(validCapPlan.captionFrame)
+        #expect(splitObj.height > .zero)
+        #expect(splitObj.maxY + .points(8) == splitCap.y)
+        #expect(splitCap.maxY == oddFrame.maxY)
 
         // Caption taking exactly objHeightPts - 8pt leaves 0pt for objectFrame when minimumObjectHeight == 0.
         let exactCaptionEngine = TemplateLayoutEngine(presentation: objDeck, measure: { req in

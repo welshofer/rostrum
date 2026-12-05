@@ -298,14 +298,19 @@ public final class TemplateLayoutEngine {
             if let frame = objectFrame, !objectCaption.isEmpty {
                 let height = measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points)
                 let gap = 8.0
-                let remainingPts = frame.height.points - height - gap
-                guard height.isFinite, height >= 0, remainingPts > 0, remainingPts >= requiredObjectHeight else {
+                guard height.isFinite, height >= 0, height + gap < frame.height.points else {
                     failures.append("\(layout.name): object and caption need more space"); continue
                 }
                 let captionHeightEMU = EMU.points(height)
                 let gapEMU = EMU.points(gap)
                 let objectHeightEMU = frame.height - captionHeightEMU - gapEMU
-                guard objectHeightEMU > .zero, objectHeightEMU.points + 0.0001 >= requiredObjectHeight else {
+                let fitsRequired: Bool
+                if let tableHeight = tableLayout?.totalHeight {
+                    fitsRequired = objectHeightEMU >= tableHeight && objectHeightEMU.points >= minimumObjectHeight
+                } else {
+                    fitsRequired = objectHeightEMU.points >= requiredObjectHeight
+                }
+                guard objectHeightEMU > .zero, fitsRequired else {
                     failures.append("\(layout.name): object and caption need more space"); continue
                 }
                 objectFrame = Rect(x: frame.x, y: frame.y, width: frame.width, height: objectHeightEMU)
@@ -408,7 +413,8 @@ public final class TemplateLayoutEngine {
         }
         var firstByIndex: [Int: XML.Element] = [:]
         for child in spTree.childElements {
-            guard let ph = child.childElements.first?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") else {
+            guard !["p:nvGrpSpPr", "p:grpSpPr", "p:extLst"].contains(child.name),
+                  let ph = child.childElements.first?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") else {
                 continue
             }
             let idx = ph[attribute: "idx"].flatMap(Int.init) ?? 0
@@ -475,7 +481,10 @@ public final class TemplateLayoutEngine {
         let slide = try presentation.slides.add(clonedFrom: plan.layout)
         do {
             for (index, body) in prepared.bodies {
-                guard let shape = slide.placeholder(idx: index), shape.element.name == "p:sp" else {
+                guard let shape = slide.placeholder(idx: index),
+                      shape.element.name == "p:sp",
+                      let type = shape.placeholder?.type,
+                      !["dt", "ftr", "sldNum", "hdr"].contains(type) else {
                     throw LayoutError.cannotFit("The planned text placeholder is unavailable on the cloned slide.")
                 }
                 shape.element.removeChildren(named: "p:txBody")

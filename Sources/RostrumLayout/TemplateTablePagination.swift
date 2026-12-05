@@ -148,8 +148,12 @@ extension TemplateLayoutEngine {
             }
             return created
         } catch {
-            while presentation.slides.count > initialSlideCount {
-                try? presentation.slides.remove(at: presentation.slides.count - 1)
+            for slide in created.reversed() {
+                let index = presentation.slides.count - 1
+                guard index >= initialSlideCount,
+                      let added = try? presentation.slides[index],
+                      added.part.uri == slide.part.uri else { break }
+                if (try? presentation.slides.remove(at: index)) == nil { break }
             }
             throw error
         }
