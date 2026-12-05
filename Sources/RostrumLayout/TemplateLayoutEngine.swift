@@ -135,6 +135,9 @@ public final class TemplateLayoutEngine {
                      table: TemplateTableContent? = nil,
                      validateObject: ((Rect, DeckStyle) throws -> Void)? = nil) throws -> TemplateSlidePlan {
         guard table == nil || object == "tbl" else { throw LayoutError.cannotFit("Table content requires a table object slot.") }
+        guard minimumObjectHeight.isFinite, minimumObjectHeight >= 0 else {
+            throw LayoutError.cannotFit("Minimum object height must be finite and non-negative.")
+        }
         // Reject malformed content before selecting or mutating any slide.
         if let table { _ = try table.widths(for: presentation.bounds.width) }
         textContexts.removeAll(keepingCapacity: true)
@@ -144,8 +147,17 @@ public final class TemplateLayoutEngine {
         struct TableKey: Hashable { let width: EMU; let font: Data; let theme: PackURI; let availableHeight: EMU? }
         var tablePlans: [TableKey: TableLayoutPlan] = [:]
         var remainingTableCells = 8192
+        func usableSlots(_ layout: SlideLayout) -> [TemplatePlaceholder] {
+            var seen: Set<Int> = []
+            let firstByIndex = firstPlaceholderElements(in: layout)
+            return layout.placeholders.filter { slot in
+                guard seen.insert(slot.index).inserted else { return false }
+                guard !slot.isFurniture else { return false }
+                return firstByIndex[slot.index]?.name == "p:sp"
+            }
+        }
         func combinedCover(_ layout: SlideLayout) -> TemplatePlaceholder? {
-            let text = layout.placeholders.filter { !$0.isFurniture && ["title", "ctrTitle", "body", "obj", "subTitle"].contains($0.type) }
+            let text = usableSlots(layout).filter { ["title", "ctrTitle", "body", "obj", "subTitle"].contains($0.type) }
             guard text.count == 1, let slot = text.first, slot.type == "body" else { return nil }
             let title = layout.textDefaults(for: slot.index).paragraph.firstChild(named: "a:defRPr")?[attribute: "sz"].flatMap(Double.init) ?? 0
             let subtitle = layout.textDefaults(for: slot.index, level: 1).paragraph.firstChild(named: "a:defRPr")?[attribute: "sz"].flatMap(Double.init) ?? title
@@ -186,25 +198,35 @@ public final class TemplateLayoutEngine {
             return aa == ba ? a.offset < b.offset : aa > ba
         }
         for (_, layout) in layouts {
-            let slots = layout.placeholders.filter { !$0.isFurniture }
+            let slots = usableSlots(layout)
             let cover = preferredTypes.first == "title" ? combinedCover(layout) : nil
             guard let titleSlot = slots.first(where: \.isTitle) ?? cover, let titleFrame = titleSlot.frame else { continue }
             if cover != nil {
                 guard columns.count <= 1, object == nil, valid(titleFrame) else { continue }
+                let coverPic = picture ? slots.first(where: { $0.type == "pic" && $0.index != titleSlot.index }) : nil
+                guard coverPic == nil || valid(coverPic?.frame) else {
+                    failures.append("\(layout.name): overlapping or invalid placeholder bounds"); continue
+                }
                 let paragraphs = coverParagraphs(title: title, columns: columns)
                 guard let fit = textFit(paragraphs, in: titleFrame, layout: layout, slot: titleSlot.index) else {
                     failures.append("\(layout.name): cover text exceeds its placeholder"); continue
                 }
                 candidates.append(TemplateSlidePlan(layout: layout, title: titleSlot, textSlots: [], objectSlot: nil,
-                    pictureSlot: picture ? slots.first(where: { $0.type == "pic" && $0.index != titleSlot.index }) : nil, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
+                    pictureSlot: coverPic, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
                 continue
             }
-            var seenIndices: Set<Int> = [titleSlot.index]
-            let distinctSlots = slots.filter { !$0.isTitle && seenIndices.insert($0.index).inserted }
+            let distinctSlots = slots.filter { !$0.isTitle && $0.index != titleSlot.index }
             let body = distinctSlots.filter { ["body", "obj", "subTitle"].contains($0.type) }
                 .sorted { a, b in
-                    guard let af = a.frame, let bf = b.frame else { return a.index < b.index }
-                    return af.x == bf.x ? af.y < bf.y : af.x < bf.x
+                    switch (a.frame, b.frame) {
+                    case let (af?, bf?):
+                        if af.x != bf.x { return af.x < bf.x }
+                        if af.y != bf.y { return af.y < bf.y }
+                        return a.index < b.index
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil): return a.index < b.index
+                    }
                 }
             let objectSlot = object.flatMap { kind in distinctSlots.first { $0.type == kind } ?? body.first { $0.type == "obj" } }
             if object != nil && objectSlot == nil { continue }
@@ -235,10 +257,14 @@ public final class TemplateLayoutEngine {
                 var availableHeight: EMU?
                 if table.measuresColumns {
                     let caption = objectCaption.isEmpty ? 0 : measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points) + 8
-                    guard caption.isFinite, caption < frame.height.points else {
+                    guard caption.isFinite, caption >= 0, caption < frame.height.points else {
                         failures.append("\(layout.name): caption leaves no table area"); continue
                     }
-                    availableHeight = frame.height - .points(caption)
+                    let remaining = frame.height - .points(caption)
+                    guard remaining > .zero else {
+                        failures.append("\(layout.name): caption leaves no table area"); continue
+                    }
+                    availableHeight = remaining
                 }
                 let key = TableKey(width: frame.width, font: Data(style.bodyFont.utf8), theme: theme.part.uri, availableHeight: availableHeight)
                 do {
@@ -253,23 +279,43 @@ public final class TemplateLayoutEngine {
                 } catch { failures.append("\(layout.name): \(error)"); continue }
                 guard tableLayout?.fits == true else { failures.append("\(layout.name): unsupported or overflowing table cells"); continue }
             }
-            let requiredObjectHeight = objectFrame.map {
-                max(minimumObjectHeight, tableLayout?.totalHeight.points ?? measureObjectHeight?($0.width.points, style) ?? 0)
-            } ?? minimumObjectHeight
-            if let frame = objectFrame, frame.height.points < requiredObjectHeight {
+            let measuredObjectHeight: Double
+            if let tableHeight = tableLayout?.totalHeight.points {
+                measuredObjectHeight = tableHeight
+            } else if let measureObjectHeight, let frame = objectFrame {
+                let measured = measureObjectHeight(frame.width.points, style)
+                guard measured.isFinite, measured >= 0 else {
+                    failures.append("\(layout.name): invalid measured object height"); continue
+                }
+                measuredObjectHeight = measured
+            } else {
+                measuredObjectHeight = 0
+            }
+            let requiredObjectHeight = max(minimumObjectHeight, measuredObjectHeight)
+            if let frame = objectFrame, !(frame.height.points >= requiredObjectHeight && frame.height > .zero) {
                 failures.append("\(layout.name): object region is too short"); continue
             }
             if let frame = objectFrame, !objectCaption.isEmpty {
-                let style = objectStyle(layout: layout, slot: objectSlot?.index)
                 let height = measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points)
                 let gap = 8.0
-                guard height.isFinite, frame.height.points - height - gap >= requiredObjectHeight else {
+                guard height.isFinite, height >= 0, height + gap < frame.height.points else {
                     failures.append("\(layout.name): object and caption need more space"); continue
                 }
-                objectFrame = Rect(x: frame.x, y: frame.y, width: frame.width,
-                                   height: .points(frame.height.points - height - gap))
-                captionFrame = Rect(x: frame.x, y: objectFrame!.maxY + .points(gap),
-                                    width: frame.width, height: .points(height))
+                let captionHeightEMU = EMU.points(height)
+                let gapEMU = EMU.points(gap)
+                let objectHeightEMU = frame.height - captionHeightEMU - gapEMU
+                let fitsRequired: Bool
+                if let tableHeight = tableLayout?.totalHeight {
+                    fitsRequired = objectHeightEMU >= tableHeight && objectHeightEMU.points >= minimumObjectHeight
+                } else {
+                    fitsRequired = objectHeightEMU.points >= requiredObjectHeight
+                }
+                guard objectHeightEMU > .zero, fitsRequired else {
+                    failures.append("\(layout.name): object and caption need more space"); continue
+                }
+                objectFrame = Rect(x: frame.x, y: frame.y, width: frame.width, height: objectHeightEMU)
+                captionFrame = Rect(x: frame.x, y: frame.y + objectHeightEMU + gapEMU,
+                                    width: frame.width, height: captionHeightEMU)
             }
             if let objectFrame, let validateObject {
                 do { try validateObject(objectFrame, style) }
@@ -325,9 +371,12 @@ public final class TemplateLayoutEngine {
                 penalty += 15 * (hi - lo) / max(1, hi)
             }
             if picture && candidate.pictureSlot == nil { penalty += 500; reasons.append("No image placeholder") }
-            if let aspect = imageAspect, aspect > 0, let frame = candidate.pictureSlot?.frame {
+            if let aspect = imageAspect, aspect.isFinite, aspect > 0,
+               let frame = candidate.pictureSlot?.frame, frame.width > .zero, frame.height > .zero {
                 let slotAspect = frame.width.points / frame.height.points
-                penalty += 40 * (1 - min(aspect, slotAspect) / max(aspect, slotAspect))
+                if slotAspect.isFinite, slotAspect > 0 {
+                    penalty += 40 * (1 - min(aspect, slotAspect) / max(aspect, slotAspect))
+                }
             }
             reasons.append("Compared semantic match, readable text, content area and balance")
             candidates[i].score = CompositionScore(penalty: penalty, reasons: reasons)
@@ -358,6 +407,22 @@ public final class TemplateLayoutEngine {
         let tableLayout: TableLayoutPlan?
     }
 
+    private func firstPlaceholderElements(in layout: SlideLayout) -> [Int: XML.Element] {
+        guard let spTree = try? layout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree") else {
+            return [:]
+        }
+        var firstByIndex: [Int: XML.Element] = [:]
+        for child in spTree.childElements {
+            guard !["p:nvGrpSpPr", "p:grpSpPr", "p:extLst"].contains(child.name),
+                  let ph = child.childElements.first?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") else {
+                continue
+            }
+            let idx = ph[attribute: "idx"].flatMap(Int.init) ?? 0
+            if firstByIndex[idx] == nil { firstByIndex[idx] = child }
+        }
+        return firstByIndex
+    }
+
     // Pagination prepares every page before inserting any slides. Its table
     // geometry was freshly measured as one complete operation.
     func prepare(_ plan: TemplateSlidePlan, title: String, columns: [[LayoutParagraph]],
@@ -370,10 +435,14 @@ public final class TemplateLayoutEngine {
         let titleParagraphs = plan.combinesTitleAndBody ? coverParagraphs(title: title, columns: columns) : [LayoutParagraph(title)]
         var prepared: [(Int, XML.Element)] = []
         let contents = [(plan.title.index, titleParagraphs)] + zip(plan.textSlots, columns).map { ($0.index, $1) }
+        let firstByIndex = firstPlaceholderElements(in: plan.layout)
+        let layoutPlaceholders = plan.layout.placeholders
         // Validate the exact written bodies before adding a slide. Content,
         // template styles or registered fonts may have changed since planning.
         for (index, paragraphs) in contents {
-            guard let context = context(plan.layout, slot: index), context.supported,
+            guard firstByIndex[index]?.name == "p:sp",
+                  let firstSlot = layoutPlaceholders.first(where: { $0.index == index }), !firstSlot.isFurniture,
+                  let context = context(plan.layout, slot: index), context.supported,
                   let fit = plan.textFits[index], valid(fit.frame) else {
                 throw LayoutError.cannotFit("The planned text placeholder is unavailable or unsupported.")
             }
@@ -392,7 +461,9 @@ public final class TemplateLayoutEngine {
         }
         if let table = plan.tableContent, let tableStyle {
             guard let frame = plan.objectFrame, valid(frame), let slot = plan.objectSlot,
-                  plan.layout.placeholders.first(where: { $0.index == slot.index })?.frame == slot.frame else {
+                  firstByIndex[slot.index]?.name == "p:sp",
+                  let firstSlot = layoutPlaceholders.first(where: { $0.index == slot.index }),
+                  !firstSlot.isFurniture, firstSlot.frame == slot.frame else {
                 throw LayoutError.cannotFit("The planned table slot is unavailable.")
             }
             let current = try measuredTable ?? table.planned(in: presentation, width: frame.width, font: tableStyle.bodyFont,
@@ -408,26 +479,46 @@ public final class TemplateLayoutEngine {
 
     func write(_ plan: TemplateSlidePlan, prepared: PreparedSlide) throws -> Slide {
         let slide = try presentation.slides.add(clonedFrom: plan.layout)
-        for (index, body) in prepared.bodies {
-            guard let shape = slide.placeholder(idx: index) else { continue }
-            shape.element.removeChildren(named: "p:txBody")
-            shape.element.appendElement(body)
-            if let fit = plan.textFits[index], fit.frame != plan.layout.placeholders.first(where: { $0.index == index })?.frame {
-                shape.frame = fit.frame
+        do {
+            for (index, body) in prepared.bodies {
+                guard let shape = slide.placeholder(idx: index),
+                      shape.element.name == "p:sp",
+                      let type = shape.placeholder?.type,
+                      !["dt", "ftr", "sldNum", "hdr"].contains(type) else {
+                    throw LayoutError.cannotFit("The planned text placeholder is unavailable on the cloned slide.")
+                }
+                shape.element.removeChildren(named: "p:txBody")
+                if let extIndex = shape.element.children.firstIndex(where: {
+                    if case .element(let e) = $0 { return e.name == "p:extLst" }
+                    return false
+                }) {
+                    shape.element.children.insert(.element(body), at: extIndex)
+                } else {
+                    shape.element.appendElement(body)
+                }
+                if let fit = plan.textFits[index], fit.frame != plan.layout.placeholders.first(where: { $0.index == index })?.frame {
+                    shape.frame = fit.frame
+                }
             }
+            slide.part.markDirty()
+            if let table = plan.tableContent, let tableStyle = prepared.tableStyle,
+               let tableLayout = prepared.tableLayout, let frame = plan.objectFrame, let slot = plan.objectSlot {
+                let native = try slide.shapes.addTable(rows: table.rows.count, columns: tableLayout.columnWidths.count,
+                    frame: Rect(x: frame.x, y: frame.y, width: frame.width, height: tableLayout.totalHeight))
+                native.setLayoutContents(table.rows, font: tableStyle.bodyFont, size: 18 * objectScale)
+                try native.merge(table.merges)
+                try table.applyTextDirections(to: native)
+                native.columnWidths(tableLayout.columnWidths).rowHeights(tableLayout.rowHeights)
+                if let shape = slide.shapes.all.last { try slide.replacePlaceholder(index: slot.index, with: shape) }
+            }
+            return slide
+        } catch {
+            let addedIndex = presentation.slides.count - 1
+            if addedIndex >= 0, let added = try? presentation.slides[addedIndex], added.part.uri == slide.part.uri {
+                try? presentation.slides.remove(at: addedIndex)
+            }
+            throw error
         }
-        slide.part.markDirty()
-        if let table = plan.tableContent, let tableStyle = prepared.tableStyle,
-           let tableLayout = prepared.tableLayout, let frame = plan.objectFrame, let slot = plan.objectSlot {
-            let native = try slide.shapes.addTable(rows: table.rows.count, columns: tableLayout.columnWidths.count,
-                frame: Rect(x: frame.x, y: frame.y, width: frame.width, height: tableLayout.totalHeight))
-            native.setLayoutContents(table.rows, font: tableStyle.bodyFont, size: 18 * objectScale)
-            try native.merge(table.merges)
-            try table.applyTextDirections(to: native)
-            native.columnWidths(tableLayout.columnWidths).rowHeights(tableLayout.rowHeights)
-            if let shape = slide.shapes.all.last { try slide.replacePlaceholder(index: slot.index, with: shape) }
-        }
-        return slide
     }
 
     /// Height for a zero-inset, styled text block, including explicit newlines.
