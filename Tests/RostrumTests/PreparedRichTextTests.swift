@@ -269,4 +269,69 @@ import Testing
             #expect(rtl.glyphs.map(\.scalarRange.lowerBound) == [5, 6, 7, 4, 3, 2, 1, 0])
         }
     }
+
+    @Test func fitTextReusesPreparationAcrossAutofitLadderWithExactParity() throws {
+        let deck = try Presentation()
+        deck.theme.minorFont = "DejaVu Sans"
+        let library = try fonts()
+        let inherited = try XML.parse(Data("""
+        <a:lstStyle><a:defPPr><a:defRPr sz="2400"><a:latin typeface="+mn-lt"/></a:defRPr></a:defPPr></a:lstStyle>
+        """.utf8))
+        let slide = try deck.slides[0]
+        // Exercise multiple autofitLadder depths: mid-ladder fit and floor overflow.
+        for heightInches in [1.0, 0.2] {
+            let frame = Rect(x: .inches(0.5), y: .inches(0.5), width: .inches(2.5), height: .inches(heightInches))
+            let shape = try slide.shapes.addTextBox(frame)
+            let tf = try #require(shape.textFrame)
+            let p1 = tf.paragraphs[0]
+            let r1 = p1.addRun("AVATAR office café ")
+            r1.fontName = "DejaVu Sans"
+            r1.fontSize = 24
+            let r2 = p1.addRun("bold highlight")
+            r2.fontName = "DejaVu Sans"
+            r2.fontSize = 28
+            r2.bold = true
+            let p2 = tf.addParagraph()
+            p2.setBullet()
+            let r3 = p2.addRun("Repeated bullet copy with enough words to force multiple autofit ladder probes.")
+            r3.fontName = "DejaVu Sans"
+            r3.fontSize = 20
+
+            let widthPt = Double(frame.width.rawValue) / Double(EMU.perPoint)
+            let heightPt = Double(frame.height.rawValue) / Double(EMU.perPoint)
+            var expected = Autofit(fontScale: 25, lineSpacingReduction: 20, fits: false)
+            for step in TextMeasurer.autofitLadder {
+                let probe = RichTextLayout(
+                    textBody: tf.txBody, width: widthPt, height: heightPt,
+                    fonts: library, theme: deck.theme, inheritedStyles: [inherited],
+                    defaultPointSize: 18, lineSpacing: 1,
+                    fontScale: step.scale, lineSpacingReduction: step.reduction, maxLines: 64)
+                if probe.fits {
+                    expected = Autofit(fontScale: step.scale, lineSpacingReduction: step.reduction, fits: true)
+                    break
+                }
+            }
+            #expect(expected.fontScale < 100)
+
+            let actual = tf.fitText(in: frame, fonts: library, theme: deck.theme, inheritedStyles: [inherited])
+            #expect(actual == expected)
+            let normAutofit = tf.txBody.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit")
+            #expect(normAutofit?[attribute: "fontScale"] == String(Int((expected.fontScale * 1000).rounded())))
+            if expected.lineSpacingReduction > 0 {
+                #expect(normAutofit?[attribute: "lnSpcReduction"] == String(Int((expected.lineSpacingReduction * 1000).rounded())))
+            } else {
+                #expect(normAutofit?[attribute: "lnSpcReduction"] == nil)
+            }
+        }
+
+        // Table-cell fitText must remain single-pass and never write a:normAutofit.
+        let table = try slide.shapes.addTable(rows: 1, columns: 1,
+            frame: Rect(x: .inches(0.5), y: .inches(3.0), width: .inches(1.5), height: .inches(0.3)))
+        let cell = try table.cell(0, 0)
+        cell.text = String(repeating: "Overflow cell copy ", count: 12)
+        let cellResult = cell.textFrame.fitText(in: Rect(x: .zero, y: .zero, width: .inches(1.5), height: .inches(0.3)), fonts: library)
+        #expect(cellResult == Autofit(fontScale: 100, lineSpacingReduction: 0, fits: false))
+        #expect(cell.textFrame.txBody.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") == nil)
+    }
 }
+
