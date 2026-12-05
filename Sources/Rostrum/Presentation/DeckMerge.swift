@@ -28,6 +28,10 @@ final class SlideCopier {
     private var newNotesMaster: PackURI?
     private var sourceNotesSize: XML.Element?
     private var notesGeometryImports: [PackURI: NotesImportGeometry] = [:]
+    private let allowedSlides: Set<PackURI>
+    private var modernCommentIDsLoaded = false
+    private var knownModernCommentIDs: Set<String> = []
+    private var pendingStagedComments: [Part] = []
     /// Running allocator for the shared sldMasterId/sldLayoutId id namespace
     /// (2147483648+), which must be globally unique across the presentation.
     private var _nextBigId: Int?
@@ -38,10 +42,12 @@ final class SlideCopier {
     /// carry specific content types and need per-part Overrides.
     private static let defaultExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "xlsx", "fntdata"]
 
-    init(source: OPCPackage, dest: OPCPackage, destPresentation: Part) {
+    init(source: OPCPackage, dest: OPCPackage, destPresentation: Part,
+         allowedSlides: Set<PackURI> = []) {
         self.source = source
         self.dest = dest
         self.destPresentation = destPresentation
+        self.allowedSlides = allowedSlides
     }
 
     /// Copy `sourceURI` (and everything it references) into `dest`, returning
@@ -51,6 +57,10 @@ final class SlideCopier {
         let sourcePart = try source.part(at: sourceURI)
         let sourceURI = sourcePart.uri
         if let existing = map[sourceURI] { return existing }
+        if sourcePart.contentType == ContentType.slide, !allowedSlides.contains(sourceURI) {
+            throw RostrumError.packageInvalid(
+                "imported slide graph references unrequested slide \(sourceURI)")
+        }
         // A source part whose DOM was mutated carries a stale blob until
         // flushed; copy the current bytes, not the pre-edit ones.
         sourcePart.flushIfDirty()
@@ -89,6 +99,9 @@ final class SlideCopier {
 
         let destPart = try sourcePart.cloned(uri: destURI)
         stagedParts[destURI] = destPart
+        if destPart.contentType == ModernComments.commentsContentType {
+            pendingStagedComments.append(destPart)
+        }
 
         // A copied master carries the source's sldLayoutId ids verbatim, which
         // collide with the destination's — renumber them into fresh unique ids.
@@ -105,6 +118,13 @@ final class SlideCopier {
                 destPart.rels.add(rId: rel.rId, type: rel.type, target: rel.target, isExternal: true)
             } else {
                 let targetSource = PackURI.resolve(target: rel.target, relativeTo: sourceURI.baseURI)
+                if rel.type == RelType.slide {
+                    let resolvedTarget = try source.part(at: targetSource)
+                    guard allowedSlides.contains(resolvedTarget.uri) else {
+                        throw RostrumError.packageInvalid(
+                            "imported slide graph references unrequested slide \(resolvedTarget.uri)")
+                    }
+                }
                 let targetDest = try copy(targetSource)
                 destPart.rels.add(rId: rel.rId, type: rel.type,
                                   target: destURI.relativeReference(to: targetDest))
@@ -316,15 +336,30 @@ final class SlideCopier {
             }
             try prepareAuthors(legacy: false)
             try authorImport?.remapAuthors(in: comments)
-            var ids: Set<String> = []
-            for part in Array(dest.parts.values) + Array(stagedParts.values)
-                where part.contentType == ModernComments.commentsContentType {
-                ModernComments.visit(in: try part.dom()) { element, ns, name in
-                    if ns == ModernComments.ns, name == "cm" || name == "reply",
-                       let id = element[attribute: "id"] { ids.insert(id.uppercased()) }
+            if !modernCommentIDsLoaded {
+                for part in dest.parts.values.sorted(by: { $0.uri.value < $1.uri.value })
+                    where part.contentType == ModernComments.commentsContentType {
+                    ModernComments.visit(in: try part.dom()) { element, ns, name in
+                        if ns == ModernComments.ns, name == "cm" || name == "reply",
+                           let id = element[attribute: "id"] {
+                            knownModernCommentIDs.insert(id.uppercased())
+                        }
+                    }
                 }
+                modernCommentIDsLoaded = true
             }
-            try ModernComments.retargetCopy(comments, slideID: slideID, avoiding: &ids)
+            if !pendingStagedComments.isEmpty {
+                for part in pendingStagedComments {
+                    ModernComments.visit(in: try part.dom()) { element, ns, name in
+                        if ns == ModernComments.ns, name == "cm" || name == "reply",
+                           let id = element[attribute: "id"] {
+                            knownModernCommentIDs.insert(id.uppercased())
+                        }
+                    }
+                }
+                pendingStagedComments.removeAll(keepingCapacity: true)
+            }
+            try ModernComments.retargetCopy(comments, slideID: slideID, avoiding: &knownModernCommentIDs)
         }
     }
 
@@ -481,8 +516,10 @@ extension Slides {
         }
         let dom = try destPresentationPart.dom()
         let list = try destSldIdLst()
+        let allowedSlides = Set(sourceSlides.map { $0.part.uri })
         let copier = SlideCopier(source: source.package, dest: destPackage,
-                                 destPresentation: destPresentationPart)
+                                 destPresentation: destPresentationPart,
+                                 allowedSlides: allowedSlides)
         try copier.importEmbeddedFonts()
         var copied: [(uri: PackURI, id: Int)] = []
         for (offset, sourceSlide) in sourceSlides.enumerated() {
