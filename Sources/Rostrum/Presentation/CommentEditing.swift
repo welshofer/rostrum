@@ -532,9 +532,17 @@ extension Comment {
         guard !isReply, OOXMLBounds.coordinate.contains(x.rawValue), OOXMLBounds.coordinate.contains(y.rawValue) else {
             throw RostrumError.packageInvalid("invalid comment position or reply operation")
         }
+        let root = try part.dom()
+        guard ModernComments.namespacesInScope(at: cm, in: root) != nil else {
+            throw RostrumError.packageInvalid("comment has already been deleted")
+        }
         let position = children("pos").first ?? XML.Element(ModernComments.qualified("pos", like: cm))
         if !cm.childElements.contains(where: { $0 === position }) {
-            cm.insertChild(position, beforeAnyOf: [children("replyLst").first?.name, children("txBody").first?.name].compactMap { $0 })
+            cm.insertChild(position, beforeAnyOf: [
+                children("replyLst").first?.name,
+                children("txBody").first?.name,
+                children("extLst").first?.name,
+            ].compactMap { $0 })
         }
         position[attribute: "x"] = String(x.rawValue)
         position[attribute: "y"] = String(y.rawValue)
