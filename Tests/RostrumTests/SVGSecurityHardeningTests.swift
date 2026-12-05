@@ -229,4 +229,135 @@ import Testing
         #expect(rendered.contains("data:image/png;base64,"))
         #expect(!rendered.contains("data:image/svg+xml;base64,"))
     }
+
+    @Test func rejectsInvalidXMLNSAndMaskClipGradientCyclesOrBombs() {
+        // 1. Invalid xmlns on child elements and invalid xmlns:xlink on root/children must be rejected.
+        let childXHTML = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <svg xmlns="http://www.w3.org/1999/xhtml" width="10" height="10"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(childXHTML) == nil)
+
+        let badXlink = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://evil.example/xlink" width="100" height="100">
+              <rect width="10" height="10"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(badXlink) == nil)
+
+        // 2. Exponential mask DAG amplification (direct attribute and via <style> class) must be rejected.
+        var maskBomb = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><defs>"
+        maskBomb += "<mask id=\"m0\"><rect width=\"1\" height=\"1\" fill=\"#fff\"/></mask>"
+        for level in 1...8 {
+            maskBomb += "<mask id=\"m\(level)\">"
+                + String(repeating: "<g mask=\"url(#m\(level - 1))\"/>", count: 10)
+                + "</mask>"
+        }
+        maskBomb += "</defs><rect width=\"100\" height=\"100\" mask=\"url(#m8)\"/></svg>"
+        #expect(SVGEmbeddedImage.size(Data(maskBomb.utf8)) == nil)
+
+        var cssMaskBomb = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><style>"
+        for level in 0...7 {
+            cssMaskBomb += ".c\(level) { mask: url(#m\(level)); } "
+        }
+        cssMaskBomb += "</style><defs><mask id=\"m0\"><rect width=\"1\" height=\"1\"/></mask>"
+        for level in 1...8 {
+            cssMaskBomb += "<mask id=\"m\(level)\">"
+                + String(repeating: "<g class=\"c\(level - 1)\"/>", count: 10)
+                + "</mask>"
+        }
+        cssMaskBomb += "</defs><rect width=\"100\" height=\"100\" mask=\"url(#m8)\"/></svg>"
+        #expect(SVGEmbeddedImage.size(Data(cssMaskBomb.utf8)) == nil)
+
+        // 3. Cycles across clipPath, mask, and linearGradient href must be rejected.
+        let clipCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <defs>
+                <clipPath id="c1"><g clip-path="url(#c2)"/></clipPath>
+                <clipPath id="c2"><g clip-path="url(#c1)"/></clipPath>
+              </defs>
+              <rect width="100" height="100" clip-path="url(#c1)"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(clipCycle) == nil)
+
+        let gradientCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <defs>
+                <linearGradient id="g1" href="#g2"/>
+                <linearGradient id="g2" href="#g1"/>
+              </defs>
+              <rect width="100" height="100" fill="url(#g1)"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(gradientCycle) == nil)
+
+        // 4. Combining-mark and CRLF class-separator bypasses, mask-image/vendor-prefixed
+        //    CSS properties, child xmlns:xlink, and >=64-deep <defs> chains must all be rejected.
+        let childBadXlink = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <g xmlns:xlink="http://evil.example/xlink"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(childBadXlink) == nil)
+
+        let combiningClassCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <style>.c0 { mask: url(#m1); }</style>
+              <defs>
+                <mask id="m1"><g class="c0 \u{0300}"/></mask>
+              </defs>
+              <rect width="100" height="100" mask="url(#m1)"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(combiningClassCycle) == nil)
+
+        let crlfClassCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <style>.c0 { clip-path: url(#c1); }</style>
+              <defs>
+                <clipPath id="c1"><g class="c0&#13;&#10;other"/></clipPath>
+              </defs>
+              <rect width="100" height="100" clip-path="url(#c1)"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(crlfClassCycle) == nil)
+
+        let maskImageCycle = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <style>.mi { mask-image: url(#m1); }</style>
+              <defs>
+                <mask id="m1"><g class="mi"/></mask>
+              </defs>
+              <rect width="100" height="100" class="mi"/>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(maskImageCycle) == nil)
+
+        var deepGradientChain = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><defs>"
+        deepGradientChain += "<linearGradient id=\"g0\"><stop offset=\"0%\" stop-color=\"#000\"/></linearGradient>"
+        for i in 1...65 {
+            deepGradientChain += "<linearGradient id=\"g\(i)\" href=\"#g\(i - 1)\"/>"
+        }
+        deepGradientChain += "</defs><rect width=\"100\" height=\"100\" fill=\"url(#g65)\"/></svg>"
+        #expect(SVGEmbeddedImage.size(Data(deepGradientChain.utf8)) == nil)
+
+        // 5. Positive control: valid nested SVG xmlns, xlink, mask, clipPath, and gradient href succeed.
+        let validComplex = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="50">
+              <style>.masked { mask: url(#m1); clip-path: url(#c1); }</style>
+              <defs>
+                <linearGradient id="base"><stop offset="0%" stop-color="#000"/><stop offset="100%" stop-color="#fff"/></linearGradient>
+                <linearGradient id="derived" xlink:href="#base"/>
+                <clipPath id="c1"><rect width="50" height="50"/></clipPath>
+                <mask id="m1"><rect width="100" height="50" fill="#fff"/></mask>
+              </defs>
+              <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+                <rect class="masked" width="100" height="50" fill="url(#derived)"/>
+              </svg>
+            </svg>
+            """.utf8)
+        #expect(SVGEmbeddedImage.size(validComplex) != nil)
+    }
 }

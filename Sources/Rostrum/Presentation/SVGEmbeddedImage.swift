@@ -62,6 +62,7 @@ enum SVGEmbeddedImage {
         let maxNodes = 65536
         var count = 0
         var elementsById: [String: XML.Element] = [:]
+        var classRefs: [String: [String]] = [:]
         func valid(_ node: XML.Element, depth: Int) -> Bool {
             count += 1
             guard depth < 64, count <= maxNodes, elements.contains(node.name) else { return false }
@@ -69,7 +70,14 @@ enum SVGEmbeddedImage {
             var seenXlinkHref: String?
             for attribute in node.attributes {
                 guard attributes.contains(attribute.name) else { return false }
-                if attribute.name.hasPrefix("xmlns") { continue }
+                if attribute.name == "xmlns" {
+                    guard attribute.value == "http://www.w3.org/2000/svg" else { return false }
+                    continue
+                }
+                if attribute.name == "xmlns:xlink" {
+                    guard attribute.value == "http://www.w3.org/1999/xlink" else { return false }
+                    continue
+                }
                 let rawValue = Self.trimASCIIWhitespace(attribute.value)
                 guard !rawValue.utf8.contains(0x5C), !rawValue.utf8.contains(0x26) else { return false }
                 if attribute.name == "id" {
@@ -95,12 +103,14 @@ enum SVGEmbeddedImage {
             }
             if node.name == "style" {
                 // Office's solid-color/stroke/fragment-URL class rules; no imports, external URLs or general CSS.
-                guard Self.isValidStyleSheet(node.textContent) else { return false }
+                guard Self.parseStyleSheet(node.textContent, collectingReferencesInto: &classRefs) else { return false }
             }
             return node.childElements.allSatisfy { valid($0, depth: depth + 1) }
         }
         guard valid(root, depth: 0),
-              Self.withinExpandedNodeBudget(root, elementsById: elementsById, limit: maxNodes) else {
+              Self.withinExpandedNodeBudget(
+                root, elementsById: elementsById, classRefs: classRefs, limit: maxNodes
+              ) else {
             return nil
         }
 
@@ -190,6 +200,14 @@ enum SVGEmbeddedImage {
 
     /// Linear-time validator for Office's `.class { prop: value; }` SVG style blocks.
     static func isValidStyleSheet(_ css: String) -> Bool {
+        var ignored: [String: [String]] = [:]
+        return parseStyleSheet(css, collectingReferencesInto: &ignored)
+    }
+
+    private static func parseStyleSheet(
+        _ css: String,
+        collectingReferencesInto classRefs: inout [String: [String]]
+    ) -> Bool {
         guard !css.utf8.contains(0x40), !css.utf8.contains(0x5C) else { return false }
         let bytes = Array(css.utf8)
         let n = bytes.count
@@ -198,9 +216,11 @@ enum SVGEmbeddedImage {
         while i < n {
             guard bytes[i] == 0x2E else { return false } // '.'
             i += 1
+            let classStart = i
             guard i < n, isIdentStart(bytes[i]) else { return false }
             i += 1
             while i < n && isCSSIdentContinue(bytes[i]) { i += 1 }
+            let className = String(decoding: bytes[classStart..<i], as: UTF8.self)
             while i < n && isASCIIWhitespace(bytes[i]) { i += 1 }
             guard i < n, bytes[i] == 0x7B else { return false } // '{'
             i += 1
@@ -231,6 +251,13 @@ enum SVGEmbeddedImage {
                     ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2D
                 }) else { return false }
                 if isValidFragmentURL(val) {
+                    let lowerProp = prop.lowercased()
+                    if lowerProp != "fill" && lowerProp != "stroke" {
+                        let refID = String(val.dropFirst(5).dropLast())
+                        if classRefs[className]?.contains(refID) != true {
+                            classRefs[className, default: []].append(refID)
+                        }
+                    }
                     sawDeclaration = true
                     continue
                 }
@@ -250,54 +277,78 @@ enum SVGEmbeddedImage {
 
     private enum ExpansionState {
         case visiting
-        case count(Int)
+        case done(count: Int, maxRefDepth: Int)
     }
 
     private static func withinExpandedNodeBudget(
         _ root: XML.Element,
         elementsById: [String: XML.Element],
+        classRefs: [String: [String]],
         limit: Int
     ) -> Bool {
         var memo: [ObjectIdentifier: ExpansionState] = [:]
-        func expanded(_ node: XML.Element, useDepth: Int) -> Int? {
-            guard useDepth < 64 else { return nil }
+        func expanded(_ node: XML.Element, refDepth: Int) -> (count: Int, maxRefDepth: Int)? {
+            guard refDepth < 64 else { return nil }
             let key = ObjectIdentifier(node)
             if let existing = memo[key] {
                 switch existing {
                 case .visiting: return nil
-                case .count(let c): return c
+                case .done(let c, let subDepth):
+                    guard refDepth + subDepth < 64 else { return nil }
+                    return (c, subDepth)
                 }
             }
             memo[key] = .visiting
             var total = 1
-            if node.name == "use" {
-                var targetIds: [String] = []
-                for attrName in ["href", "xlink:href"] {
-                    if let raw = node[attribute: attrName] {
-                        let trimmed = trimASCIIWhitespace(raw)
-                        if trimmed.hasPrefix("#") {
-                            let id = String(trimmed.dropFirst())
-                            if !targetIds.contains(id) { targetIds.append(id) }
-                        }
+            var maxSubRefDepth = 0
+            var targetIds: [String] = []
+            func addTarget(_ id: String) {
+                if !targetIds.contains(id) { targetIds.append(id) }
+            }
+            for attrName in ["href", "xlink:href"] {
+                if let raw = node[attribute: attrName] {
+                    let trimmed = trimASCIIWhitespace(raw)
+                    if trimmed.hasPrefix("#") {
+                        addTarget(String(trimmed.dropFirst()))
                     }
                 }
-                for targetId in targetIds {
-                    if let target = elementsById[targetId] {
-                        guard let refWeight = expanded(target, useDepth: useDepth + 1) else { return nil }
-                        total += refWeight
-                        if total > limit { return nil }
+            }
+            for attrName in ["mask", "clip-path"] {
+                if let raw = node[attribute: attrName] {
+                    let trimmed = trimASCIIWhitespace(raw)
+                    if isValidFragmentURL(trimmed) {
+                        addTarget(String(trimmed.dropFirst(5).dropLast()))
                     }
+                }
+            }
+            if !classRefs.isEmpty, let rawClasses = node[attribute: "class"] {
+                for slice in rawClasses.utf8.split(whereSeparator: Self.isASCIIWhitespace) {
+                    let cls = String(decoding: slice, as: UTF8.self)
+                    if let refs = classRefs[cls] {
+                        for id in refs { addTarget(id) }
+                    }
+                }
+            }
+            for targetId in targetIds {
+                if let target = elementsById[targetId] {
+                    guard let ref = expanded(target, refDepth: refDepth + 1) else { return nil }
+                    total += ref.count
+                    if total > limit { return nil }
+                    maxSubRefDepth = max(maxSubRefDepth, 1 + ref.maxRefDepth)
+                    if refDepth + maxSubRefDepth >= 64 { return nil }
                 }
             }
             for child in node.childElements {
-                guard let childWeight = expanded(child, useDepth: useDepth) else { return nil }
-                total += childWeight
+                guard let childResult = expanded(child, refDepth: refDepth) else { return nil }
+                total += childResult.count
                 if total > limit { return nil }
+                maxSubRefDepth = max(maxSubRefDepth, childResult.maxRefDepth)
+                if refDepth + maxSubRefDepth >= 64 { return nil }
             }
-            memo[key] = .count(total)
-            return total
+            memo[key] = .done(count: total, maxRefDepth: maxSubRefDepth)
+            return (total, maxSubRefDepth)
         }
-        guard let total = expanded(root, useDepth: 0), total <= limit else { return false }
+        guard let result = expanded(root, refDepth: 0), result.count <= limit else { return false }
         return true
     }
 }

@@ -16,10 +16,36 @@ enum GradientStops {
     static func resolved(_ gradient: XML.Element, theme: Theme) -> [Stop] {
         let authored = (gradient.firstChild(named: "a:gsLst")?.children(named: "a:gs") ?? []).map { node in
             let resolved = SVGPaint.resolve(in: node, theme: theme)
-            return Stop(position: Double(node.boundedInt("pos", in: 0...100_000) ?? 0) / 100_000,
+            return Stop(position: parsePosition(node[attribute: "pos"]),
                         color: resolved?.color ?? .black, alpha: resolved?.opacity ?? 1)
         }
-        return interpolated(authored)
+        return interpolated(authored.sorted { $0.position < $1.position })
+    }
+
+    private static func parsePosition(_ raw: String?) -> Double {
+        guard let raw, !raw.isEmpty else { return 0 }
+        if let intValue = Int(raw), (0...100_000).contains(intValue) {
+            return Double(intValue) / 100_000
+        }
+        guard raw.hasSuffix("%") else { return 0 }
+        let number = raw.dropLast()
+        guard !number.isEmpty else { return 0 }
+        var dotCount = 0
+        var hasDigit = false
+        for byte in number.utf8 {
+            if byte >= 0x30 && byte <= 0x39 {
+                hasDigit = true
+            } else if byte == 0x2E {
+                dotCount += 1
+                if dotCount > 1 { return 0 }
+            } else {
+                return 0
+            }
+        }
+        guard hasDigit, let percent = Double(number), percent.isFinite, percent >= 0, percent <= 100 else {
+            return 0
+        }
+        return percent / 100
     }
 
     static func interpolated(_ authored: [Stop]) -> [Stop] {

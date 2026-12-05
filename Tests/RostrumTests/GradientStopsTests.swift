@@ -61,4 +61,66 @@ import Testing
         let reopened = try Presentation(data: before)
         #expect(try reopened.renderSVG(slideAt: 0) == svg)
     }
+
+    @Test func sortsOutOfOrderStopsAndParsesPercentagePositions() throws {
+        let deck = try Presentation()
+        let theme = deck.theme
+
+        // 1. Out-of-order integer stops [100000, 0] must sort to [0, 1] and trigger Office interpolation.
+        let reversedXML = try XML.parse(Data("""
+        <a:gradFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:gsLst>
+            <a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs>
+            <a:gs pos="0"><a:srgbClr val="000000"/></a:gs>
+          </a:gsLst>
+        </a:gradFill>
+        """.utf8))
+        let canonicalXML = try XML.parse(Data("""
+        <a:gradFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:gsLst>
+            <a:gs pos="0"><a:srgbClr val="000000"/></a:gs>
+            <a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs>
+          </a:gsLst>
+        </a:gradFill>
+        """.utf8))
+        let reversedResolved = GradientStops.resolved(reversedXML, theme: theme)
+        let canonicalResolved = GradientStops.resolved(canonicalXML, theme: theme)
+        #expect(reversedResolved.count == 33)
+        #expect(reversedResolved.map(\.position) == canonicalResolved.map(\.position))
+        #expect(reversedResolved.map(\.color) == canonicalResolved.map(\.color))
+
+        // 2. ECMA-376 percentage strings (out-of-order mirrored 3-stop) parse and interpolate identically.
+        let pctXML = try XML.parse(Data("""
+        <a:gradFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:gsLst>
+            <a:gs pos="100%"><a:srgbClr val="000000"/></a:gs>
+            <a:gs pos="25.0%"><a:srgbClr val="FFFFFF"/></a:gs>
+            <a:gs pos="0%"><a:srgbClr val="000000"/></a:gs>
+          </a:gsLst>
+        </a:gradFill>
+        """.utf8))
+        let pctResolved = GradientStops.resolved(pctXML, theme: theme)
+        try #require(pctResolved.count == 65)
+        #expect(pctResolved[0].position == 0 && pctResolved[0].color == .black)
+        #expect(pctResolved[32].position == 0.25 && pctResolved[32].color == .white)
+        #expect(pctResolved[64].position == 1 && pctResolved[64].color == .black)
+
+        // 3. Equal-position stops keep their authored order (hard transition), and invalid pos falls back to 0.
+        let edgeXML = try XML.parse(Data("""
+        <a:gradFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:gsLst>
+            <a:gs pos="50%"><a:srgbClr val="FF0000"/></a:gs>
+            <a:gs pos="50000"><a:srgbClr val="0000FF"/></a:gs>
+            <a:gs pos="150%"><a:srgbClr val="00FF00"/></a:gs>
+            <a:gs pos="NaN%"><a:srgbClr val="FFFF00"/></a:gs>
+          </a:gsLst>
+        </a:gradFill>
+        """.utf8))
+        let edgeResolved = GradientStops.resolved(edgeXML, theme: theme)
+        try #require(edgeResolved.count == 4)
+        #expect(edgeResolved[0].position == 0 && edgeResolved[0].color == Color("00FF00"))
+        #expect(edgeResolved[1].position == 0 && edgeResolved[1].color == Color("FFFF00"))
+        #expect(edgeResolved[2].position == 0.5 && edgeResolved[2].color == Color("FF0000"))
+        #expect(edgeResolved[3].position == 0.5 && edgeResolved[3].color == Color("0000FF"))
+    }
 }
