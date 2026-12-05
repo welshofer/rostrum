@@ -27,6 +27,11 @@ public extension TableCell {
     func setBorder(_ edge: TableCellBorder, line: Line?) -> TableCell {
         let element = Line.makeElement(line)
         element.name = edge.rawValue
+        if let line {
+            // ECMA-376 ST_LineWidth: 0...20_116_800 EMU (0...1584 pt).
+            let clampedWidth = Swift.min(Swift.max(0, line.width.rawValue), 20_116_800)
+            element[attribute: "w"] = String(clampedWidth)
+        }
         let property = tcPr
         if let existing = property.firstChild(named: edge.rawValue) {
             // Replace modeled line properties, retaining extension data.
@@ -43,6 +48,14 @@ public extension TableCell {
                 let preset = existing.getOrAddChild("a:prstDash", beforeAnyOf:
                     ["a:round", "a:bevel", "a:miter", "a:headEnd", "a:tailEnd", "a:extLst"])
                 preset[attribute: "val"] = dash.rawValue
+            }
+            if let headEnd = line?.headEnd {
+                existing.removeChildren(named: "a:headEnd")
+                existing.insertChild(headEnd.makeElement(named: "a:headEnd"), beforeAnyOf: ["a:tailEnd", "a:extLst"])
+            }
+            if let tailEnd = line?.tailEnd {
+                existing.removeChildren(named: "a:tailEnd")
+                existing.insertChild(tailEnd.makeElement(named: "a:tailEnd"), beforeAnyOf: ["a:extLst"])
             }
         } else {
             let edges = TableCellBorder.allCases.map(\.rawValue)
@@ -76,7 +89,7 @@ public extension Table {
     var styleID: String? {
         get { tbl.firstChild(named: "a:tblPr")?.firstChild(named: "a:tableStyleId")?.textContent }
         set {
-            let properties = tbl.getOrAddChild("a:tblPr", beforeAnyOf: ["a:tblGrid"])
+            let properties = tbl.getOrAddChild("a:tblPr", beforeAnyOf: ["a:tblGrid", "a:tr"])
             properties.removeChildren(named: "a:tableStyle")
             if let newValue {
                 properties.getOrAddChild("a:tableStyleId", beforeAnyOf: ["a:extLst"]).children = [.text(newValue)]
@@ -106,7 +119,7 @@ public extension Table {
         return TableMergeTopology.flag(properties, name)
     }
     private func setTableFlag(_ name: String, _ value: Bool) {
-        tbl.getOrAddChild("a:tblPr", beforeAnyOf: ["a:tblGrid"])[attribute: name] = value ? "1" : nil
+        tbl.getOrAddChild("a:tblPr", beforeAnyOf: ["a:tblGrid", "a:tr"])[attribute: name] = value ? "1" : nil
         part.markDirty()
     }
 
@@ -122,9 +135,12 @@ public extension Table {
             }
         }
         let presentation = try package.mainDocumentPart()
-        let existing = try presentation.rels.first(ofType: RelType.tableStyles).map {
-            guard !$0.isExternal else { throw RostrumError.packageInvalid("table styles must be internal") }
-            return try package.part(at: PackURI.resolve(target: $0.target, relativeTo: presentation.uri.baseURI))
+        let styleRels = presentation.rels.all(ofType: RelType.tableStyles)
+        if styleRels.contains(where: \.isExternal) {
+            throw RostrumError.packageInvalid("table styles must be internal")
+        }
+        let existing = try styleRels.first.map {
+            try package.part(at: PackURI.resolve(target: $0.target, relativeTo: presentation.uri.baseURI))
         }
         let root: XML.Element
         let stylePart: Part
@@ -134,9 +150,13 @@ public extension Table {
             stylePart = existing
         } else {
             root = XML.Element("a:tblStyleLst", attributes: [("xmlns:a", "http://schemas.openxmlformats.org/drawingml/2006/main"), ("def", id)])
+            let untypedLower = Set(package.untypedEntries.map { ("/" + $0.name).lowercased() })
             var suffix = 1
             var uri = PackURI("/ppt/tableStyles.xml")
-            while package.parts[uri] != nil { suffix += 1; uri = PackURI("/ppt/tableStyles\(suffix).xml") }
+            while (try? package.part(at: uri)) != nil || untypedLower.contains(uri.value.lowercased()) {
+                suffix += 1
+                uri = PackURI("/ppt/tableStyles\(suffix).xml")
+            }
             stylePart = package.addPart(uri: uri, contentType: ContentType.tableStyles, blob: Data(root.serialized().utf8))
             package.contentTypes.setOverride(partName: uri, contentType: ContentType.tableStyles)
             presentation.rels.add(type: RelType.tableStyles, target: presentation.uri.relativeReference(to: uri))

@@ -6,6 +6,7 @@ import Foundation
 enum TableStyleXML {
     static let drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
     static let relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    static let markupCompatibility = "http://schemas.openxmlformats.org/markup-compatibility/2006"
     static let defaults = ["a": drawing, "r": relationships]
 
     static func bindings(_ node: XML.Element, inheriting: [String: String]) -> [String: String] {
@@ -16,11 +17,14 @@ enum TableStyleXML {
         }
         return result
     }
+    private static func splitQName(_ name: String) -> (prefix: String, local: String) {
+        guard let colon = name.firstIndex(of: ":") else { return ("", name) }
+        return (String(name[..<colon]), String(name[name.index(after: colon)...]))
+    }
     static func expanded(_ name: String, namespaces: [String: String], attribute: Bool = false) -> String {
-        let pieces = name.split(separator: ":", maxSplits: 1).map(String.init)
-        let prefix = pieces.count == 2 ? pieces[0] : ""
+        let (prefix, local) = splitQName(name)
         let namespace = attribute && prefix.isEmpty ? "" : namespaces[prefix] ?? ""
-        return "{\(namespace)}\(pieces.last!)"
+        return "{\(namespace)}\(local)"
     }
     static func walk(_ root: XML.Element, namespaces: [String: String] = defaults,
                      _ body: (XML.Element, [String: String]) throws -> Void) rethrows {
@@ -39,20 +43,102 @@ enum TableStyleXML {
             expanded($0.name, namespaces: namespaces, attribute: true).hasPrefix("{\(relationships)}") ? $0.name : nil
         }
     }
+    private static func ancestors(of target: XML.Element, in root: XML.Element) -> [XML.Element]? {
+        if root === target { return [] }
+        var stack: [(element: XML.Element, nextChild: Int)] = [(root, 0)]
+        while !stack.isEmpty {
+            let topIndex = stack.count - 1
+            let current = stack[topIndex].element
+            let childIdx = stack[topIndex].nextChild
+            if childIdx >= current.children.count {
+                stack.removeLast()
+                continue
+            }
+            stack[topIndex].nextChild = childIdx + 1
+            guard case .element(let child) = current.children[childIdx] else { continue }
+            if child === target { return stack.map(\.element) }
+            stack.append((child, 0))
+        }
+        return nil
+    }
     static func copy(_ definition: XML.Element, from root: XML.Element?) -> XML.Element {
         let clone = definition.deepCopy()
-        let scope = bindings(root ?? definition, inheriting: defaults)
+        let chain: [XML.Element]
+        if let root {
+            chain = ancestors(of: definition, in: root) ?? [root]
+        } else {
+            chain = []
+        }
+        let mcPrefix = "{\(markupCompatibility)}"
+        var scope = defaults
+        var inheritedAttrs: [(key: String, name: String, value: String)] = []
+        var inheritedIndex: [String: Int] = [:]
+        for ancestor in chain {
+            scope = bindings(ancestor, inheriting: scope)
+            for attribute in ancestor.attributes {
+                let expandedName = expanded(attribute.name, namespaces: scope, attribute: true)
+                let key: String?
+                if expandedName.hasPrefix(mcPrefix) {
+                    key = expandedName
+                } else if attribute.name == "xml:space" || attribute.name == "xml:lang" {
+                    key = attribute.name
+                } else {
+                    key = nil
+                }
+                if let key {
+                    if let idx = inheritedIndex[key] {
+                        inheritedAttrs[idx] = (key, attribute.name, attribute.value)
+                    } else {
+                        inheritedIndex[key] = inheritedAttrs.count
+                        inheritedAttrs.append((key, attribute.name, attribute.value))
+                    }
+                }
+            }
+        }
+        var cloneScope = bindings(clone, inheriting: scope)
+        let cloneKeys = Set(clone.attributes.map { attr in
+            let expandedName = expanded(attr.name, namespaces: cloneScope, attribute: true)
+            if expandedName.hasPrefix(mcPrefix) {
+                return expandedName
+            }
+            return attr.name
+        })
         for (prefix, namespace) in scope.sorted(by: { $0.key < $1.key }) {
             let name = prefix.isEmpty ? "xmlns" : "xmlns:\(prefix)"
             if clone[attribute: name] == nil { clone[attribute: name] = namespace }
         }
         // Markup-compatibility and xml:space/lang context is inherited by
         // descendants just like namespace bindings. Keep it with moved XML.
-        for attribute in root?.attributes ?? [] {
-            let name = expanded(attribute.name, namespaces: scope, attribute: true)
-            if name.hasPrefix("{http://schemas.openxmlformats.org/markup-compatibility/2006}")
-                || attribute.name == "xml:space" || attribute.name == "xml:lang" {
-                if clone[attribute: attribute.name] == nil { clone[attribute: attribute.name] = attribute.value }
+        for (key, name, value) in inheritedAttrs {
+            guard !cloneKeys.contains(key) else { continue }
+            if key.hasPrefix(mcPrefix) {
+                let (origPrefix, local) = splitQName(name)
+                let emittedPrefix: String
+                if !origPrefix.isEmpty, cloneScope[origPrefix] == markupCompatibility {
+                    emittedPrefix = origPrefix
+                } else if let existing = cloneScope
+                    .filter({ !$0.key.isEmpty && $0.value == markupCompatibility })
+                    .map(\.key)
+                    .sorted()
+                    .first {
+                    emittedPrefix = existing
+                } else {
+                    var candidate = "mc"
+                    var suffix = 1
+                    while cloneScope[candidate] != nil {
+                        candidate = "mc\(suffix)"
+                        suffix += 1
+                    }
+                    clone[attribute: "xmlns:\(candidate)"] = markupCompatibility
+                    cloneScope[candidate] = markupCompatibility
+                    emittedPrefix = candidate
+                }
+                let emittedName = "\(emittedPrefix):\(local)"
+                if clone[attribute: emittedName] == nil {
+                    clone[attribute: emittedName] = value
+                }
+            } else if clone[attribute: name] == nil {
+                clone[attribute: name] = value
             }
         }
         return clone
@@ -61,12 +147,12 @@ enum TableStyleXML {
         let clone = copy(definition, from: root)
         walk(clone) { node, scope in
             if expanded(node.name, namespaces: scope).hasPrefix("{\(drawing)}") {
-                node.name = "a:" + String(node.name.split(separator: ":").last!)
+                node.name = "a:" + splitQName(node.name).local
             }
             for name in relationshipAttributes(node, namespaces: scope) where !name.hasPrefix("r:") {
                 let value = node[attribute: name]
                 node[attribute: name] = nil
-                node[attribute: "r:" + String(name.split(separator: ":").last!)] = value
+                node[attribute: "r:" + splitQName(name).local] = value
             }
         }
         return clone
@@ -90,8 +176,11 @@ final class TableStyleImport {
     init(source: OPCPackage, destination: OPCPackage, presentation: Part,
          allocate: (PackURI) -> PackURI) throws {
         self.source = source; self.destination = destination; self.presentation = presentation
-        if let rel = presentation.rels.first(ofType: RelType.tableStyles) {
-            guard !rel.isExternal else { throw RostrumError.packageInvalid("table styles must be internal") }
+        let styleRels = presentation.rels.all(ofType: RelType.tableStyles)
+        if styleRels.contains(where: \.isExternal) {
+            throw RostrumError.packageInvalid("table styles must be internal")
+        }
+        if !styleRels.isEmpty {
             let existing = try presentation.related(by: RelType.tableStyles, in: destination)
             existing.flushIfDirty()
             styles = Part(uri: existing.uri, contentType: existing.contentType, blob: try existing.decodedData())

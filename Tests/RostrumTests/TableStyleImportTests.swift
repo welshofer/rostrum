@@ -254,4 +254,99 @@ extension TableStyleImportTests {
         #expect(incoming.tbl.firstChild(named: "a:tblPr") == nil)
     }
 
+    @Test func copyPreservesIntermediateAncestorNamespacesAndExpandedNeverTraps() throws {
+        // 1. Intermediate wrapper between root and tblStyle defines xmlns:custom, rebinds xmlns:shared, and sets xml:lang/xml:space/mc:Ignorable.
+        let doc = try XML.parse(Data("""
+        <root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+              xmlns:shared="urn:outer"
+              xml:lang="en-US">
+          <wrapper xmlns:custom="urn:custom"
+                   xmlns:shared="urn:inner"
+                   xml:lang="fr-FR"
+                   xml:space="preserve"
+                   mc:Ignorable="custom">
+            <a:tblStyle styleId="{99999999-8888-7777-6666-555555555555}" styleName="Nested" xmlns:own="urn:own">
+              <a:wholeTbl><a:tcStyle><a:fill><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:fill></a:tcStyle></a:wholeTbl>
+            </a:tblStyle>
+          </wrapper>
+        </root>
+        """.utf8))
+        let wrapper = try #require(doc.firstChild(named: "wrapper"))
+        let definition = try #require(wrapper.firstChild(named: "a:tblStyle"))
+        let copied = TableStyleXML.copy(definition, from: doc)
+        #expect(copied[attribute: "xmlns:custom"] == "urn:custom", "intermediate xmlns:custom must be preserved")
+        #expect(copied[attribute: "xmlns:shared"] == "urn:inner", "inner ancestor rebinding must win over outer")
+        #expect(copied[attribute: "xmlns:own"] == "urn:own", "definition's own xmlns must survive")
+        #expect(copied[attribute: "xml:lang"] == "fr-FR", "intermediate xml:lang must override root xml:lang")
+        #expect(copied[attribute: "xml:space"] == "preserve", "intermediate xml:space must be preserved")
+        #expect(copied[attribute: "mc:Ignorable"] == "custom", "intermediate mc:Ignorable must be preserved")
+
+        // 2. Empty and colon-only names must not trap in TableStyleXML.expanded.
+        #expect(TableStyleXML.expanded("", namespaces: ["a": "urn:a"]) == "{}")
+        #expect(TableStyleXML.expanded(":", namespaces: ["a": "urn:a"]) == "{}")
+        #expect(TableStyleXML.expanded("a:", namespaces: ["a": "urn:a"]) == "{urn:a}")
+        #expect(TableStyleXML.expanded(":local", namespaces: ["": "urn:default"]) == "{urn:default}local")
+        #expect(TableStyleXML.expanded(":attr", namespaces: ["": "urn:default"], attribute: true) == "{}attr")
+
+        // 3. External tableStyles rel on destination (even after an internal one) must fail in TableStyleImport.
+        let source = try Presentation(), destination = try Presentation()
+        let srcTable = try table(source)
+        try srcTable.setStyleDefinition(style(Self.guid, "FF0000"))
+        let dstTable = try table(destination)
+        try dstTable.setStyleDefinition(style("{AAAAAAAA-1111-2222-3333-444444444444}", "00FF00"))
+        destination.presentationPart.rels.add(
+            type: RelType.tableStyles,
+            target: "https://example.invalid/tableStyles.xml",
+            isExternal: true
+        )
+        #expect(throws: RostrumError.self) {
+            _ = try destination.slides.import(from: source, at: 0)
+        }
+    }
+
+    @Test func copyPreservesMarkupCompatibilityNamespaceWhenMcPrefixIsRebound() throws {
+        let mcNS = TableStyleXML.markupCompatibility
+
+        // Case A + C: mc prefix rebound on definition itself (and definition also carries urn:other mc:Ignorable).
+        let reboundOnDef = try XML.parse(Data("""
+        <root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:mc="\(mcNS)"
+              xmlns:custom="urn:custom"
+              mc:Ignorable="custom">
+          <a:tblStyle styleId="{1}" xmlns:mc="urn:other" mc:Ignorable="other-val"/>
+        </root>
+        """.utf8))
+        let defA = try #require(reboundOnDef.firstChild(named: "a:tblStyle"))
+        let copyA = TableStyleXML.copy(defA, from: reboundOnDef)
+        #expect(copyA[attribute: "xmlns:mc"] == "urn:other")
+        #expect(copyA[attribute: "mc:Ignorable"] == "other-val")
+        #expect(copyA[attribute: "xmlns:mc1"] == mcNS)
+        #expect(copyA[attribute: "mc1:Ignorable"] == "custom")
+        let scopeA = TableStyleXML.bindings(copyA, inheriting: TableStyleXML.defaults)
+        let mcAttrsA = copyA.attributes.filter {
+            TableStyleXML.expanded($0.name, namespaces: scopeA, attribute: true) == "{\(mcNS)}Ignorable"
+        }
+        #expect(mcAttrsA.count == 1 && mcAttrsA[0].value == "custom")
+
+        // Case B: mc prefix rebound on an intermediate ancestor without any mc:Ignorable on definition.
+        let reboundOnMid = try XML.parse(Data("""
+        <root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:mc="\(mcNS)"
+              xmlns:custom="urn:custom"
+              mc:Ignorable="custom">
+          <wrapper xmlns:mc="urn:other">
+            <a:tblStyle styleId="{2}"/>
+          </wrapper>
+        </root>
+        """.utf8))
+        let midWrapper = try #require(reboundOnMid.firstChild(named: "wrapper"))
+        let defB = try #require(midWrapper.firstChild(named: "a:tblStyle"))
+        let copyB = TableStyleXML.copy(defB, from: reboundOnMid)
+        #expect(copyB[attribute: "xmlns:mc"] == "urn:other")
+        #expect(copyB[attribute: "mc:Ignorable"] == nil, "must not emit inherited mc:Ignorable under rebound urn:other prefix")
+        #expect(copyB[attribute: "xmlns:mc1"] == mcNS)
+        #expect(copyB[attribute: "mc1:Ignorable"] == "custom")
+    }
+
 }
