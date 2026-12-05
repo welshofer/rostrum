@@ -469,13 +469,13 @@ extension ShapeCollection {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
 
-        let spTree = try Slide.spTree(of: part)
+        let container = try mutableContainer()
         let shapeID = try Slide.nextShapeID(of: part)
         let requiredNames = includeDrawing
             ? ["data", "layout", "quickStyle", "colors", "drawing"]
             : ["data", "layout", "quickStyle", "colors"]
         var n = 1
-        while requiredNames.contains(where: { package.parts[PackURI("/ppt/diagrams/\($0)\(n).xml")] != nil }) {
+        while requiredNames.contains(where: { (try? package.part(at: PackURI("/ppt/diagrams/\($0)\(n).xml"))) != nil }) {
             n += 1
         }
         func addDiagramPart(_ name: String, contentType: String, xml: String) -> Part {
@@ -504,7 +504,7 @@ extension ShapeCollection {
         let qsId = part.rels.add(type: SmartArt.quickStyleRelType, target: part.uri.relativeReference(to: quickStyle.uri))
         let csId = part.rels.add(type: SmartArt.colorsRelType, target: part.uri.relativeReference(to: colorsPart.uri))
 
-        return appendDiagramGraphicFrame(id: shapeID, spTree: spTree, frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
+        return appendDiagramGraphicFrame(id: shapeID, container: container, frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
     }
 
     /// Add a hierarchical (organization chart / tree) SmartArt diagram from a
@@ -517,13 +517,13 @@ extension ShapeCollection {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
 
-        let spTree = try Slide.spTree(of: part)
+        let container = try mutableContainer()
         let shapeID = try Slide.nextShapeID(of: part)
         let requiredNames = includeDrawing
             ? ["data", "layout", "quickStyle", "colors", "drawing"]
             : ["data", "layout", "quickStyle", "colors"]
         var n = 1
-        while requiredNames.contains(where: { package.parts[PackURI("/ppt/diagrams/\($0)\(n).xml")] != nil }) {
+        while requiredNames.contains(where: { (try? package.part(at: PackURI("/ppt/diagrams/\($0)\(n).xml"))) != nil }) {
             n += 1
         }
         func addDiagramPart(_ name: String, contentType: String, xml: String) -> Part {
@@ -551,10 +551,10 @@ extension ShapeCollection {
         let qsId = part.rels.add(type: SmartArt.quickStyleRelType, target: part.uri.relativeReference(to: quickStyle.uri))
         let csId = part.rels.add(type: SmartArt.colorsRelType, target: part.uri.relativeReference(to: colorsPart.uri))
 
-        return appendDiagramGraphicFrame(id: shapeID, spTree: spTree, frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
+        return appendDiagramGraphicFrame(id: shapeID, container: container, frame: frame, dmId: dmId, loId: loId, qsId: qsId, csId: csId)
     }
 
-    private func appendDiagramGraphicFrame(id: Int, spTree: XML.Element, frame: Rect, dmId: String, loId: String, qsId: String, csId: String) -> Shape {
+    private func appendDiagramGraphicFrame(id: Int, container: XML.Element, frame: Rect, dmId: String, loId: String, qsId: String, csId: String) -> Shape {
         let graphicFrame = XML.Element("p:graphicFrame")
         let nvPr = XML.Element("p:nvGraphicFramePr")
         nvPr.appendElement(XML.Element("p:cNvPr", attributes: [
@@ -566,12 +566,14 @@ extension ShapeCollection {
         nvPr.appendElement(XML.Element("p:nvPr"))
         graphicFrame.appendElement(nvPr)
 
+        let clampedWidth = Swift.max(0, frame.width.rawValue)
+        let clampedHeight = Swift.max(0, frame.height.rawValue)
         let xfrm = XML.Element("p:xfrm")
         xfrm.appendElement(XML.Element("a:off", attributes: [
             ("x", String(frame.x.rawValue)), ("y", String(frame.y.rawValue)),
         ]))
         xfrm.appendElement(XML.Element("a:ext", attributes: [
-            ("cx", String(frame.width.rawValue)), ("cy", String(frame.height.rawValue)),
+            ("cx", String(clampedWidth)), ("cy", String(clampedHeight)),
         ]))
         graphicFrame.appendElement(xfrm)
 
@@ -584,55 +586,56 @@ extension ShapeCollection {
         graphic.appendElement(graphicData)
         graphicFrame.appendElement(graphic)
 
-        spTree.insertChild(graphicFrame, beforeAnyOf: ["p:extLst"])
+        container.insertChild(graphicFrame, beforeAnyOf: ["p:extLst"])
         part.markDirty()
         return DiagramFrame(element: graphicFrame, part: part, package: package)
     }
 }
 
 extension Slide {
-    /// Text extraction from every SmartArt diagram on this slide (one array
-    /// of item strings per diagram, in document order) — including diagrams
-    /// authored by PowerPoint. python-pptx returns nothing for these.
-    public var smartArtTexts: [[String]] {
-        guard let spTree = try? spTree() else { return [] }
-        var result: [[String]] = []
-        for frame in spTree.children(named: "p:graphicFrame") {
-            guard let graphicData = frame.firstChild(named: "a:graphic")?
-                .firstChild(named: "a:graphicData"),
+    private func smartArtDataModels() -> [XML.Element] {
+        guard let spTree = Slide.existingSpTree(of: part) else { return [] }
+        var models: [XML.Element] = []
+        var stack: [XML.Element] = Array(spTree.childElements.reversed())
+        while let node = stack.popLast() {
+            if node.name == "p:grpSp" {
+                stack.append(contentsOf: node.childElements.reversed())
+                continue
+            }
+            guard node.name == "p:graphicFrame",
+                  let graphicData = node.firstChild(named: "a:graphic")?
+                      .firstChild(named: "a:graphicData"),
                   graphicData[attribute: "uri"] == SmartArt.nsDGM,
                   let relIds = graphicData.firstChild(named: "dgm:relIds"),
                   let dmId = relIds[attribute: "r:dm"],
                   let rel = part.rels.relationship(withId: dmId),
+                  !rel.isExternal,
                   let dataPart = try? package.part(
-                    at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)),
+                      at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)),
                   let model = try? dataPart.dom() else { continue }
-            let texts = (model.firstChild(named: "dgm:ptLst")?.children(named: "dgm:pt") ?? [])
+            models.append(model)
+        }
+        return models
+    }
+
+    /// Text extraction from every SmartArt diagram on this slide (one array
+    /// of item strings per diagram, in document order) — including diagrams
+    /// authored by PowerPoint. python-pptx returns nothing for these.
+    public var smartArtTexts: [[String]] {
+        smartArtDataModels().map { model in
+            (model.firstChild(named: "dgm:ptLst")?.children(named: "dgm:pt") ?? [])
                 .filter { $0[attribute: "type"] == nil }  // plain nodes only
                 .compactMap { pt -> String? in
                     let text = pt.firstChild(named: "dgm:t")?.textContent ?? ""
                     return text.isEmpty ? nil : text
                 }
-            result.append(texts)
         }
-        return result
     }
 
     /// Hierarchical tree extraction from every SmartArt diagram on this slide,
     /// reconstructed from `dgm:ptLst` and `dgm:cxnLst` parent-child connections.
     public var smartArtTrees: [[SmartArt.Node]] {
-        guard let spTree = try? spTree() else { return [] }
-        var result: [[SmartArt.Node]] = []
-        for frame in spTree.children(named: "p:graphicFrame") {
-            guard let graphicData = frame.firstChild(named: "a:graphic")?
-                .firstChild(named: "a:graphicData"),
-                  graphicData[attribute: "uri"] == SmartArt.nsDGM,
-                  let relIds = graphicData.firstChild(named: "dgm:relIds"),
-                  let dmId = relIds[attribute: "r:dm"],
-                  let rel = part.rels.relationship(withId: dmId),
-                  let dataPart = try? package.part(
-                    at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)),
-                  let model = try? dataPart.dom() else { continue }
+        smartArtDataModels().map { model in
             let pts = model.firstChild(named: "dgm:ptLst")?.children(named: "dgm:pt") ?? []
             var textByID: [String: String] = [:]
             var docID: String?
@@ -663,15 +666,13 @@ extension Slide {
                 }
             }
             if let docID, let roots = childrenByParent[docID], !roots.isEmpty {
-                result.append(buildNodes(from: docID))
+                return buildNodes(from: docID)
             } else {
-                let flat = pts.filter { $0[attribute: "type"] == nil }.compactMap { pt -> SmartArt.Node? in
+                return pts.filter { $0[attribute: "type"] == nil }.compactMap { pt -> SmartArt.Node? in
                     let t = pt.firstChild(named: "dgm:t")?.textContent ?? ""
                     return t.isEmpty ? nil : SmartArt.Node(t)
                 }
-                result.append(flat)
             }
         }
-        return result
     }
 }
