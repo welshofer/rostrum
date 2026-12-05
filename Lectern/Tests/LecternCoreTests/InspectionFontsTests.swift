@@ -22,6 +22,39 @@ import Rostrum
         #expect(try deck.serializedData() == before)
     }
 
+    @Test func scopedNotesDiscoveryIncludesOnlyTargetSlideAndMaster() throws {
+        let deck = try Presentation()
+        let slide1 = try deck.slides[0]
+        try slide1.setNotes("First")
+        let slide2 = try deck.slides.add(clonedFrom: deck.layouts[0])
+        try slide2.setNotes("Second")
+
+        let rel1 = try #require(slide1.part.rels.first(ofType: RelType.notesSlide, includeExternal: false))
+        let rel2 = try #require(slide2.part.rels.first(ofType: RelType.notesSlide, includeExternal: false))
+        let notes1 = try deck.package.part(at: PackURI.resolve(target: rel1.target, relativeTo: slide1.part.uri.baseURI))
+        let notes2 = try deck.package.part(at: PackURI.resolve(target: rel2.target, relativeTo: slide2.part.uri.baseURI))
+        let master = try #require(deck.package.parts.values.first { $0.contentType == ContentType.notesMaster })
+
+        try notes1.dom().appendElement(XML.Element("a:latin", attributes: [("typeface", "Notes One Face")]))
+        try notes2.dom().appendElement(XML.Element("a:latin", attributes: [("typeface", "Notes Two Face")]))
+        try master.dom().appendElement(XML.Element("a:latin", attributes: [("typeface", "Notes Master Face")]))
+
+        let scoped = try InspectionFonts.families(in: deck, explicit: [], notes: .slide(notes1))
+        #expect(scoped.contains("Notes One Face"))
+        #expect(scoped.contains("Notes Master Face"))
+        #expect(!scoped.contains("Notes Two Face"))
+
+        let missing = try InspectionFonts.families(in: deck, explicit: [], notes: .slide(nil))
+        #expect(!missing.contains("Notes One Face"))
+        #expect(!missing.contains("Notes Two Face"))
+        #expect(!missing.contains("Notes Master Face"))
+
+        let all = try InspectionFonts.families(in: deck, explicit: [], notes: .all)
+        #expect(all.contains("Notes One Face"))
+        #expect(all.contains("Notes Two Face"))
+        #expect(all.contains("Notes Master Face"))
+    }
+
     #if canImport(CoreText)
     @Test func inspectionMeasuresInstalledStylesAndStillReportsUnknownFonts() throws {
         let available = try Presentation()

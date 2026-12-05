@@ -88,4 +88,54 @@ import Rostrum
         }
         await #expect(throws: CancellationError.self) { try await task.value }
     }
+
+    @Test func singleSlideNotesFontDiscoverySkipsUnrelatedNotesSlides() throws {
+        let deck = try Presentation()
+        let slide1 = try deck.slides[0]
+        try slide1.setNotes("Slide one notes")
+        let slide2 = try deck.slides.add(clonedFrom: deck.layouts[0])
+        try slide2.setNotes("Slide two notes")
+        let slide3 = try deck.slides.add(clonedFrom: deck.layouts[0])
+
+        let notes1Rel = try #require(slide1.part.rels.first(ofType: RelType.notesSlide, includeExternal: false))
+        let notes2Rel = try #require(slide2.part.rels.first(ofType: RelType.notesSlide, includeExternal: false))
+        let notes1Part = try deck.package.part(at: PackURI.resolve(target: notes1Rel.target, relativeTo: slide1.part.uri.baseURI))
+        let notes2Part = try deck.package.part(at: PackURI.resolve(target: notes2Rel.target, relativeTo: slide2.part.uri.baseURI))
+        let masterPart = try #require(deck.package.parts.values.first { $0.contentType == ContentType.notesMaster })
+
+        try notes1Part.dom().appendElement(XML.Element("a:latin", attributes: [("typeface", "Slide 1 Notes Only")]))
+        notes1Part.markDirty()
+        try notes2Part.dom().appendElement(XML.Element("a:latin", attributes: [("typeface", "Slide 2 Notes Only")]))
+        notes2Part.markDirty()
+        try masterPart.dom().appendElement(XML.Element("a:latin", attributes: [("typeface", "Notes Master Shared")]))
+        masterPart.markDirty()
+
+        let slide1Families = try DeckInspector.notesFontFamilies(for: slide1, in: deck)
+        #expect(slide1Families.contains("Slide 1 Notes Only"))
+        #expect(slide1Families.contains("Notes Master Shared"))
+        #expect(!slide1Families.contains("Slide 2 Notes Only"))
+
+        let slide2Families = try DeckInspector.notesFontFamilies(for: slide2, in: deck)
+        #expect(slide2Families.contains("Slide 2 Notes Only"))
+        #expect(slide2Families.contains("Notes Master Shared"))
+        #expect(!slide2Families.contains("Slide 1 Notes Only"))
+
+        let slide3Families = try DeckInspector.notesFontFamilies(for: slide3, in: deck)
+        #expect(!slide3Families.contains("Slide 1 Notes Only"))
+        #expect(!slide3Families.contains("Slide 2 Notes Only"))
+        #expect(!slide3Families.contains("Notes Master Shared"))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("multi-notes.pptx")
+        let bytes = try deck.serializedData()
+        try bytes.write(to: url)
+
+        let preview = try DeckInspector.inspectNotesPage(deckAt: url, slideNumber: 1)
+        #expect(preview.slideNumber == 1)
+        #expect(preview.svg.contains("Slide one notes"))
+        #expect(!preview.svg.contains("Slide two notes"))
+        #expect(try Data(contentsOf: url) == bytes)
+    }
 }

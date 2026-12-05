@@ -20,7 +20,7 @@ extension DeckInspector {
         limits: ZipReader.Limits = .init(totalUncompressedBytes: DeckInspector.defaultReadLimit)
     ) throws -> NotesPageInspection {
         try Task.checkCancellation()
-        let data = try Data(contentsOf: url)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard !data.isEmpty else { throw DeckInspectionError.emptyFile }
         let deck: Presentation
         do {
@@ -34,8 +34,7 @@ extension DeckInspector {
         try Task.checkCancellation()
         let slide = try deck.slides.slide(at: slideNumber - 1)
         _ = deck.registerEmbeddedFonts()
-        let explicit = DeckDetailExtractor.declaredFonts(in: try slide.part.dom())
-        let families = try InspectionFonts.families(in: deck, explicit: explicit, includeNotes: true)
+        let families = try notesFontFamilies(for: slide, in: deck)
         _ = InstalledFonts.register(in: deck, families: families + ["Arial"] + DeckPreviews.symbolFallbackFamilies)
         deck.fonts.previewFallbackFamily = "Arial"
         deck.fonts.previewSymbolFallbackFamilies = DeckPreviews.symbolFallbackFamilies
@@ -44,5 +43,13 @@ extension DeckInspector {
         try Task.checkCancellation()
         return NotesPageInspection(fileURL: url, slideNumber: slideNumber, svg: result.svg,
             diagnostics: SlidePreviewDiagnostics(slideNumber: slideNumber, problems: result.problems))
+    }
+
+    static func notesFontFamilies(for slide: Slide, in deck: Presentation) throws -> [String] {
+        let explicit = DeckDetailExtractor.declaredFonts(in: try slide.part.dom())
+        let notesPart = slide.part.rels
+            .first(ofType: RelType.notesSlide, includeExternal: false)
+            .flatMap { try? deck.package.part(at: PackURI.resolve(target: $0.target, relativeTo: slide.part.uri.baseURI)) }
+        return try InspectionFonts.families(in: deck, explicit: explicit, notes: .slide(notesPart))
     }
 }

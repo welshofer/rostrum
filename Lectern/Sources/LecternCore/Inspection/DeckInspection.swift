@@ -165,7 +165,9 @@ public enum DeckInspector {
                                onEvent: (Event) -> Void = { _ in }) throws -> DeckInspection {
         try Task.checkCancellation()
         onEvent(.opening)
-        let data = try PipelineTrace.measure("inspect.read") { try Data(contentsOf: url) }
+        let data = try PipelineTrace.measure("inspect.read") {
+            try Data(contentsOf: url, options: .mappedIfSafe)
+        }
         guard !data.isEmpty else { throw DeckInspectionError.emptyFile }
         let deck: Presentation
         do {
@@ -206,7 +208,7 @@ public enum DeckInspector {
             fileName: url.lastPathComponent,
             byteCount: data.count,
             slideCount: deck.slides.count,
-            layoutCount: deck.layouts.count,
+            layoutCount: deck.allLayouts.count,
             masterCount: partCount(deck, "/ppt/slideMasters/"),
             mediaCount: partCount(deck, "/ppt/media/"),
             chartCount: partCount(deck, "/ppt/charts/"),
