@@ -70,7 +70,15 @@ public final class ExtendedChart {
             }
             if let rich = tx.firstChild(named: "cx:rich") ?? tx.firstChild(named: "a:rich") {
                 let text = rich.children(named: "a:p")
-                    .map { $0.children(named: "a:r").map { $0.firstChild(named: "a:t")?.textContent ?? "" }.joined() }
+                    .map { paragraph in
+                        paragraph.childElements.compactMap { child -> String? in
+                            switch child.name {
+                            case "a:r", "a:fld": return child.firstChild(named: "a:t")?.textContent ?? ""
+                            case "a:br": return "\n"
+                            default: return nil
+                            }
+                        }.joined()
+                    }
                     .joined(separator: "\n")
                 if !text.isEmpty { return text }
             }
@@ -187,6 +195,24 @@ public final class ExtendedChart {
         return true
     }
 
+    /// Check whether `formula` uses `Sheet1!$<COL>$1` (or `'Sheet1'!$<COL>$1`)
+    /// single-cell header layout matching `ChartWorkbook.make`.
+    private static func isCanonicalSheet1HeaderCell(_ formula: String) -> Bool {
+        var normalized = formula.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.hasPrefix("("), normalized.hasSuffix(")"), normalized.count >= 2 {
+            normalized = String(normalized.dropFirst().dropLast())
+        }
+        if normalized.hasPrefix("'Sheet1'!$") {
+            normalized = "Sheet1!$" + normalized.dropFirst("'Sheet1'!$".count)
+        }
+        guard normalized.hasPrefix("Sheet1!$") else { return false }
+        let rest = normalized.dropFirst("Sheet1!$".count)
+        guard let dollar = rest.firstIndex(of: "$"),
+              rest[rest.index(after: dollar)...] == "1" else { return false }
+        let col = String(rest[..<dollar])
+        return !col.isEmpty && col.utf8.allSatisfy { $0 >= 0x41 && $0 <= 0x5A }
+    }
+
     /// Replace data in place across `cx:chartData` and the embedded workbook.
     public func replaceData(_ newData: ChartData) throws {
         try newData.requireFiniteValues()
@@ -218,6 +244,14 @@ public final class ExtendedChart {
         let hasWorkbook = workbook != nil
 
         for (index, ser) in sers.enumerated() {
+            if hasWorkbook,
+               let txF = ser.firstChild(named: "cx:tx")?
+                .firstChild(named: "cx:txData")?
+                .firstChild(named: "cx:f")?.textContent,
+               !txF.isEmpty,
+               !Self.isCanonicalSheet1HeaderCell(txF) {
+                throw Chart.ReplacementProblem.workbookLayoutNotRecognized(formula: txF)
+            }
             let target: XML.Element?
             if let dataId = ser.firstChild(named: "cx:dataId")?[attribute: "val"] {
                 target = dataById[dataId]
@@ -299,7 +333,13 @@ public final class ExtendedChart {
             let entry = newData.series[index]
             let col = seriesColumn(index)
             if let tx = ser.firstChild(named: "cx:tx") {
+                tx.removeChildren(named: "cx:rich")
+                tx.removeChildren(named: "a:rich")
                 let txData = tx.getOrAddChild("cx:txData")
+                if let f = txData.firstChild(named: "cx:f"), !f.textContent.isEmpty,
+                   hasWorkbook || Self.isCanonicalSheet1HeaderCell(f.textContent) {
+                    f.children = [.text("Sheet1!$\(col)$1")]
+                }
                 let v = txData.getOrAddChild("cx:v")
                 v.children = [.text(entry.name)]
             }
@@ -351,7 +391,10 @@ public final class ExtendedChart {
 
     private static func readNumberDimension(_ dim: XML.Element) -> [Double?] {
         guard let lvl = dim.firstChild(named: "cx:lvl") else { return [] }
-        return readPoints(in: lvl).map { $0.flatMap(Double.init) }
+        return readPoints(in: lvl).map { raw in
+            guard let value = raw.flatMap(Double.init), value.isFinite else { return nil }
+            return value
+        }
     }
 
     private static func readPoints(in lvl: XML.Element) -> [String?] {

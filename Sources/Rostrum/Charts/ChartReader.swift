@@ -58,7 +58,15 @@ public final class Chart {
             .firstChild(named: "c:title")?.firstChild(named: "c:tx") else { return nil }
         if let rich = tx.firstChild(named: "c:rich") {
             let text = rich.children(named: "a:p")
-                .map { $0.children(named: "a:r").map { $0.firstChild(named: "a:t")?.textContent ?? "" }.joined() }
+                .map { paragraph in
+                    paragraph.childElements.compactMap { child -> String? in
+                        switch child.name {
+                        case "a:r", "a:fld": return child.firstChild(named: "a:t")?.textContent ?? ""
+                        case "a:br": return "\n"
+                        default: return nil
+                        }
+                    }.joined()
+                }
                 .joined(separator: "\n")
             return text.isEmpty ? nil : text
         }
