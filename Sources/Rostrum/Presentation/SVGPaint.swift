@@ -46,15 +46,22 @@ struct SVGPaint {
         return (cx - half * dx, cy - half * dy, cx + half * dx, cy + half * dy)
     }
 
+    private static func boundedPercentage(_ element: XML.Element, _ attribute: String, in range: ClosedRange<Double>) -> Double? {
+        guard let raw = element[attribute: attribute] else { return nil }
+        if raw.hasSuffix("%"), raw.contains("x") || raw.contains("X") { return nil }
+        guard let value = DrawingColor.percentage(raw), range.contains(value) else { return nil }
+        return value
+    }
+
     /// Computes `<radialGradient>` attributes (`cx`, `cy`, `fx`, `fy`, `r`) from `<a:path>` / `<a:fillToRect>`.
     static func radialGradientAttributes(_ path: XML.Element?) -> String {
         guard let fillToRect = path?.firstChild(named: "a:fillToRect")
             ?? path?.firstChild(named: "a:path")?.firstChild(named: "a:fillToRect") else { return "" }
         // Per ECMA-376 Part 1 §20.1.8.30 (CT_RelativeRect), omitted edges default to 0.
-        let l = Double(fillToRect.boundedInt("l", in: -100_000...200_000) ?? 0) / 100_000
-        let t = Double(fillToRect.boundedInt("t", in: -100_000...200_000) ?? 0) / 100_000
-        let r = Double(fillToRect.boundedInt("r", in: -100_000...200_000) ?? 0) / 100_000
-        let b = Double(fillToRect.boundedInt("b", in: -100_000...200_000) ?? 0) / 100_000
+        let l = boundedPercentage(fillToRect, "l", in: -1.0...2.0) ?? 0
+        let t = boundedPercentage(fillToRect, "t", in: -1.0...2.0) ?? 0
+        let r = boundedPercentage(fillToRect, "r", in: -1.0...2.0) ?? 0
+        let b = boundedPercentage(fillToRect, "b", in: -1.0...2.0) ?? 0
         let fx = (l + (1 - r)) / 2
         let fy = (t + (1 - b)) / 2
         if abs(fx - 0.5) < 1e-6 && abs(fy - 0.5) < 1e-6 { return "" }
@@ -62,7 +69,7 @@ struct SVGPaint {
         return " cx=\"\(SVGNumber.decimal(fx))\" cy=\"\(SVGNumber.decimal(fy))\" fx=\"\(SVGNumber.decimal(fx))\" fy=\"\(SVGNumber.decimal(fy))\" r=\"\(SVGNumber.decimal(radius))\""
     }
 
-    static func isRenderableColorContainer(_ container: XML.Element?) -> Bool {
+    static func isRenderableColorContainer(_ container: XML.Element?, theme: Theme? = nil) -> Bool {
         guard let container,
               let color = container.childElements.first(where: { colorElements.contains($0.name) }) else {
             return false
@@ -74,7 +81,13 @@ struct SVGPaint {
         case "a:srgbClr":
             return color[attribute: "val"].flatMap(Color.init(validating:)) != nil
         case "a:schemeClr":
-            return color[attribute: "val"] != nil
+            guard let scheme = color[attribute: "val"].flatMap(SchemeColor.init(rawValue:)) else {
+                return false
+            }
+            if let theme {
+                return theme.resolve(scheme) != nil
+            }
+            return true
         case "a:prstClr":
             return DrawingColor.isSupportedPreset(color[attribute: "val"])
         case "a:sysClr":
@@ -88,22 +101,44 @@ struct SVGPaint {
         }
     }
 
-    static func isRenderablePatternFill(_ element: XML.Element) -> Bool {
+    /// Pattern fills default an omitted `a:fgClr` to black (`#000000`) or an
+    /// omitted `a:bgClr` to white (`#FFFFFF`) when the companion color is
+    /// specified; a bare `<a:pattFill prst="..."/>` with neither color stays
+    /// unrenderable so diagnostics flag incomplete pattern fills.
+    static func isRenderablePatternFill(_ element: XML.Element, theme: Theme? = nil) -> Bool {
         guard let prst = element[attribute: "prst"],
-              PatternFillPreset(rawValue: prst) != nil,
-              isRenderableColorContainer(element.firstChild(named: "a:fgClr")),
-              isRenderableColorContainer(element.firstChild(named: "a:bgClr")) else {
+              PatternFillPreset(rawValue: prst) != nil else {
             return false
         }
+        let fg = element.firstChild(named: "a:fgClr")
+        let bg = element.firstChild(named: "a:bgClr")
+        guard fg != nil || bg != nil else { return false }
+        if let fg, !isRenderableColorContainer(fg, theme: theme) { return false }
+        if let bg, !isRenderableColorContainer(bg, theme: theme) { return false }
         return true
     }
 
     static func patternSVG(id: String, element: XML.Element, theme: Theme) -> String? {
         guard let prst = element[attribute: "prst"],
-              let preset = PatternFillPreset(rawValue: prst),
-              let fg = resolve(in: element.firstChild(named: "a:fgClr"), theme: theme)?.css,
-              let bg = resolve(in: element.firstChild(named: "a:bgClr"), theme: theme)?.css else {
+              let preset = PatternFillPreset(rawValue: prst) else {
             return nil
+        }
+        let fgNode = element.firstChild(named: "a:fgClr")
+        let bgNode = element.firstChild(named: "a:bgClr")
+        guard fgNode != nil || bgNode != nil else { return nil }
+        let fg: String
+        if let fgNode {
+            guard let resolved = resolve(in: fgNode, theme: theme)?.css else { return nil }
+            fg = resolved
+        } else {
+            fg = "#000000"
+        }
+        let bg: String
+        if let bgNode {
+            guard let resolved = resolve(in: bgNode, theme: theme)?.css else { return nil }
+            bg = resolved
+        } else {
+            bg = "#FFFFFF"
         }
         // 8x8 grid scaled into EMU (1 pt = 12700 EMU -> 8 pt = 101600 EMU tile).
         let u = 12700
@@ -192,9 +227,9 @@ struct SVGPaint {
         case .dkUpDiag, .wdUpDiag:
             line(0, 8, 8, 0, width: 2); line(-4, 4, 4, -4, width: 2); line(4, 12, 12, 4, width: 2)
         case .dashDnDiag:
-            line(0, 0, 4, 4); line(4, 4, 8, 8)
+            line(0, 0, 3, 3); line(4, 0, 7, 3)
         case .dashUpDiag:
-            line(0, 8, 4, 4); line(4, 4, 8, 0)
+            line(0, 8, 3, 5); line(4, 8, 7, 5)
         case .diagCross, .trellis:
             line(0, 0, 8, 8); line(0, 8, 8, 0)
         case .lgCheck:
@@ -222,12 +257,16 @@ struct SVGPaint {
         "a:extLst", "a:alphaModFix", "a:grayscl", "a:biLevel", "a:lum", "a:duotone",
     ]
 
-    static func hasUnsupportedBlipEffects(_ blip: XML.Element) -> Bool {
+    static func hasUnsupportedBlipEffects(_ blip: XML.Element, theme: Theme? = nil) -> Bool {
         for child in blip.childElements {
             if !supportedBlipEffects.contains(child.name) { return true }
             if child.name == "a:duotone" {
                 let colors = child.childElements.filter { colorElements.contains($0.name) }
                 if colors.count < 2 { return true }
+                if !isRenderableColorContainer(XML.Element("c", children: [.element(colors[0])]), theme: theme)
+                    || !isRenderableColorContainer(XML.Element("c", children: [.element(colors[1])]), theme: theme) {
+                    return true
+                }
             }
         }
         return false
@@ -239,22 +278,29 @@ struct SVGPaint {
         for child in blip.childElements {
             switch child.name {
             case "a:alphaModFix":
-                let amt = Double(child.boundedInt("amt", in: 0...100_000) ?? 100_000) / 100_000
+                let amt = boundedPercentage(child, "amt", in: 0.0...1.0) ?? 1.0
                 opacity = (opacity ?? 1.0) * amt
             case "a:grayscl":
                 primitives += "<feColorMatrix type=\"saturate\" values=\"0\"/>"
             case "a:biLevel":
-                let thresh = Double(child.boundedInt("thresh", in: 0...100_000) ?? 50_000) / 100_000
-                let steps = max(2, min(20, Int((1.0 / max(0.05, min(thresh, 1 - thresh))).rounded())))
-                let zeros = max(1, min(steps - 1, Int((thresh * Double(steps)).rounded())))
-                let table = (Array(repeating: "0", count: zeros) + Array(repeating: "1", count: steps - zeros)).joined(separator: " ")
+                let thresh = boundedPercentage(child, "thresh", in: 0.0...1.0) ?? 0.5
+                let table: String
+                if thresh <= 0 {
+                    table = "1 1"
+                } else if thresh >= 1 {
+                    table = "0 0"
+                } else {
+                    let steps = max(2, min(20, Int((1.0 / max(0.05, min(thresh, 1 - thresh))).rounded())))
+                    let zeros = max(1, min(steps - 1, Int((thresh * Double(steps)).rounded())))
+                    table = (Array(repeating: "0", count: zeros) + Array(repeating: "1", count: steps - zeros)).joined(separator: " ")
+                }
                 primitives += "<feColorMatrix type=\"saturate\" values=\"0\"/>"
                     + "<feComponentTransfer><feFuncR type=\"discrete\" tableValues=\"\(table)\"/>"
                     + "<feFuncG type=\"discrete\" tableValues=\"\(table)\"/>"
                     + "<feFuncB type=\"discrete\" tableValues=\"\(table)\"/></feComponentTransfer>"
             case "a:lum":
-                let bright = Double(child.boundedInt("bright", in: -100_000...100_000) ?? 0) / 100_000
-                let contrast = Double(child.boundedInt("contrast", in: -100_000...100_000) ?? 0) / 100_000
+                let bright = boundedPercentage(child, "bright", in: -1.0...1.0) ?? 0
+                let contrast = boundedPercentage(child, "contrast", in: -1.0...1.0) ?? 0
                 let slope = max(0, 1 + contrast)
                 let intercept = bright + (1 - slope) * 0.5
                 let s = SVGNumber.decimal(slope), ic = SVGNumber.decimal(intercept)

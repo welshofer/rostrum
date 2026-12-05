@@ -219,4 +219,80 @@ import Testing
         #expect(root.children(named: "image").count == 1)
     }
 
+    @Test func canonicalPreservesXmlAndKnownOOXMLNamespacesWithoutDescendantBloatOrCaseMismatch() throws {
+        // 1. xml:space/xml:lang and known OOXML namespaces (asvg, c, a14, p14) survive canonicalization;
+        //    foreign lookalikes still get mangled; xmlns declarations stay on the root only.
+        let sample = try XML.parse(Data("""
+        <q:notes xmlns:q="\(MinimalTemplate.nsP)"
+                 xmlns:draw="\(MinimalTemplate.nsA)"
+                 xmlns:rel="\(MinimalTemplate.nsR)"
+                 xmlns:svg="http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+                 xmlns:ch="\(ChartXML.nsC)"
+                 xmlns:d14="http://schemas.microsoft.com/office/drawing/2010/main"
+                 xmlns:pt14="\(SectionExt.ns)">
+          <q:cSld>
+            <q:spTree>
+              <draw:t xml:space="preserve" xml:lang="en-US">  spaced  </draw:t>
+              <svg:svgBlip rel:embed="rId2"/>
+              <ch:chart rel:id="rId3"/>
+              <d14:m/>
+              <pt14:sectionLst/>
+              <asvg:svgBlip xmlns:asvg="urn:foreign" rel:embed="rId9"/>
+            </q:spTree>
+          </q:cSld>
+        </q:notes>
+        """.utf8))
+        let canonical = NotesPageRenderContext.canonical(sample)
+        #expect(canonical.name == "p:notes")
+        #expect(canonical[attribute: "xmlns:p"] == MinimalTemplate.nsP)
+        #expect(canonical[attribute: "xmlns:a"] == MinimalTemplate.nsA)
+        #expect(canonical[attribute: "xmlns:r"] == MinimalTemplate.nsR)
+        #expect(canonical[attribute: "xmlns:asvg"] == "http://schemas.microsoft.com/office/drawing/2016/SVG/main")
+        #expect(canonical[attribute: "xmlns:c"] == ChartXML.nsC)
+        #expect(canonical[attribute: "xmlns:a14"] == "http://schemas.microsoft.com/office/drawing/2010/main")
+        #expect(canonical[attribute: "xmlns:p14"] == SectionExt.ns)
+
+        let cSld = try #require(canonical.firstChild(named: "p:cSld"))
+        let spTree = try #require(cSld.firstChild(named: "p:spTree"))
+        #expect(cSld[attribute: "xmlns:p"] == nil && cSld[attribute: "xmlns:a"] == nil && cSld[attribute: "xmlns:r"] == nil,
+                "descendants must not carry redundant xmlns declarations")
+        #expect(spTree[attribute: "xmlns:p"] == nil && spTree[attribute: "xmlns:a"] == nil && spTree[attribute: "xmlns:r"] == nil)
+
+        let textEl = try #require(spTree.firstChild(named: "a:t"))
+        #expect(textEl[attribute: "xml:space"] == "preserve")
+        #expect(textEl[attribute: "xml:lang"] == "en-US")
+        #expect(textEl[attribute: "xml_space"] == nil)
+
+        let svgBlip = try #require(spTree.firstChild(named: "asvg:svgBlip"))
+        #expect(svgBlip[attribute: "r:embed"] == "rId2")
+        let chartEl = try #require(spTree.firstChild(named: "c:chart"))
+        #expect(chartEl[attribute: "r:id"] == "rId3")
+        #expect(spTree.firstChild(named: "a14:m") != nil)
+        #expect(spTree.firstChild(named: "p14:sectionLst") != nil)
+        // Foreign lookalike must remain isolated as mangled name.
+        #expect(spTree.firstChild(named: "asvg_svgBlip") != nil)
+        #expect(spTree.children(named: "asvg:svgBlip").count == 1)
+
+        // Malformed empty/colon-only names must not trap canonicalization.
+        let malformed = XML.Element("p:notes", attributes: [("xmlns:p", MinimalTemplate.nsP)], children: [
+            .element(XML.Element(":")),
+            .element(XML.Element("")),
+        ])
+        let canonicalMalformed = NotesPageRenderContext.canonical(malformed)
+        #expect(canonicalMalformed.childElements.count == 2)
+
+        // 2. Case-differing registered notesMaster URI (M1.12) must not trigger unregistered-master warning.
+        let deck = try fixture("NotesGeometry/geometry-source.pptx")
+        let rels = deck.presentationPart.rels.items.map { rel -> Relationship in
+            if rel.type == RelType.notesMaster && !rel.isExternal {
+                return Relationship(rId: rel.rId, type: rel.type, target: rel.target.uppercased(), isExternal: false)
+            }
+            return rel
+        }
+        deck.presentationPart.rels.setItems(rels)
+        let result = try deck.renderNotesSVGReportingProblems(slideAt: 0)
+        #expect(!result.problems.fidelityIssues.contains { $0.message.contains("not registered") },
+                "uppercase notesMaster relationship target must match registered master case-insensitively")
+    }
+
 }

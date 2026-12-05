@@ -124,4 +124,93 @@ import Testing
             #expect(SVGPaint.radialGradientAttributes(path) == "")
         }
     }
+
+    @Test func patternDefaultsDashedDiagonalsPercentageParsingBiLevelEndpointsAndDuotoneValidation() throws {
+        let presentation = try Presentation()
+        let theme = presentation.theme
+
+        // 1. Omitted a:bgClr defaults to #FFFFFF and omitted a:fgClr defaults to #000000 in pattern fills.
+        let fgOnly = try XML.parse(Data("""
+        <a:pattFill prst="pct20"><a:fgClr><a:srgbClr val="112233"/></a:fgClr></a:pattFill>
+        """.utf8))
+        #expect(SVGPaint.isRenderablePatternFill(fgOnly))
+        let fgOnlySVG = try #require(SVGPaint.patternSVG(id: "p1", element: fgOnly, theme: theme))
+        #expect(fgOnlySVG.contains("fill=\"#FFFFFF\""))
+        #expect(fgOnlySVG.contains("fill=\"#112233\""))
+
+        let bgOnly = try XML.parse(Data("""
+        <a:pattFill prst="pct20"><a:bgClr><a:srgbClr val="EEEEEE"/></a:bgClr></a:pattFill>
+        """.utf8))
+        #expect(SVGPaint.isRenderablePatternFill(bgOnly))
+        let bgOnlySVG = try #require(SVGPaint.patternSVG(id: "p2", element: bgOnly, theme: theme))
+        #expect(bgOnlySVG.contains("fill=\"#EEEEEE\""))
+        #expect(bgOnlySVG.contains("fill=\"#000000\""))
+
+        // Bare pattFill without either color stays unrenderable (consistent with RenderDiagnostics).
+        let barePatt = try XML.parse(Data("<a:pattFill prst=\"cross\"/>".utf8))
+        #expect(!SVGPaint.isRenderablePatternFill(barePatt))
+        #expect(SVGPaint.patternSVG(id: "pBare", element: barePatt, theme: theme) == nil)
+
+        // 2. dashDnDiag and dashUpDiag emit gapped diagonal segments rather than solid lines joining at (4,4).
+        let dashDn = try XML.parse(Data("""
+        <a:pattFill prst="dashDnDiag"><a:fgClr><a:srgbClr val="000000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>
+        """.utf8))
+        let dashDnSVG = try #require(SVGPaint.patternSVG(id: "dn", element: dashDn, theme: theme))
+        let dashDnDoc = try XML.parse(Data(dashDnSVG.utf8))
+        let dnLines = dashDnDoc.children(named: "line")
+        #expect(dnLines.count == 2)
+        // Must not join end-to-end across (4*u, 4*u) -> (8*u, 8*u).
+        #expect(!dashDnSVG.contains("x2=\"50800\" y2=\"50800\"") || !dashDnSVG.contains("x1=\"50800\" y1=\"50800\""))
+
+        let dashUp = try XML.parse(Data("""
+        <a:pattFill prst="dashUpDiag"><a:fgClr><a:srgbClr val="000000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>
+        """.utf8))
+        let dashUpSVG = try #require(SVGPaint.patternSVG(id: "up", element: dashUp, theme: theme))
+        #expect(!dashUpSVG.contains("x2=\"50800\" y2=\"50800\"") || !dashUpSVG.contains("x1=\"50800\" y1=\"50800\""))
+
+        // 3. %-suffixed percentages work in radialGradientAttributes, alphaModFix, biLevel, and lum.
+        let pctPath = try XML.parse(Data("<a:path path=\"circle\"><a:fillToRect r=\"100%\" b=\"100%\"/></a:path>".utf8))
+        #expect(SVGPaint.radialGradientAttributes(pctPath) == " cx=\"0\" cy=\"0\" fx=\"0\" fy=\"0\" r=\"1.4142\"")
+
+        let pctBlip = try XML.parse(Data("""
+        <a:blip><a:alphaModFix amt="50%"/><a:lum bright="25%" contrast="-50%"/></a:blip>
+        """.utf8))
+        let pctResult = SVGPaint.blipFilterSVG(id: "fPct", blip: pctBlip, theme: theme)
+        #expect(abs((pctResult.opacity ?? 0) - 0.5) < 0.0001)
+        let pctDef = try #require(pctResult.filterDef)
+        #expect(pctDef.contains("slope=\"0.5000\"") && pctDef.contains("intercept=\"0.5000\""))
+
+        // 4. biLevel 0% / 100% (and numeric 0 / 100000) endpoints map to pure white ("1 1") and pure black ("0 0").
+        for raw in ["0%", "0"] {
+            let biZero = try XML.parse(Data("<a:blip><a:biLevel thresh=\"\(raw)\"/></a:blip>".utf8))
+            let biZeroDef = try #require(SVGPaint.blipFilterSVG(id: "f0", blip: biZero, theme: theme).filterDef)
+            #expect(biZeroDef.contains("tableValues=\"1 1\""), "thresh=\(raw)")
+        }
+        for raw in ["100%", "100000"] {
+            let biHundred = try XML.parse(Data("<a:blip><a:biLevel thresh=\"\(raw)\"/></a:blip>".utf8))
+            let biHundredDef = try #require(SVGPaint.blipFilterSVG(id: "f100", blip: biHundred, theme: theme).filterDef)
+            #expect(biHundredDef.contains("tableValues=\"0 0\""), "thresh=\(raw)")
+        }
+
+        // 5. Invalid duotone color children and invalid/unresolvable schemeClr are caught consistently.
+        let badDuotone = try XML.parse(Data("""
+        <a:blip><a:duotone><a:srgbClr val="ZZZZZZ"/><a:srgbClr val="FFFFFF"/></a:duotone></a:blip>
+        """.utf8))
+        #expect(SVGPaint.hasUnsupportedBlipEffects(badDuotone))
+        #expect(SVGPaint.hasUnsupportedBlipEffects(badDuotone, theme: theme))
+
+        let badScheme = try XML.parse(Data("""
+        <a:blip><a:duotone><a:schemeClr val="notAScheme"/><a:srgbClr val="FFFFFF"/></a:duotone></a:blip>
+        """.utf8))
+        #expect(SVGPaint.hasUnsupportedBlipEffects(badScheme))
+
+        let unresolvedPhClr = try XML.parse(Data("""
+        <a:fgClr><a:schemeClr val="phClr"/></a:fgClr>
+        """.utf8))
+        #expect(!SVGPaint.isRenderableColorContainer(unresolvedPhClr, theme: theme))
+        let validAccent = try XML.parse(Data("""
+        <a:fgClr><a:schemeClr val="accent1"/></a:fgClr>
+        """.utf8))
+        #expect(SVGPaint.isRenderableColorContainer(validAccent, theme: theme))
+    }
 }

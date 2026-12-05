@@ -230,4 +230,49 @@ import Testing
             #expect(try deck.serializedData() == before)
         }
     }
+
+    @Test func validateVerifiesBinaryMediaPayloadsWithoutMaterializingThemInMemory() throws {
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8pQAAAAASUVORK5CYII=")!
+        let deck = try Presentation()
+        _ = try deck.slides[0].shapes.addPicture(
+            png,
+            frame: Rect(x: .inches(1), y: .inches(1), width: .inches(1), height: .inches(1))
+        )
+        let bytes = try deck.serializedData()
+
+        // 1. Valid lazy binary media must pass validate() without materializing its decompressed blob in RAM
+        //    under both .strict and .onAccess validation modes.
+        for mode in [OPCArchive.Validation.strict, .onAccess] {
+            let reopened = try Presentation(data: bytes, validation: mode)
+            let mediaURI = try #require(reopened.package.parts.keys.first { $0.value.hasPrefix("/ppt/media/") })
+            let mediaPart = try reopened.package.part(at: mediaURI)
+            #expect(!mediaPart.isBlobMaterialized, "reopened media part should start deferred (\(mode))")
+            let issues = try reopened.validate()
+            #expect(issues.isEmpty)
+            #expect(!mediaPart.isBlobMaterialized, "validate() must verify binary payloads without materializing them into heap RAM (\(mode))")
+        }
+
+        // 2. A binary media part with a corrupted payload opened with .onAccess must still fail validate().
+        let mediaURI = try #require(deck.package.parts.keys.first { $0.value.hasPrefix("/ppt/media/") })
+        var corrupted = [UInt8](bytes)
+        let targetName = Array(mediaURI.memberName.utf8)
+        var flipped = false
+        for i in 0..<(corrupted.count - 30 - targetName.count) {
+            if corrupted[i] == 0x50 && corrupted[i + 1] == 0x4B && corrupted[i + 2] == 0x03 && corrupted[i + 3] == 0x04 {
+                let nameLen = Int(corrupted[i + 26]) | (Int(corrupted[i + 27]) << 8)
+                if nameLen == targetName.count && Array(corrupted[(i + 30)..<(i + 30 + nameLen)]) == targetName {
+                    let extraLen = Int(corrupted[i + 28]) | (Int(corrupted[i + 29]) << 8)
+                    let payloadOffset = i + 30 + nameLen + extraLen
+                    corrupted[payloadOffset] ^= 0xFF
+                    flipped = true
+                    break
+                }
+            }
+        }
+        #expect(flipped, "must locate media entry in ZIP")
+        let corruptDeck = try Presentation(data: Data(corrupted), validation: .onAccess)
+        #expect(throws: RostrumError.self) {
+            _ = try corruptDeck.validate()
+        }
+    }
 }
