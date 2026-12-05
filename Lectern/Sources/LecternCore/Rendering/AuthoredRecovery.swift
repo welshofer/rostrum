@@ -25,11 +25,27 @@ extension DeckRenderer {
         }
         let main = try deck.package.mainDocumentPart()
         let dom = try main.dom()
-        let idsBefore = dom.firstChild(named: "p:sldIdLst")?.childElements.compactMap { $0[attribute: "id"] } ?? []
+        let idsBefore: [String?] = dom.firstChild(named: "p:sldIdLst")?.children(named: "p:sldId").map { $0[attribute: "id"] } ?? []
         let sections = dom.firstChild(named: "p:extLst")?.children(named: "p:ext")
             .flatMap { $0.firstChild(named: "p14:sectionLst")?.children(named: "p14:section") ?? [] } ?? []
-        let sectionList = sections.compactMap { $0.firstChild(named: "p14:sldIdLst") }.first {
-            $0.childElements.contains { $0[attribute: "id"] == idsBefore[index] }
+        // Resolve the section and anchor ID from the end of the replaced group
+        // backward so continuation pages join contiguously after the last group
+        // member that belongs to a section, without trapping on malformed sldId
+        // entries missing an `id` attribute.
+        var targetSectionList: XML.Element?
+        var anchorID: String?
+        if index >= 0, index < idsBefore.count {
+            let lastIndex = min(index + oldCount - 1, idsBefore.count - 1)
+            for candidateIndex in stride(from: lastIndex, through: index, by: -1) {
+                guard let candidateID = idsBefore[candidateIndex], !candidateID.isEmpty else { continue }
+                if let list = sections.compactMap({ $0.firstChild(named: "p14:sldIdLst") }).first(where: {
+                    $0.childElements.contains { $0[attribute: "id"] == candidateID }
+                }) {
+                    targetSectionList = list
+                    anchorID = candidateID
+                    break
+                }
+            }
         }
         var names = Set(try deck.slides.map { try name($0) })
         var newIDs: [String] = []
@@ -49,30 +65,40 @@ extension DeckRenderer {
                 names.insert(value)
                 try imported.part.dom().firstChild(named: "p:cSld")?[attribute: "name"] = value
                 imported.part.markDirty()
-                if let id = dom.firstChild(named: "p:sldIdLst")?.childElements.last?[attribute: "id"] { newIDs.append(id) }
+                if let id = dom.firstChild(named: "p:sldIdLst")?.children(named: "p:sldId").last?[attribute: "id"], !id.isEmpty {
+                    newIDs.append(id)
+                }
                 try deck.slides.move(from: deck.slides.count - 1, to: index + offset)
             }
         }
-        if let sectionList, !newIDs.isEmpty {
+        if let sectionList = targetSectionList, !newIDs.isEmpty {
             // Slide import/move now maintains membership automatically. Remove
             // those provisional memberships before assigning continuation pages
             // to their original section, including insertion at its boundary.
             for section in sections {
                 section.firstChild(named: "p14:sldIdLst")?.children.removeAll {
-                    if case .element(let e) = $0 { return newIDs.contains(e[attribute: "id"] ?? "") }
+                    if case .element(let e) = $0, let id = e[attribute: "id"], !id.isEmpty {
+                        return newIDs.contains(id)
+                    }
                     return false
                 }
             }
             var entries = sectionList.children
-            let endID = idsBefore[index + oldCount - 1]
-            if let end = entries.firstIndex(where: { node in
-                if case .element(let element) = node { return element[attribute: "id"] == endID }
+            let insertionIndex: Int
+            if let anchorID, let end = entries.firstIndex(where: { node in
+                if case .element(let element) = node { return element[attribute: "id"] == anchorID }
                 return false
             }) {
-                entries.insert(contentsOf: newIDs.map { .element(XML.Element("p14:sldId", attributes: [("id", $0)])) }, at: end + 1)
-                sectionList.children = entries
-                main.markDirty()
+                insertionIndex = end + 1
+            } else {
+                insertionIndex = entries.count
             }
+            entries.insert(
+                contentsOf: newIDs.map { .element(XML.Element("p14:sldId", attributes: [("id", $0)])) },
+                at: insertionIndex
+            )
+            sectionList.children = entries
+            main.markDirty()
         }
     }
 }

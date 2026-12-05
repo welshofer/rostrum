@@ -264,4 +264,54 @@ import Rostrum
         ])
         #expect(DeckCardIndex.build(from: fallback) == DeckCard(slideCount: 1))
     }
+
+    @Test func cancellingOneSharedCallerReturnsNilImmediatelyWhileOtherCallerWaits() async throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let probe = BuildProbe(gatedNames: ["G"], expectedStarts: 1)
+        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let deckG = deck("G", in: dir)
+
+        let task1 = Task { await index.card(for: deckG) }
+        await probe.waitForGatedStarts()
+        let task2 = Task { await index.card(for: deckG) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        task1.cancel()
+
+        // Race task1 completion against a bounded timeout BEFORE releasing the parse gate.
+        enum Outcome { case returned(DeckCard?), timedOut, cancelled }
+        let outcome = await withTaskGroup(of: Outcome.self) { group in
+            group.addTask { .returned(await task1.value) }
+            group.addTask {
+                do {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                } catch {
+                    return .cancelled
+                }
+                return .timedOut
+            }
+            let first = await group.next()!
+            if case .timedOut = first {
+                // Unblock structured TaskGroup cleanup after capturing the timeout verdict.
+                await probe.releaseAll()
+            }
+            group.cancelAll()
+            return first
+        }
+
+        switch outcome {
+        case .returned(let card):
+            #expect(card == nil)
+        case .timedOut:
+            Issue.record("Cancelled coalesced caller hung waiting for another caller's in-flight parse")
+        case .cancelled:
+            Issue.record("Unexpected cancellation of timeout task before caller returned")
+        }
+
+        await probe.releaseAll()
+        let card2 = await task2.value
+        _ = await task1.value
+        #expect(card2 == DeckCard(slideCount: 1))
+        #expect(await probe.count(for: "G") == 1)
+    }
 }
