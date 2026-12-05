@@ -77,6 +77,33 @@ struct SlideBuildersAtomicityTests {
         #expect(deck.package.parts.count == beforeParts)
         #expect(deck.presentationPart.rels.items.count == beforeRels)
 
+        // Non-finite caption sizePt defaulted into options.text must fail atomically.
+        let badCaptionStyle = deck.style.with(.caption) { $0.sizePt = -.infinity }
+        #expect(throws: RostrumError.self) {
+            _ = try deck.chartSlide(
+                "Bad Caption Style",
+                .barClustered,
+                ChartData(categories: ["A"], name: "S", values: [1]),
+                style: badCaptionStyle
+            )
+        }
+        #expect(deck.slides.count == beforeSlides)
+        #expect(deck.package.parts.count == beforeParts)
+        #expect(deck.presentationPart.rels.items.count == beforeRels)
+
+        // Explicit non-finite ChartTextStyle sizePt must fail atomically.
+        #expect(throws: RostrumError.self) {
+            _ = try deck.chartSlide(
+                "Bad Text Size",
+                .barClustered,
+                ChartData(categories: ["A"], name: "S", values: [1]),
+                options: ChartOptions(text: ChartTextStyle(sizePt: .nan))
+            )
+        }
+        #expect(deck.slides.count == beforeSlides)
+        #expect(deck.package.parts.count == beforeParts)
+        #expect(deck.presentationPart.rels.items.count == beforeRels)
+
         // Valid chartSlide succeeds cleanly
         let valid = try deck.chartSlide("Revenue", .barClustered, ChartData(categories: ["Q1"], name: "Rev", values: [42]))
         #expect(deck.slides.count == beforeSlides + 1)

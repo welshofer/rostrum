@@ -463,15 +463,11 @@ public extension Presentation {
     func chartSlide(_ title: String, _ kind: ChartKind, _ data: ChartData,
                     kicker: String? = nil, colors: [Color]? = nil,
                     options: ChartOptions = ChartOptions(), style: DeckStyle? = nil) throws -> Slide {
-        try data.requireFiniteValues()
-        try options.requireFiniteAxes()
-        _ = try ChartWorkbook.make(data: data)
         let s = style ?? self.style
-        let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
         // Charts otherwise draw their own text in the theme font at a flat
         // 14pt, which is what makes a generated chart look bolted on next to
-        // the slide it sits in.
+        // the slide it sits in. Default options.text before preflight so a
+        // non-finite caption sizePt fails atomically without adding a slide.
         var options = options
         if options.text == nil {
             let caption = s.type(.caption)
@@ -483,6 +479,11 @@ public extension Presentation {
                 color: DeckStyle.legibleEmphasis(s.mutedInk, on: s.background, ink: s.ink),
                 sizePt: Swift.min(caption.sizePt, 12))
         }
+        try data.requireFiniteValues()
+        try options.requireFiniteAxes()
+        _ = try ChartWorkbook.make(data: data)
+        let slide = try startContentSlide(s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s)
         try slide.shapes.addChart(kind, data: data, frame: content,
                                   colors: colors ?? s.plotColors, options: options)
         return slide
