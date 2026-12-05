@@ -557,4 +557,70 @@ import Testing
         #expect(reader.entryNames == ["real.txt"])
         #expect(try reader.data(forEntry: "real.txt") == content)
     }
+
+    @Test func classicCountExceedingDirectoryAndInvalidZip64GeometryAreRejectedBeforeAllocation() throws {
+        // 1. Classic 22-byte EOCD claiming 65,534 or literal 65,535 (no Zip64 locator) entries in
+        // an empty central directory must fail the directory capacity check before reserveCapacity runs.
+        for claimedCount in [65534, 65535] {
+            var classic = [UInt8]()
+            classic += le32(0x0605_4B50) + le16(0) + le16(0) + le16(claimedCount) + le16(claimedCount)
+            classic += le32(0) + le32(0) + le16(0)
+            expectError("classic count \(claimedCount) exceeds central directory capacity", { error in
+                if case .zipCorrupt(let msg) = error { return msg.contains("more than the central directory holds") }
+                return false
+            }) {
+                _ = try ZipReader(data: Data(classic))
+            }
+        }
+
+        func makeZip64(
+            z64Disk: UInt32 = 0,
+            z64CDDisk: UInt32 = 0,
+            z64CDSize: UInt64 = 0,
+            z64CDOffset: UInt64 = 0,
+            locDisk: UInt32 = 0,
+            locOffset: UInt64 = 0,
+            locTotalDisks: UInt32 = 1
+        ) -> Data {
+            var out = [UInt8]()
+            out += le32(0x0606_4B50) + le64(44) + le16(45) + le16(45)
+            out += le32(z64Disk) + le32(z64CDDisk) + le64(0) + le64(0) + le64(z64CDSize) + le64(z64CDOffset)
+            out += le32(0x0706_4B50) + le32(locDisk) + le64(locOffset) + le32(locTotalDisks)
+            out += le32(0x0605_4B50) + le16(0) + le16(0) + le16(0xFFFF) + le16(0xFFFF)
+            out += le32(0) + le32(0) + le16(0)
+            return Data(out)
+        }
+
+        // Positive control: consistent single-disk Zip64 EOCD + locator succeeds.
+        #expect(try ZipReader(data: makeZip64()).entryNames.isEmpty)
+
+        // 2. Multi-disk or zero-disk Zip64 EOCD / locator fields must be rejected as zipUnsupported.
+        for bad in [
+            makeZip64(z64Disk: 1),
+            makeZip64(z64CDDisk: 1),
+            makeZip64(locDisk: 1),
+            makeZip64(locTotalDisks: 0),
+            makeZip64(locTotalDisks: 2),
+        ] {
+            expectError("zip64 multi-disk", { error in
+                if case .zipUnsupported = error { return true }
+                return false
+            }) {
+                _ = try ZipReader(data: bad)
+            }
+        }
+
+        // 3. Inconsistent Zip64 cdSize or cdOffset must be rejected as zipCorrupt.
+        for bad in [
+            makeZip64(z64CDSize: 999),
+            makeZip64(z64CDOffset: 123),
+        ] {
+            expectError("zip64 geometry mismatch", { error in
+                if case .zipCorrupt = error { return true }
+                return false
+            }) {
+                _ = try ZipReader(data: bad)
+            }
+        }
+    }
 }
