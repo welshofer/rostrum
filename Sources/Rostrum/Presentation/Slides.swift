@@ -185,9 +185,13 @@ public final class Slides: Sequence {
         let copy = package.installStagedPart(stagedCopy)
         for stagedPart in annotations.parts {
             let installed = package.installStagedPart(stagedPart)
-            if installed.uri.ext.lowercased() == "xlsx" {
-                package.contentTypes.setDefault(extension: "xlsx", contentType: installed.contentType)
-                package.contentTypes.removeOverride(partName: installed.uri)
+            if installed.uri.ext == "xlsx" {
+                if installed.contentType == ContentType.xlsx, package.contentTypes.defaults["xlsx"] == nil {
+                    package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
+                }
+                if package.contentTypes.defaults["xlsx"] == installed.contentType {
+                    package.contentTypes.removeOverride(partName: installed.uri)
+                }
             }
         }
         annotations.legacyAuthors?.commit()

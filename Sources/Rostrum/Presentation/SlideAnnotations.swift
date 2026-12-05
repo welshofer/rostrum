@@ -35,13 +35,55 @@ extension Slides {
             || isOwnedSlideObject(relationship)
     }
 
+    private static let nonOwnedContentTypes: Set<String> = [
+        ContentType.presentationMain,
+        ContentType.presentationTemplateMain,
+        ContentType.slideShowMain,
+        ContentType.slide,
+        ContentType.slideLayout,
+        ContentType.slideMaster,
+        ContentType.notesMaster,
+        ContentType.notesSlide,
+        ContentType.theme,
+        ContentType.presProps,
+        ContentType.viewProps,
+        ContentType.tableStyles,
+        ContentType.opcCoreProperties,
+        ContentType.officeExtendedProperties,
+        ContentType.officeCustomProperties,
+        ModernComments.commentsContentType,
+        ModernComments.authorsContentType,
+        LegacyComments.contentType,
+        LegacyComments.authorsContentType,
+        "application/vnd.openxmlformats-officedocument.presentationml.handoutMaster+xml",
+    ]
+
+    private static func isASCIIHexDigit(_ byte: UInt8) -> Bool {
+        (byte >= 0x30 && byte <= 0x39)
+            || (byte >= 0x41 && byte <= 0x46)
+            || (byte >= 0x61 && byte <= 0x66)
+    }
+
     private static func freshCloneURI(like source: PackURI, reservedLower: inout Set<String>) -> PackURI {
         let dir = source.baseURI == "/" ? "" : source.baseURI
         let name = source.filename
         let ext = source.ext
         var base = name
         if !ext.isEmpty { base = String(name.dropLast(ext.count + 1)) }
-        let prefix = String(base.prefix { !$0.isNumber })
+        let bytes = Array(base.utf8)
+        var end = bytes.count
+        while end > 0, bytes[end - 1] >= 0x30, bytes[end - 1] <= 0x39 {
+            end -= 1
+        }
+        // Never split inside a %HH percent-escape sequence (e.g. Book%201 -> Book%20, Book%a5 -> Book%a5).
+        if end >= 1, bytes[end - 1] == 0x25,
+           end + 1 < bytes.count, isASCIIHexDigit(bytes[end]), isASCIIHexDigit(bytes[end + 1]) {
+            end += 2
+        } else if end >= 2, bytes[end - 2] == 0x25,
+                  isASCIIHexDigit(bytes[end - 1]), end < bytes.count, isASCIIHexDigit(bytes[end]) {
+            end += 1
+        }
+        let prefix = String(decoding: bytes[..<end], as: UTF8.self)
         let extPart = ext.isEmpty ? "" : ".\(ext)"
         var n = 1
         while true {
@@ -57,7 +99,8 @@ extension Slides {
         -> (relationships: [Relationship], parts: [Part], legacyAuthors: LegacyAnnotationAuthorImport?) {
         var reservedLower = Set(package.parts.keys.map { $0.value.lowercased() })
         reservedLower.insert(destination.value.lowercased())
-        var clones: [PackURI: Part] = [:]
+        var annotationClones: [PackURI: Part] = [:]
+        var ownedObjectClones: [PackURI: Part] = [:]
         var parts: [Part] = []
         var legacyAuthors: LegacyAnnotationAuthorImport?
         var commentIDs: Set<String> = []
@@ -72,28 +115,22 @@ extension Slides {
         }
 
         func cloneOwnedPart(at originalURI: PackURI) throws -> PackURI {
-            if let existing = clones[originalURI] { return existing.uri }
+            if let existing = ownedObjectClones[originalURI] { return existing.uri }
             let original = try package.part(at: originalURI)
             guard original.uri != presentationPart.uri,
-                  original.contentType != ContentType.slide,
-                  original.contentType != ContentType.slideLayout,
-                  original.contentType != ContentType.slideMaster,
-                  original.contentType != ContentType.notesMaster,
-                  original.contentType != ContentType.theme,
-                  original.contentType != ModernComments.authorsContentType,
-                  original.contentType != LegacyComments.authorsContentType else {
+                  !Self.nonOwnedContentTypes.contains(original.contentType) else {
                 throw RostrumError.packageInvalid(
                     "slide-owned object relationship targets non-owned part \(original.uri)"
                 )
             }
-            if let existing = clones[original.uri] {
-                clones[originalURI] = existing
+            if let existing = ownedObjectClones[original.uri] {
+                ownedObjectClones[originalURI] = existing
                 return existing.uri
             }
             let cloneURI = Self.freshCloneURI(like: original.uri, reservedLower: &reservedLower)
             let clone = try original.cloned(uri: cloneURI)
-            clones[originalURI] = clone
-            clones[original.uri] = clone
+            ownedObjectClones[originalURI] = clone
+            ownedObjectClones[original.uri] = clone
             parts.append(clone)
 
             var clonedRels: [Relationship] = []
@@ -133,48 +170,53 @@ extension Slides {
             let originalURI = PackURI.resolve(target: relationship.target, relativeTo: source.uri.baseURI)
             var targetURI = originalURI
             if Self.isAnnotation(relationship) {
-                if let clone = clones[originalURI] {
+                if let clone = annotationClones[originalURI] {
                     targetURI = clone.uri
                 } else {
                     let original = try package.part(at: originalURI)
-                    original.flushIfDirty()
-                    var n = 1
-                    let prefix: String
-                    if relationship.type == RelType.notesSlide { prefix = "/ppt/notesSlides/notesSlide" }
-                    else if relationship.type == ModernComments.commentsRelType { prefix = "/ppt/comments/modernComment_" }
-                    else { prefix = "/ppt/comments/comment" }
-                    var uri = PackURI("\(prefix)\(n).xml")
-                    while !reservedLower.insert(uri.value.lowercased()).inserted {
-                        n += 1
-                        uri = PackURI("\(prefix)\(n).xml")
-                    }
-                    let clone = Part(uri: uri, contentType: original.contentType, blob: try original.decodedData())
-                    // Parse even notes/legacy comments during staging, without
-                    // rebuilding their XML: preserve pristine unknown markup.
-                    _ = try clone.dom()
-                    clone.rels.setItems(original.rels.items.map { rel in
-                        guard !rel.isExternal else { return rel }
-                        let target = relationship.type == RelType.notesSlide && rel.type == RelType.slide
-                            ? destination : PackURI.resolve(target: rel.target, relativeTo: original.uri.baseURI)
-                        return Relationship(rId: rel.rId, type: rel.type,
-                            target: uri.relativeReference(to: target), isExternal: false)
-                    })
-                    if relationship.type == ModernComments.commentsRelType {
-                        try ModernComments.retargetCopy(clone, slideID: slideID, avoiding: &commentIDs)
-                        clone.flushIfDirty()
-                    }
-                    if relationship.type == LegacyComments.commentsRelType {
-                        if legacyAuthors == nil {
-                            legacyAuthors = try LegacyAnnotationAuthorImport(source: package, dest: package,
-                                                                            presentation: presentationPart)
+                    if let existing = annotationClones[original.uri] {
+                        annotationClones[originalURI] = existing
+                        targetURI = existing.uri
+                    } else {
+                        original.flushIfDirty()
+                        var n = 1
+                        let prefix: String
+                        if relationship.type == RelType.notesSlide { prefix = "/ppt/notesSlides/notesSlide" }
+                        else if relationship.type == ModernComments.commentsRelType { prefix = "/ppt/comments/modernComment_" }
+                        else { prefix = "/ppt/comments/comment" }
+                        var uri = PackURI("\(prefix)\(n).xml")
+                        while !reservedLower.insert(uri.value.lowercased()).inserted {
+                            n += 1
+                            uri = PackURI("\(prefix)\(n).xml")
                         }
-                        try legacyAuthors?.remapAuthors(in: clone)
-                        clone.flushIfDirty()
+                        let clone = Part(uri: uri, contentType: original.contentType, blob: try original.decodedData())
+                        // Parse even notes/legacy comments during staging, without
+                        // rebuilding their XML: preserve pristine unknown markup.
+                        _ = try clone.dom()
+                        clone.rels.setItems(original.rels.items.map { rel in
+                            guard !rel.isExternal else { return rel }
+                            let target = relationship.type == RelType.notesSlide && rel.type == RelType.slide
+                                ? destination : PackURI.resolve(target: rel.target, relativeTo: original.uri.baseURI)
+                            return Relationship(rId: rel.rId, type: rel.type,
+                                target: uri.relativeReference(to: target), isExternal: false)
+                        })
+                        if relationship.type == ModernComments.commentsRelType {
+                            try ModernComments.retargetCopy(clone, slideID: slideID, avoiding: &commentIDs)
+                            clone.flushIfDirty()
+                        }
+                        if relationship.type == LegacyComments.commentsRelType {
+                            if legacyAuthors == nil {
+                                legacyAuthors = try LegacyAnnotationAuthorImport(source: package, dest: package,
+                                                                                presentation: presentationPart)
+                            }
+                            try legacyAuthors?.remapAuthors(in: clone)
+                            clone.flushIfDirty()
+                        }
+                        annotationClones[originalURI] = clone
+                        annotationClones[original.uri] = clone
+                        parts.append(clone)
+                        targetURI = uri
                     }
-                    clones[originalURI] = clone
-                    clones[original.uri] = clone
-                    parts.append(clone)
-                    targetURI = uri
                 }
             } else if Self.isOwnedSlideObject(relationship) {
                 targetURI = try cloneOwnedPart(at: originalURI)

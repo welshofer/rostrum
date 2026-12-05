@@ -155,4 +155,140 @@ import Testing
         #expect(deck.slides.count == slideCountBefore)
         #expect(deck.package.parts.count == partCountBefore)
     }
+
+    @Test func duplicateRefusesOwnedObjectTargetingAnnotationsAndPackageSingletons() throws {
+        // Test both relationship orderings: chart before notes/comments, and notes/comments before chart.
+        for annotationsFirst in [false, true] {
+            let deck = try Presentation()
+            let slide0 = try deck.slides[0]
+            if annotationsFirst {
+                try slide0.setNotes("Original note")
+                try slide0.addComment("Original comment", author: "Ada")
+            }
+            _ = try slide0.shapes.addChart(
+                .line,
+                data: ChartData(categories: ["A", "B"], name: "S1", values: [1, 2]),
+                frame: Rect(x: .inches(1), y: .inches(1), width: .inches(4), height: .inches(3))
+            )
+            if !annotationsFirst {
+                try slide0.setNotes("Original note")
+                try slide0.addComment("Original comment", author: "Ada")
+            }
+
+            let notesRel = try #require(slide0.part.rels.first(ofType: RelType.notesSlide))
+            let notesURI = PackURI.resolve(target: notesRel.target, relativeTo: slide0.part.uri.baseURI)
+            let commentRel = try #require(slide0.part.rels.first(ofType: ModernComments.commentsRelType))
+            let commentURI = PackURI.resolve(target: commentRel.target, relativeTo: slide0.part.uri.baseURI)
+
+            for targetURI in [notesURI, commentURI, PackURI("/ppt/presProps.xml")] {
+                let chart = try #require(slide0.charts.first)
+                let badRelID = chart.part.rels.add(
+                    type: RelType.package,
+                    target: chart.part.uri.relativeReference(to: targetURI)
+                )
+                let partCountBefore = deck.package.parts.count
+                let slideCountBefore = deck.slides.count
+                #expect(throws: RostrumError.self) {
+                    _ = try deck.slides.duplicate(at: 0)
+                }
+                #expect(deck.slides.count == slideCountBefore)
+                #expect(deck.package.parts.count == partCountBefore)
+                chart.part.rels.remove(rId: badRelID)
+            }
+        }
+    }
+
+    @Test func duplicatePreservesPercentEncodedNamesXlsxOverridesCyclesSubpartsAndPassthrough() throws {
+        let deck = try Presentation()
+        let slide0 = try deck.slides[0]
+        _ = try slide0.shapes.addChart(
+            .barClustered,
+            data: ChartData(categories: ["Q1", "Q2"], name: "ARR", values: [10, 20]),
+            frame: Rect(x: .inches(1), y: .inches(1), width: .inches(4), height: .inches(3))
+        )
+        let chart0 = try #require(slide0.charts.first)
+
+        // 1. Replace workbook with a percent-encoded URI carrying a custom per-part Override,
+        //    while keeping package Default["xlsx"] = ContentType.xlsx intact.
+        let customXlsxCT = "application/vnd.ms-excel.sheet.macroEnabled.12"
+        let encodedWBURI = PackURI("/ppt/embeddings/Book%201.xlsx")
+        let origWB = try #require(chart0.workbookPart)
+        let wbBytes = try origWB.decodedData()
+        _ = deck.package.addPart(uri: encodedWBURI, contentType: customXlsxCT, blob: wbBytes)
+        deck.package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
+        if let oldPkgRel = chart0.part.rels.first(ofType: RelType.package) {
+            chart0.part.rels.remove(rId: oldPkgRel.rId)
+            chart0.part.rels.add(
+                rId: oldPkgRel.rId,
+                type: RelType.package,
+                target: chart0.part.uri.relativeReference(to: encodedWBURI)
+            )
+        }
+        // Also add a percent-escape ending in hex digits (Book%a5.xlsx) and a chartStyle + cycle + external package + case collision.
+        let hexEncodedURI = PackURI("/ppt/embeddings/Book%a5.xlsx")
+        _ = deck.package.addPart(uri: hexEncodedURI, contentType: ContentType.xlsx, blob: wbBytes)
+        deck.package.contentTypes.removeOverride(partName: hexEncodedURI)
+        chart0.part.rels.add(type: RelType.package, target: chart0.part.uri.relativeReference(to: hexEncodedURI))
+
+        let chartStyleURI = PackURI("/ppt/charts/style1.xml")
+        let chartStylePart = deck.package.addPart(
+            uri: chartStyleURI,
+            contentType: "application/vnd.ms-office.chartstyle+xml",
+            blob: Data("<cs:chartStyle xmlns:cs=\"http://schemas.microsoft.com/office/drawing/2012/chartStyle\"/>".utf8)
+        )
+        // Cycle back from chartStyle to chart1.xml must terminate cleanly without infinite recursion.
+        chartStylePart.rels.add(
+            type: RelType.chart,
+            target: chartStyleURI.relativeReference(to: chart0.part.uri)
+        )
+        chart0.part.rels.add(
+            type: "http://schemas.microsoft.com/office/2011/relationships/chartStyle",
+            target: chart0.part.uri.relativeReference(to: chartStyleURI)
+        )
+        // External workbook link stays external.
+        chart0.part.rels.add(type: RelType.package, target: "https://example.com/linked.xlsx", isExternal: true)
+        // Pre-existing uppercase collision /ppt/charts/CHART2.xml must be skipped case-insensitively.
+        _ = deck.package.addPart(
+            uri: PackURI("/ppt/charts/CHART2.xml"),
+            contentType: ContentType.chart,
+            blob: Data("<c:chartSpace/>".utf8)
+        )
+
+        // Reopen from serialized bytes to also verify deferred compressed bitstream passthrough.
+        let archiveBytes = try deck.serializedData()
+        let reopened = try Presentation(data: archiveBytes)
+        let origChartPart = try reopened.package.part(at: PackURI("/ppt/charts/chart1.xml"))
+        #expect(!origChartPart.isBlobMaterialized)
+
+        let dup = try reopened.slides.duplicate(at: 0)
+        #expect(!origChartPart.isBlobMaterialized)
+
+        let dupChart = try #require(dup.charts.first)
+        // Case-insensitive collision avoided: skipped CHART2.xml -> chart3.xml.
+        #expect(dupChart.part.uri == PackURI("/ppt/charts/chart3.xml"))
+        #expect(!dupChart.part.isBlobMaterialized)
+
+        // Percent-encoded workbook names stay valid (never mangled to Book%1.xlsx or Book%a1.xlsx).
+        let dupPkgTargets = dupChart.part.rels.items
+            .filter { $0.type == RelType.package && !$0.isExternal }
+            .map { PackURI.resolve(target: $0.target, relativeTo: dupChart.part.uri.baseURI) }
+        #expect(dupPkgTargets.contains(PackURI("/ppt/embeddings/Book%202.xlsx")))
+        #expect(dupPkgTargets.contains(PackURI("/ppt/embeddings/Book%a51.xlsx")))
+
+        // Package-wide xlsx Default was NOT overwritten by customXlsxCT, and Override on Book%202.xlsx was preserved.
+        #expect(reopened.package.contentTypes.defaults["xlsx"] == ContentType.xlsx)
+        #expect(reopened.package.contentTypes.overrides[PackURI("/ppt/embeddings/Book%202.xlsx")] == customXlsxCT)
+        #expect(reopened.package.contentTypes.overrides[PackURI("/ppt/embeddings/Book%a51.xlsx")] == nil)
+
+        // Chart style subpart cloned independently and cycle points back to cloned chart3.xml.
+        let dupStyleRel = try #require(dupChart.part.rels.first(ofType: "http://schemas.microsoft.com/office/2011/relationships/chartStyle"))
+        let dupStyleURI = PackURI.resolve(target: dupStyleRel.target, relativeTo: dupChart.part.uri.baseURI)
+        #expect(dupStyleURI == PackURI("/ppt/charts/style2.xml"))
+        let dupStylePart = try reopened.package.part(at: dupStyleURI)
+        let backRel = try #require(dupStylePart.rels.first(ofType: RelType.chart))
+        #expect(PackURI.resolve(target: backRel.target, relativeTo: dupStyleURI.baseURI) == dupChart.part.uri)
+
+        // External package relationship stayed external.
+        #expect(dupChart.part.rels.items.contains { $0.type == RelType.package && $0.isExternal && $0.target == "https://example.com/linked.xlsx" })
+    }
 }

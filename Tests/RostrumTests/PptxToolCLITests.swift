@@ -427,13 +427,23 @@ struct PptxToolCLITests {
 
     @Test func helpFlagsMultiFaceTTCAllLayoutsAndRenderProblemDiagnostics() throws {
         try Self.withScratchDir { dir in
-            // 1. --help, -h, help, and subcommand --help/-h exit 0 with usage on stdout.
+            // 1. --help, -h, help, and subcommand --help/-h exit 0 with usage on stdout,
+            //    while --help=value exits 2 and `-- --help` treats `--help` as a positional.
             for helpArgs in [["--help"], ["-h"], ["help"], ["inspect", "--help"], ["render", "-h"]] {
                 let res = try Self.runCLI(helpArgs)
                 #expect(res.status == 0, "Expected exit 0 for \(helpArgs), got \(res.status): \(res.stderr)")
                 #expect(res.stdout.contains("usage: pptx-tool"))
                 #expect(res.stderr.isEmpty)
             }
+            for badHelpArgs in [["inspect", "--help=1"], ["render", "-h=true"]] {
+                let res = try Self.runCLI(badHelpArgs)
+                #expect(res.status == 2)
+                #expect(!res.stderr.isEmpty)
+            }
+            let literalDashHelp = dir.appendingPathComponent("--help")
+            try Presentation().save(to: literalDashHelp)
+            let validateDashHelp = try Self.runCLI(["validate", "--", "--help"], currentDirectoryURL: dir)
+            #expect(validateDashHelp.status == 0, "Expected `-- --help` to validate file named --help, stderr: \(validateDashHelp.stderr)")
 
             // 2. inspect reports layouts across all slide masters (deck.allLayouts.count).
             let multi = try Presentation()
@@ -474,7 +484,7 @@ struct PptxToolCLITests {
             let ttcSVG = try String(contentsOf: ttcOut.appendingPathComponent("slide-01.svg"), encoding: .utf8)
             #expect(ttcSVG.contains("@font-face"))
 
-            // 4. render reports layoutUnresolved to stderr when a slide's layout cannot be loaded.
+            // 4. render reports layoutUnresolved to stderr in both normal and --strict paths.
             let brokenLayout = try Presentation()
             let brokenSlide = try brokenLayout.slides[0]
             if let rel = brokenSlide.part.rels.first(ofType: RelType.slideLayout) {
@@ -486,6 +496,11 @@ struct PptxToolCLITests {
             let brokenRender = try Self.runCLI(["render", brokenURL.path, brokenOut.path])
             #expect(brokenRender.status == 0)
             #expect(brokenRender.stderr.contains("layoutUnresolved"))
+
+            let brokenStrictOut = dir.appendingPathComponent("broken-strict-out", isDirectory: true)
+            let brokenStrict = try Self.runCLI(["render", brokenURL.path, brokenStrictOut.path, "--strict"])
+            #expect(brokenStrict.status == 1)
+            #expect(brokenStrict.stderr.contains("layoutUnresolved"))
         }
     }
 }
