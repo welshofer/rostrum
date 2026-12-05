@@ -7,6 +7,10 @@ public struct ContentTypesMap {
     public private(set) var defaults: [String: String]
     /// Part URI → content type. Wins over any Default.
     public private(set) var overrides: [PackURI: String]
+    /// ASCII-lowercased PartName → authored key in `overrides`, enabling
+    /// ECMA-376 Part 2 §10.1.2.2 case-insensitive matching while preserving
+    /// original key casing for pristine round-trips.
+    private var overrideKeyByLower: [String: PackURI] = [:]
 
     /// The bytes this map was parsed from and the maps they encoded, so an
     /// untouched package re-emits its content-types stream verbatim.
@@ -40,15 +44,32 @@ public struct ContentTypesMap {
         overrides = [:]
     }
 
+    private static func asciiLowercased(_ value: String) -> String {
+        guard value.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return value }
+        return String(
+            decoding: value.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 + 0x20) : $0 },
+            as: UTF8.self
+        )
+    }
+
     public mutating func setDefault(extension ext: String, contentType: String) {
-        defaults[ext.lowercased()] = contentType
+        defaults[Self.asciiLowercased(ext)] = contentType
     }
 
     public mutating func setOverride(partName: PackURI, contentType: String) {
+        let lower = Self.asciiLowercased(partName.value)
+        if let existingKey = overrideKeyByLower[lower], existingKey != partName {
+            overrides[existingKey] = nil
+        }
         overrides[partName] = contentType
+        overrideKeyByLower[lower] = partName
     }
 
     public mutating func removeOverride(partName: PackURI) {
+        let lower = Self.asciiLowercased(partName.value)
+        if let existingKey = overrideKeyByLower.removeValue(forKey: lower) {
+            overrides[existingKey] = nil
+        }
         overrides[partName] = nil
     }
 
@@ -56,7 +77,10 @@ public struct ContentTypesMap {
     /// neither — which is malformed, but survivable; see
     /// `OPCPackage.untypedEntries`.
     public func declaredContentType(for partName: PackURI) -> String? {
-        overrides[partName] ?? defaults[partName.ext]
+        if let exact = overrides[partName] { return exact }
+        let lower = Self.asciiLowercased(partName.value)
+        if let key = overrideKeyByLower[lower], let ct = overrides[key] { return ct }
+        return defaults[Self.asciiLowercased(partName.ext)]
     }
 
     /// Override first, then extension Default.
@@ -67,19 +91,54 @@ public struct ContentTypesMap {
         return ct
     }
 
+    private static func splitQName(_ name: String) -> (prefix: Substring?, local: Substring)? {
+        guard let colon = name.firstIndex(of: ":") else {
+            return (nil, name[...])
+        }
+        guard colon > name.startIndex else { return nil }
+        let local = name[name.index(after: colon)...]
+        guard !local.isEmpty, !local.contains(":") else { return nil }
+        return (name[..<colon], local)
+    }
+
+    private static func isInContentTypesNamespace(
+        _ element: XML.Element, prefix: Substring?, root: XML.Element
+    ) -> Bool {
+        if let prefix {
+            let attr = "xmlns:\(prefix)"
+            if let bound = element[attribute: attr] ?? root[attribute: attr] {
+                return bound == Self.namespace
+            }
+            return false
+        }
+        if let localNS = element[attribute: "xmlns"] {
+            return localNS == Self.namespace
+        }
+        if let rootNS = root[attribute: "xmlns"] {
+            return rootNS == Self.namespace
+        }
+        return splitQName(root.name)?.prefix == nil
+    }
+
     public static func parse(_ data: Data) throws -> ContentTypesMap {
         let root = try XML.parse(data)
-        guard root.name == "Types" else {
+        guard let rootQName = splitQName(root.name),
+              rootQName.local == "Types",
+              isInContentTypesNamespace(root, prefix: rootQName.prefix, root: root) else {
             throw RostrumError.packageInvalid("[Content_Types].xml root is <\(root.name)>, expected <Types>")
         }
         var map = ContentTypesMap(empty: ())
         for child in root.childElements {
-            switch child.name {
+            guard let childQName = splitQName(child.name),
+                  isInContentTypesNamespace(child, prefix: childQName.prefix, root: root) else {
+                continue
+            }
+            switch childQName.local {
             case "Default":
                 guard let ext = child[attribute: "Extension"], let ct = child[attribute: "ContentType"] else {
                     throw RostrumError.packageInvalid("<Default> missing Extension or ContentType")
                 }
-                map.defaults[ext.lowercased()] = ct
+                map.defaults[Self.asciiLowercased(ext)] = ct
             case "Override":
                 guard let part = child[attribute: "PartName"], let ct = child[attribute: "ContentType"] else {
                     throw RostrumError.packageInvalid("<Override> missing PartName or ContentType")
@@ -88,7 +147,7 @@ public struct ContentTypesMap {
                     throw RostrumError.packageInvalid(
                         "<Override PartName=\"\(part)\"> is not a valid absolute part name")
                 }
-                map.overrides[uri] = ct
+                map.setOverride(partName: uri, contentType: ct)
             default:
                 continue
             }

@@ -305,6 +305,18 @@ public final class OPCPackage {
         contentTypes = ContentTypesMap()
     }
 
+    /// ASCII-lowercased part URI → canonical key in `parts`, enabling O(1)
+    /// ECMA-376 Part 2 M1.12 case-insensitive fallback in `part(at:)`.
+    private var partURIByLower: [String: PackURI] = [:]
+
+    private static func asciiLowercased(_ value: String) -> String {
+        guard value.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return value }
+        return String(
+            decoding: value.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 + 0x20) : $0 },
+            as: UTF8.self
+        )
+    }
+
     // Indexed by size plus CRC, with exact-byte verification for collisions.
     private struct MediaKey: Hashable { let size: Int; let crc: UInt32 }
     private var mediaIndex: [MediaKey: [PackURI]]?
@@ -380,8 +392,8 @@ public final class OPCPackage {
     }
 
     static func initialPayload(raw: Data, entry: ZipReader.Entry) -> ZipWriter.Payload? {
-        guard UInt64(entry.uncompressedSize) <= 0xFFFF_FFFF,
-              UInt64(raw.count) <= 0xFFFF_FFFF,
+        guard UInt64(entry.uncompressedSize) < 0xFFFF_FFFF,
+              UInt64(raw.count) < 0xFFFF_FFFF,
               UInt64(raw.count) <= maxPassthroughRawBytes(uncompressedSize: entry.uncompressedSize) else {
             return nil
         }
@@ -420,11 +432,24 @@ public final class OPCPackage {
     ) throws -> OPCPackage {
         let zip = try ZipReader(data: data, limits: limits)
 
-        guard zip.contains(PackURI.contentTypes.memberName) else {
+        // ECMA-376 Part 2 M1.12: a package must not contain two distinct parts
+        // whose names differ only in ASCII case.
+        var seenLower: [String: String] = [:]
+        seenLower.reserveCapacity(zip.entryNames.count)
+        for name in zip.entryNames where !name.hasSuffix("/") {
+            let lower = Self.asciiLowercased(name)
+            if let existing = seenLower[lower], existing != name {
+                throw RostrumError.packageInvalid(
+                    "package contains case-colliding entries \"\(existing)\" and \"\(name)\"")
+            }
+            seenLower[lower] = name
+        }
+
+        guard let contentTypesName = seenLower[Self.asciiLowercased(PackURI.contentTypes.memberName)] else {
             throw RostrumError.packageInvalid("missing [Content_Types].xml — not an OPC package")
         }
         let package = OPCPackage()
-        let contentTypesLoaded = try zip.entryPayload(forEntry: PackURI.contentTypes.memberName)
+        let contentTypesLoaded = try zip.entryPayload(forEntry: contentTypesName)
         var contentTypes = try ContentTypesMap.parse(contentTypesLoaded.decoded)
         contentTypes.initialPayload = Self.initialPayload(
             raw: contentTypesLoaded.raw, entry: contentTypesLoaded.entry)
@@ -443,8 +468,8 @@ public final class OPCPackage {
 
         // First pass: create every non-rels part with its content type.
         for name in zip.entryNames {
-            if name == PackURI.contentTypes.memberName { continue }
-            if name.hasSuffix(".rels") { continue }
+            if name == contentTypesName { continue }
+            if Self.asciiLowercased(name).hasSuffix(".rels") { continue }
             if name.hasSuffix("/") {
                 // A directory placeholder, not a part. Carry it rather than
                 // drop it: `serialize()` re-emits it, so the entry survives.
@@ -533,19 +558,20 @@ public final class OPCPackage {
                 }
             }
             package.parts[uri] = part
+            package.partURIByLower[Self.asciiLowercased(uri.value)] = uri
         }
 
         // Second pass: attach relationships to the package and to each part,
         // preserving parsed rIds verbatim — part XML references them by value.
         // `adopt`, not `setItems`: the parsed collection carries the bytes it
         // came from, and an untouched `.rels` part must re-emit them verbatim.
-        if zip.contains(PackURI.packageRels.memberName) {
-            package.rels.adopt(try Self.parseRelationships(PackURI.packageRels.memberName, from: zip))
+        var consumed: Set<String> = []
+        if let packageRelsName = seenLower[Self.asciiLowercased(PackURI.packageRels.memberName)] {
+            consumed.insert(packageRelsName)
+            package.rels.adopt(try Self.parseRelationships(packageRelsName, from: zip))
         }
-        var consumed: Set<String> = [PackURI.packageRels.memberName]
         for (uri, part) in package.parts {
-            let relsName = uri.relsURI.memberName
-            guard zip.contains(relsName) else { continue }
+            guard let relsName = seenLower[Self.asciiLowercased(uri.relsURI.memberName)] else { continue }
             consumed.insert(relsName)
             part.rels.adopt(try Self.parseRelationships(relsName, from: zip))
         }
@@ -560,7 +586,7 @@ public final class OPCPackage {
         // ordering is load-bearing: carrying them earlier would emit both the
         // carried entry and the one `serialize()` derives for the real part,
         // giving two zip members with one name.
-        for name in zip.entryNames where name.hasSuffix(".rels") && !consumed.contains(name) {
+        for name in zip.entryNames where Self.asciiLowercased(name).hasSuffix(".rels") && !consumed.contains(name) {
             do {
                 package.orphanRelationshipStreams.append(try loadCarried(name))
             } catch {
@@ -576,7 +602,16 @@ public final class OPCPackage {
 
     public func part(at uri: PackURI) throws -> Part {
         if let part = parts[uri] { return part }
-        if let decoded = uri.percentDecoded, let part = parts[decoded] { return part }
+        let decoded = uri.percentDecoded
+        if let decoded, let part = parts[decoded] { return part }
+        if let canonical = partURIByLower[Self.asciiLowercased(uri.value)], let part = parts[canonical] {
+            return part
+        }
+        if let decoded,
+           let canonical = partURIByLower[Self.asciiLowercased(decoded.value)],
+           let part = parts[canonical] {
+            return part
+        }
         throw RostrumError.partMissing(uri.value)
     }
 
@@ -586,6 +621,8 @@ public final class OPCPackage {
         let part = Part(uri: uri, contentType: contentType, blob: blob)
         if let old = parts[uri], old.uri.value.hasPrefix("/ppt/media/") { mediaIndex = nil }
         parts[uri] = part
+        let lower = Self.asciiLowercased(uri.value)
+        if partURIByLower[lower] == nil { partURIByLower[lower] = uri }
         if uri.value.hasPrefix("/ppt/media/") {
             watchPart(part)
             if mediaIndex != nil {
@@ -624,6 +661,8 @@ public final class OPCPackage {
         }
         if let old = parts[staged.uri], old.uri.value.hasPrefix("/ppt/media/") { mediaIndex = nil }
         parts[staged.uri] = part
+        let lower = Self.asciiLowercased(staged.uri.value)
+        if partURIByLower[lower] == nil { partURIByLower[lower] = staged.uri }
         if staged.uri.value.hasPrefix("/ppt/media/") {
             watchPart(part)
             if mediaIndex != nil, let key = mediaKey(for: part) {
@@ -636,10 +675,20 @@ public final class OPCPackage {
     }
 
     public func removePart(at uri: PackURI) {
-        parts[uri] = nil
+        let removed = parts.removeValue(forKey: uri)
+        let lower = Self.asciiLowercased(uri.value)
+        if partURIByLower[lower] == uri {
+            partURIByLower[lower] = parts.keys.first { Self.asciiLowercased($0.value) == lower }
+        }
         if let old = compressionCache.removeValue(forKey: uri) { compressionCacheBytes -= old.cost }
         if uri.value.hasPrefix("/ppt/media/") { mediaIndex = nil }
-        contentTypes.removeOverride(partName: uri)
+        if let remainingURI = partURIByLower[lower], let remainingPart = parts[remainingURI] {
+            if removed != nil {
+                contentTypes.setOverride(partName: remainingURI, contentType: remainingPart.contentType)
+            }
+        } else {
+            contentTypes.removeOverride(partName: uri)
+        }
     }
 
     /// The part the package-level officeDocument relationship points at
@@ -719,10 +768,11 @@ public final class OPCPackage {
         let name = uri.memberName
         if PackURI.hasEmptySegment(name) { return "has an empty segment" }
         if PackURI.hasDotSegment(name) { return "contains a dot segment" }
-        if name == PackURI.contentTypes.memberName {
+        let lower = Self.asciiLowercased(name)
+        if lower == Self.asciiLowercased(PackURI.contentTypes.memberName) {
             return "collides with the content-types stream"
         }
-        if name.hasSuffix(".rels") {
+        if lower.hasSuffix(".rels") {
             return "would be read back as a relationships part, not as a part"
         }
         return nil
@@ -804,7 +854,7 @@ public final class OPCPackage {
         _ zip: inout ZipWriter, name: String, data: Data, initial: ZipWriter.Payload?
     ) {
         // Names and sizes the writer would refuse keep its own diagnostics.
-        guard name.utf8.count <= 0xFFFF, UInt64(data.count) <= 0xFFFF_FFFF else {
+        guard name.utf8.count <= 0xFFFF, UInt64(data.count) < 0xFFFF_FFFF else {
             return zip.addFile(name: name, data: data)
         }
         if let initial {
@@ -817,7 +867,7 @@ public final class OPCPackage {
     }
 
     private func addCarried(_ zip: inout ZipWriter, _ entry: CarriedEntry) throws {
-        guard entry.name.utf8.count <= 0xFFFF, UInt64(entry.uncompressedSize) <= 0xFFFF_FFFF,
+        guard entry.name.utf8.count <= 0xFFFF, UInt64(entry.uncompressedSize) < 0xFFFF_FFFF,
               let initial = entry.initialPayload else {
             return zip.addFile(name: entry.name, data: try entry.decodedData())
         }
@@ -883,27 +933,35 @@ public final class OPCPackage {
         // the new slide exactly that name, and its derived rels collides with
         // the carried orphan. An ordering argument cannot close that; only
         // checking the names can.
-        var derived: Set<String> = [PackURI.contentTypes.memberName]
+        var derivedLower: Set<String> = [Self.asciiLowercased(PackURI.contentTypes.memberName)]
         if rels.isWritten {
-            derived.insert(PackURI.packageRels.memberName)
+            derivedLower.insert(Self.asciiLowercased(PackURI.packageRels.memberName))
         }
-        for (uri, _) in parts {
-            derived.insert(uri.memberName)
-            derived.insert(uri.relsURI.memberName)
+        var seenPartLower: [String: PackURI] = [:]
+        seenPartLower.reserveCapacity(parts.count)
+        for uri in parts.keys.sorted(by: { $0.value < $1.value }) {
+            let lowerMember = Self.asciiLowercased(uri.memberName)
+            if let existing = seenPartLower[lowerMember], existing != uri {
+                throw RostrumError.packageInvalid(
+                    "package contains case-colliding part names \"\(existing.value)\" and \"\(uri.value)\"")
+            }
+            seenPartLower[lowerMember] = uri
+            derivedLower.insert(lowerMember)
+            derivedLower.insert(Self.asciiLowercased(uri.relsURI.memberName))
         }
 
         // Carried entries next, each sorted — a fixed position and a fixed
         // order, so output is deterministic and resaving is a fixed point.
         for entry in orphanRelationshipStreams.sorted(by: { $0.name < $1.name })
-        where !derived.contains(entry.name) {
+        where !derivedLower.contains(Self.asciiLowercased(entry.name)) {
             try addCarried(&zip, entry)
         }
         for entry in untypedEntries.sorted(by: { $0.name < $1.name })
-        where !derived.contains(entry.name) {
+        where !derivedLower.contains(Self.asciiLowercased(entry.name)) {
             try addCarried(&zip, entry)
         }
         for entry in directoryEntries.sorted(by: { $0.name < $1.name })
-        where !derived.contains(entry.name) {
+        where !derivedLower.contains(Self.asciiLowercased(entry.name)) {
             // Preserve the original compressed payload when within normal
             // framing bounds; fall back to decoded + re-compressed output for
             // padded placeholders so Rostrum never copies empty-block bloat.
@@ -929,7 +987,7 @@ public final class OPCPackage {
             // Media and embedded workbooks are already compressed — don't
             // waste CPU re-DEFLATEing them; XML parts compress well.
             let alreadyCompressed = Self.storedExtensions.contains(uri.ext)
-            if UInt64(part.uncompressedByteCount) > 0xFFFF_FFFF {
+            if UInt64(part.uncompressedByteCount) >= 0xFFFF_FFFF {
                 throw RostrumError.packageInvalid("part exceeds the supported ZIP size field")
             }
             zip.addFile(name: uri.memberName, payload: try prepared(part, compress: !alreadyCompressed))

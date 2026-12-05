@@ -69,9 +69,21 @@ public struct PackURI: Hashable, Sendable, CustomStringConvertible {
     }
 
     /// Lowercased extension without the dot: "xml", "png", "rels". Empty if none.
+    ///
+    /// Per ECMA-376 Part 2 §10.1.2.2, an OPC part extension is the non-empty
+    /// substring following the final "." in the last segment (including
+    /// `/_rels/.rels` -> `"rels"`).
     public var ext: String {
-        guard let dot = filename.lastIndex(of: "."), dot != filename.startIndex else { return "" }
-        return String(filename[filename.index(after: dot)...]).lowercased()
+        let name = filename
+        guard let dot = name.lastIndex(of: ".") else { return "" }
+        let afterDot = name.index(after: dot)
+        guard afterDot < name.endIndex else { return "" }
+        let suffix = name[afterDot...]
+        guard suffix.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return String(suffix) }
+        return String(
+            decoding: suffix.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 + 0x20) : $0 },
+            as: UTF8.self
+        )
     }
 
     /// "/ppt/slides" for "/ppt/slides/slide1.xml"; "/" for a root-level part.
