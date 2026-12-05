@@ -179,4 +179,61 @@ import Testing
             != sourceRoot.firstChild(named: "modern:cm")?.firstChild(named: "modern:replyLst")?.firstChild(named: "modern:reply")?[attribute: "id"])
     }
 
+    @Test func legacyCommentsAvoidCaseCollisionsHandleMIMEParametersDeletedStateAndPrefixedExtLst() throws {
+        // 1. Existing uppercase /ppt/CommentAuthors.xml and /ppt/comments/Comment1.xml must not cause M1.12 collisions.
+        let caseDeck = try Presentation()
+        caseDeck.package.addPart(uri: PackURI("/ppt/CommentAuthors.xml"), contentType: LegacyComments.authorsContentType, blob: Data("<p:cmAuthorLst xmlns:p=\"\(MinimalTemplate.nsP)\"/>".utf8))
+        caseDeck.package.addPart(uri: PackURI("/ppt/comments/Comment1.xml"), contentType: LegacyComments.contentType, blob: Data("<p:cmLst xmlns:p=\"\(MinimalTemplate.nsP)\"/>".utf8))
+        _ = try caseDeck.slides[0].addLegacyComment("Hello", author: "Alice")
+        #expect(caseDeck.package.parts[PackURI("/ppt/commentAuthors.xml")] == nil)
+        #expect(caseDeck.package.parts[PackURI("/ppt/comments/comment1.xml")] == nil)
+        let caseBytes = try caseDeck.serializedData()
+        let caseReopened = try Presentation(data: caseBytes)
+        #expect(try caseReopened.slides[0].legacyComments.map(\.text) == ["Hello"])
+
+        // 2. Parameterized contentType counts existing comment indices without crashing on unrelated malformed comment parts.
+        let idxDeck = try Presentation()
+        let slide0 = try idxDeck.slides[0]
+        _ = try slide0.addLegacyComment("First", author: "Bob")
+        let slide0CommentPart = try slide0.part.related(by: LegacyComments.commentsRelType, in: idxDeck.package)
+        let existingCm = try #require(slide0CommentPart.dom().firstChild(named: "p:cm"))
+        existingCm[attribute: "idx"] = "5"
+        slide0CommentPart.markDirty()
+        slide0CommentPart.flushIfDirty()
+        // Re-install with MIME charset parameter and stale author lastIdx = 0.
+        let paramBytes = slide0CommentPart.blob
+        idxDeck.package.removePart(at: slide0CommentPart.uri)
+        idxDeck.package.addPart(uri: slide0CommentPart.uri, contentType: LegacyComments.contentType + "; charset=utf-8", blob: paramBytes)
+        let authorsPart = try idxDeck.presentationPart.related(by: LegacyComments.authorsRelType, in: idxDeck.package)
+        try authorsPart.dom().firstChild(named: "p:cmAuthor")?[attribute: "lastIdx"] = "0"
+        authorsPart.markDirty()
+        // Add an unrelated malformed legacy comment part on disk.
+        idxDeck.package.addPart(uri: PackURI("/ppt/comments/comment99.xml"), contentType: LegacyComments.contentType, blob: Data("<not-valid-xml".utf8))
+        let second = try slide0.addLegacyComment("Second", author: "Bob")
+        #expect(second.id == "6")
+
+        // 3. External legacy comments relationship must throw rather than silently creating a duplicate rel.
+        let extDeck = try Presentation()
+        let extSlide = try extDeck.slides[0]
+        extSlide.part.rels.add(type: LegacyComments.commentsRelType, target: "https://example.com/c1.xml", isExternal: true)
+        #expect(throws: RostrumError.self) {
+            _ = try extSlide.addLegacyComment("Blocked", author: "Carol")
+        }
+
+        // 4. Deleted legacy comment must reject setText and setPosition; differently-prefixed extLst must stay after p:text.
+        let editDeck = try Presentation()
+        let comment = try editDeck.slides[0].addLegacyComment("Initial", author: "Dan")
+        comment.cm.removeChildren(named: "p:text")
+        comment.cm.appendElement(XML.Element("pml:extLst", attributes: [("xmlns:pml", MinimalTemplate.nsP)]))
+        try comment.setText("Updated")
+        let childNames = comment.cm.childElements.map(\.name)
+        let textIdx = try #require(childNames.firstIndex(of: "p:text"))
+        let extIdx = try #require(childNames.firstIndex(of: "pml:extLst"))
+        #expect(textIdx < extIdx)
+
+        try comment.delete()
+        #expect(throws: RostrumError.self) { try comment.setText("After delete") }
+        #expect(throws: RostrumError.self) { try comment.setPosition(x: .inches(1), y: .inches(1)) }
+    }
+
 }

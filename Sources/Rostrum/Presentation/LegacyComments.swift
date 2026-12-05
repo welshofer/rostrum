@@ -16,8 +16,21 @@ enum LegacyComments {
         return result
     }
 
+    static func mediaType(of contentType: String) -> String {
+        contentType.prefix(while: { $0 != ";" })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
     static func authorPart(in package: OPCPackage) throws -> Part {
-        try package.mainDocumentPart().related(by: authorsRelType, in: package)
+        let presentation = try package.mainDocumentPart()
+        guard let rel = presentation.rels.first(ofType: authorsRelType, includeExternal: true) else {
+            throw RostrumError.packageInvalid("presentation has no legacy comment authors relationship")
+        }
+        guard !rel.isExternal else {
+            throw RostrumError.packageInvalid("legacy comment authors must be internal")
+        }
+        return try package.part(at: PackURI.resolve(target: rel.target, relativeTo: presentation.uri.baseURI))
     }
 
     static func idKey(_ raw: String?) -> String? {
@@ -27,8 +40,9 @@ enum LegacyComments {
 
     static func nextIndex(authorID: String, in package: OPCPackage, record: XML.Element) throws -> Int {
         var maximum = record.boundedInt("lastIdx", in: OOXMLBounds.drawingElementID) ?? 0
-        for part in package.parts.values where part.contentType == contentType {
-            for cm in elements(try part.dom(), named: "cm") where idKey(cm[attribute: "authorId"]) == idKey(authorID) {
+        for part in package.parts.values where mediaType(of: part.contentType) == contentType {
+            guard let dom = try? part.dom() else { continue }
+            for cm in elements(dom, named: "cm") where idKey(cm[attribute: "authorId"]) == idKey(authorID) {
                 maximum = max(maximum, cm.boundedInt("idx", in: OOXMLBounds.drawingElementID) ?? 0)
             }
         }
@@ -75,6 +89,9 @@ public final class LegacyComment {
 
     public func setText(_ text: String) throws {
         let root = try part.dom()
+        guard root.childElements.contains(where: { $0 === cm }) else {
+            throw RostrumError.packageInvalid("legacy comment has already been deleted")
+        }
         let element = ModernComments.directChildren(of: cm, in: root, namespace: MinimalTemplate.nsP, named: "text").first
             ?? XML.Element(ModernComments.qualified("text", like: cm))
         // Keep comments, instructions and extension elements inside p:text;
@@ -89,7 +106,12 @@ public final class LegacyComment {
         if !written { replacement.insert(.text(text), at: 0) }
         element.children = replacement
         if !cm.childElements.contains(where: { $0 === element }) {
-            cm.insertChild(element, beforeAnyOf: [ModernComments.qualified("extLst", like: cm)])
+            if let extLst = ModernComments.directChildren(of: cm, in: root, namespace: MinimalTemplate.nsP, named: "extLst").first,
+               let extIdx = cm.children.firstIndex(where: { if case .element(let e) = $0 { return e === extLst }; return false }) {
+                cm.children.insert(.element(element), at: extIdx)
+            } else {
+                cm.appendElement(element)
+            }
         }
         part.markDirty()
     }
@@ -99,6 +121,9 @@ public final class LegacyComment {
             throw RostrumError.packageInvalid("legacy comment position out of bounds")
         }
         let root = try part.dom()
+        guard root.childElements.contains(where: { $0 === cm }) else {
+            throw RostrumError.packageInvalid("legacy comment has already been deleted")
+        }
         let position = ModernComments.directChildren(of: cm, in: root, namespace: MinimalTemplate.nsP, named: "pos").first
             ?? XML.Element(ModernComments.qualified("pos", like: cm))
         position[attribute: "x"] = String(x.rawValue); position[attribute: "y"] = String(y.rawValue)
@@ -134,22 +159,30 @@ extension Slide {
         _ = try slideID()
         let presentation = try package.mainDocumentPart()
         let existing: Part?
-        if let rel = part.rels.first(ofType: LegacyComments.commentsRelType) {
+        if let rel = part.rels.first(ofType: LegacyComments.commentsRelType, includeExternal: true) {
             guard !rel.isExternal else { throw RostrumError.packageInvalid("legacy comments must be internal") }
-            existing = try package.part(at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI))
-            _ = try existing?.dom()
+            let resolved = try package.part(at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI))
+            let existingRoot = try resolved.dom()
+            guard LegacyComments.elements(existingRoot, named: "cmLst").contains(where: { $0 === existingRoot }) else {
+                throw RostrumError.packageInvalid("legacy comments root is not p:cmLst")
+            }
+            existing = resolved
         } else { existing = nil }
         let authors: Part
-        if presentation.rels.first(ofType: LegacyComments.authorsRelType) != nil {
+        if let rel = presentation.rels.first(ofType: LegacyComments.authorsRelType, includeExternal: true) {
+            guard !rel.isExternal else { throw RostrumError.packageInvalid("legacy comment authors must be internal") }
             authors = try LegacyComments.authorPart(in: package)
         } else {
             var n = 1
             var uri = PackURI("/ppt/commentAuthors.xml")
-            while package.parts[uri] != nil { uri = PackURI("/ppt/commentAuthors\(n).xml"); n += 1 }
+            while (try? package.part(at: uri)) != nil { uri = PackURI("/ppt/commentAuthors\(n).xml"); n += 1 }
             authors = Part(uri: uri, contentType: LegacyComments.authorsContentType,
                 blob: XML.document(XML.Element("p:cmAuthorLst", attributes: [("xmlns:p", MinimalTemplate.nsP)])))
         }
         let root = try authors.dom()
+        guard LegacyComments.elements(root, named: "cmAuthorLst").contains(where: { $0 === root }) else {
+            throw RostrumError.packageInvalid("legacy comment authors root is not p:cmAuthorLst")
+        }
         let records = LegacyComments.elements(root, named: "cmAuthor")
         let record: XML.Element
         if let matching = records.first(where: { $0[attribute: "name"] == author && (initials == nil || $0[attribute: "initials"] == initials) }) {
@@ -167,7 +200,7 @@ extension Slide {
         let authorID = try requireLegacyID(record)
         let index = try LegacyComments.nextIndex(authorID: authorID, in: package, record: record)
         // All throwing work is complete before installing a new part/author.
-        if package.parts[authors.uri] == nil {
+        if (try? package.part(at: authors.uri)) == nil {
             package.addPart(uri: authors.uri, contentType: authors.contentType, blob: authors.blob)
             // The local staged DOM must be transferred after its edits below.
             presentation.rels.add(type: LegacyComments.authorsRelType, target: presentation.uri.relativeReference(to: authors.uri))
@@ -180,7 +213,7 @@ extension Slide {
         if let existing { comments = existing }
         else {
             var n = 1
-            while package.parts[PackURI("/ppt/comments/comment\(n).xml")] != nil { n += 1 }
+            while (try? package.part(at: PackURI("/ppt/comments/comment\(n).xml"))) != nil { n += 1 }
             let uri = PackURI("/ppt/comments/comment\(n).xml")
             comments = package.addPart(uri: uri, contentType: LegacyComments.contentType,
                 blob: XML.document(XML.Element("p:cmLst", attributes: [("xmlns:p", MinimalTemplate.nsP)])))
