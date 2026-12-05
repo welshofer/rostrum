@@ -81,14 +81,13 @@ public struct ZipWriter {
         // arrived as a file — saving what you just opened must not abort the
         // host. `finalize()` reports it. Returning early also matters because
         // the UInt32 conversions below are themselves trapping.
-        if nameBytes.count > 0xFFFF {
-            return note("an entry name is \(nameBytes.count) bytes, over the 65535 name field")
-        }
-        if UInt64(data.count) > 0xFFFF_FFFF {
-            return note("entry \(name) is \(data.count) bytes, over the 4294967295 size field")
-        }
-        if nextOffset > 0xFFFF_FFFF {
-            return note("the archive passes the 4294967295 offset field at entry \(name)")
+        if let overflow = Self.entryOverflow(
+            nameByteCount: nameBytes.count,
+            uncompressedSize: UInt64(data.count),
+            compressedSize: 0,
+            localHeaderOffset: nextOffset
+        ) {
+            return note("entry \(name): \(overflow)")
         }
 
         addFile(name: name, payload: Self.prepare(data: data, compress: compress))
@@ -113,8 +112,13 @@ public struct ZipWriter {
 
     mutating func addFile(name: String, payload: Payload) {
         let nameBytes = Data(name.utf8)
-        guard nameBytes.count <= 0xFFFF, nextOffset <= 0xFFFF_FFFF else {
-            return note("entry name or offset exceeds the supported ZIP fields")
+        if let overflow = Self.entryOverflow(
+            nameByteCount: nameBytes.count,
+            uncompressedSize: UInt64(payload.size),
+            compressedSize: UInt64(payload.data.count),
+            localHeaderOffset: nextOffset
+        ) {
+            return note("entry \(name): \(overflow)")
         }
         let entry = Entry(
             nameBytes: nameBytes,
@@ -135,6 +139,29 @@ public struct ZipWriter {
 
     private mutating func note(_ message: String) {
         if violation == nil { violation = message }
+    }
+
+    /// Per-entry 16-bit name and 32-bit size/offset ceilings. Strict `< 0xFFFF_FFFF`
+    /// because `0xFFFF_FFFF` is the Zip64 sentinel (APPNOTE 4.4.1.4).
+    static func entryOverflow(
+        nameByteCount: Int,
+        uncompressedSize: UInt64,
+        compressedSize: UInt64,
+        localHeaderOffset: UInt64
+    ) -> String? {
+        if nameByteCount > 0xFFFF {
+            return "an entry name is \(nameByteCount) bytes, over the 65535 name field"
+        }
+        if uncompressedSize >= 0xFFFF_FFFF {
+            return "uncompressed size \(uncompressedSize) is at or over the 4294967295 size field"
+        }
+        if compressedSize >= 0xFFFF_FFFF {
+            return "compressed size \(compressedSize) is at or over the 4294967295 size field"
+        }
+        if localHeaderOffset >= 0xFFFF_FFFF {
+            return "local header offset \(localHeaderOffset) is at or over the 4294967295 offset field"
+        }
+        return nil
     }
 
     /// The two ceilings no per-entry check can see, because both are properties
@@ -174,18 +201,48 @@ public struct ZipWriter {
     ///   archive is written. This is the difference between reporting an
     ///   unimplemented case and aborting the process.
     public func finalize() throws -> Data {
+        let layout = try validatedLayout()
         var result = Data()
-        try emit { result.append($0) }
+        if let exactCapacity = Int(exactly: layout.totalSize) {
+            result.reserveCapacity(exactCapacity)
+        }
+        try bytes(centralDirectoryOffset: layout.centralDirectoryOffset,
+                  centralDirectorySize: layout.centralDirectorySize) { result.append($0) }
         return result
     }
 
     /// Write bounded header chunks and existing payloads directly to a sink.
+    /// Small headers and payloads are coalesced into a 64 KiB scratch buffer
+    /// while larger payloads stream directly without copying.
     /// The caller owns the handle and decides how to publish the completed file.
     public func write(to handle: FileHandle) throws {
-        try emit { try handle.write(contentsOf: $0) }
+        let layout = try validatedLayout()
+        let bufferLimit = 64 * 1024
+        var buffer = Data()
+        let initialCapacity = min(bufferLimit, Int(exactly: layout.totalSize) ?? bufferLimit)
+        buffer.reserveCapacity(initialCapacity)
+        func flush() throws {
+            guard !buffer.isEmpty else { return }
+            try handle.write(contentsOf: buffer)
+            buffer.removeAll(keepingCapacity: true)
+        }
+        try bytes(centralDirectoryOffset: layout.centralDirectoryOffset,
+                  centralDirectorySize: layout.centralDirectorySize) { chunk in
+            guard !chunk.isEmpty else { return }
+            if chunk.count >= bufferLimit {
+                try flush()
+                try handle.write(contentsOf: chunk)
+            } else {
+                if buffer.count + chunk.count > bufferLimit {
+                    try flush()
+                }
+                buffer.append(chunk)
+            }
+        }
+        try flush()
     }
 
-    private func emit(_ write: (Data) throws -> Void) throws {
+    private func validatedLayout() throws -> (centralDirectoryOffset: UInt32, centralDirectorySize: UInt32, totalSize: UInt64) {
         if let violation {
             throw RostrumError.packageInvalid("cannot write this archive: \(violation)")
         }
@@ -195,10 +252,9 @@ public struct ZipWriter {
             entriesEnd: nextOffset, centralDirectorySize: centralDirectorySize) {
             throw RostrumError.packageInvalid("cannot write this archive: \(overflow)")
         }
-        // Both conversions are the ones the check above just proved fit; they
-        // are made here, next to it, rather than left for `bytes()` to redo.
-        try bytes(centralDirectoryOffset: UInt32(nextOffset),
-                  centralDirectorySize: UInt32(centralDirectorySize), write: write)
+        let zip64Bytes: UInt64 = entries.count > 0xFFFF ? 76 : 0
+        let totalSize = nextOffset + centralDirectorySize + zip64Bytes + 22
+        return (UInt32(nextOffset), UInt32(centralDirectorySize), totalSize)
     }
 
     private func bytes(centralDirectoryOffset: UInt32, centralDirectorySize: UInt32,

@@ -265,4 +265,53 @@ struct ZipWriterTests {
         #expect(typesResult.status == 0)
         #expect(typesResult.stdout == Self.smallText)
     }
+
+    @Test("0xFFFF_FFFF sentinel payload is rejected and buffered write(to:) matches finalize() byte-for-byte")
+    func sentinelSizePayloadIsRejectedAndBufferedWriteMatchesFinalize() throws {
+        // 1. Exact 0xFFFF_FFFF is the Zip64 sentinel for size and offset; 0xFFFF_FFFE is the max valid value.
+        let sentinel: UInt64 = 0xFFFF_FFFF
+        #expect(ZipWriter.entryOverflow(nameByteCount: 0xFFFF, uncompressedSize: sentinel - 1, compressedSize: sentinel - 1, localHeaderOffset: sentinel - 1) == nil)
+        #expect(ZipWriter.entryOverflow(nameByteCount: 0x10000, uncompressedSize: 0, compressedSize: 0, localHeaderOffset: 0) != nil)
+        #expect(ZipWriter.entryOverflow(nameByteCount: 1, uncompressedSize: sentinel, compressedSize: 0, localHeaderOffset: 0) != nil)
+        #expect(ZipWriter.entryOverflow(nameByteCount: 1, uncompressedSize: 0, compressedSize: sentinel, localHeaderOffset: 0) != nil)
+        #expect(ZipWriter.entryOverflow(nameByteCount: 1, uncompressedSize: 0, compressedSize: 0, localHeaderOffset: sentinel) != nil)
+
+        var sentinelWriter = ZipWriter()
+        sentinelWriter.addFile(
+            name: "sentinel.bin",
+            payload: ZipWriter.Payload(data: Data(), method: 0, size: 0xFFFF_FFFF, crc: 0)
+        )
+        #expect(throws: RostrumError.self) {
+            _ = try sentinelWriter.finalize()
+        }
+
+        // 2. Mixed tiny, medium, and >64 KiB payloads serialize byte-identically via finalize() and write(to:).
+        var writer = ZipWriter()
+        for i in 0..<250 {
+            writer.addFile(name: "small/entry-\(i).txt", data: Data("item-\(i)-payload".utf8))
+        }
+        writer.addFile(name: "large/blob.bin", data: Self.blob, compress: false)
+        writer.addFile(name: "empty.bin", data: Data())
+        let expected = try writer.finalize()
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rostrum-zip-buffered-\(UUID().uuidString).zip")
+        #expect(FileManager.default.createFile(atPath: tempURL.path, contents: nil))
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let handle = try FileHandle(forWritingTo: tempURL)
+        do {
+            try writer.write(to: handle)
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        let written = try Data(contentsOf: tempURL)
+        #expect(written == expected)
+        let reader = try ZipReader(data: written)
+        #expect(reader.entryNames.count == 252)
+        #expect(try reader.data(forEntry: "large/blob.bin") == Self.blob)
+        #expect(try reader.data(forEntry: "empty.bin").isEmpty)
+        #expect(try reader.data(forEntry: "small/entry-249.txt") == Data("item-249-payload".utf8))
+    }
 }
