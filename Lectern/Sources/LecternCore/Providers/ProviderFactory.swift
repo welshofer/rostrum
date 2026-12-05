@@ -10,9 +10,7 @@ public enum ProviderFactory {
     /// - Throws: `.noKey` when no key is stored; `.providerError` for a provider
     ///   that isn't wired up yet.
     public static func make(id: ProviderID, apiKey: String?, model: String, effort: ReasoningEffort = .medium) throws -> any LLMProvider {
-        guard let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
-            throw LecternError.noKey
-        }
+        let key = try HTTPRetry.normalizedAPIKey(apiKey)
         guard id == .openAI else {
             throw LecternError.providerError(status: 0, message: "Lectern now uses OpenAI only.")
         }

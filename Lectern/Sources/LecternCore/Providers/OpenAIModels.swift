@@ -16,10 +16,12 @@ public enum OpenAIModels {
 
     /// Test seam, matching the providers: exercises the real retry and
     /// response handling without a key or a network.
-    static func list(apiKey: String, send: HTTPRequestSender) async throws -> [String] {
-        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LecternError.noKey }
+    static func list(apiKey: String,
+                     wait: @escaping @Sendable (Int) async throws -> Void = { try await HTTPRetry.wait(seconds: $0) },
+                     send: HTTPRequestSender) async throws -> [String] {
+        let key = try HTTPRetry.normalizedAPIKey(apiKey)
         var req = URLRequest(url: endpoint, timeoutInterval: 30)
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")           // never logged (I1)
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")              // never logged (I1)
 
         // Retried on the shared schedule. This was the one network call in the
         // target that HTTPRetry did not reach, which meant a dropped
@@ -27,16 +29,21 @@ public enum OpenAIModels {
         // button whose entire job is answering that question.
         var attempt = 0
         while true {
+            try Task.checkCancellation()
             let data: Data, response: URLResponse
             do {
                 (data, response) = try await send(req)
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
             } catch let error as URLError where error.code == .notConnectedToInternet {
                 throw LecternError.networkOffline
             } catch let error as URLError where HTTPRetry.isRetriable(error)
                         && attempt + 1 < HTTPRetry.maxAttempts {
-                try await HTTPRetry.wait(seconds: HTTPRetry.backoff(attempt: attempt, retryAfter: nil))
+                try await wait(HTTPRetry.backoff(attempt: attempt, retryAfter: nil))
                 attempt += 1
                 continue
+            } catch let error as URLError {
+                throw LecternError.providerError(status: 0, message: error.localizedDescription)
             }
 
             guard let http = response as? HTTPURLResponse else {
@@ -44,8 +51,11 @@ public enum OpenAIModels {
             }
             switch http.statusCode {
             case 200:
-                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                return (obj?["data"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let items = obj["data"] as? [[String: Any]] else {
+                    throw LecternError.providerError(status: 200, message: "OpenAI returned an unexpected models response")
+                }
+                return items.compactMap { $0["id"] as? String }
             case 401, 403:
                 throw LecternError.authFailed(provider: "OpenAI")
             case 429 where HTTPRetry.openAIInsufficientQuotaMessage(in: data) != nil:
@@ -55,8 +65,7 @@ public enum OpenAIModels {
             case let status where HTTPRetry.isRetriable(status: status):
                 let retryAfter = HTTPRetry.retryAfterSeconds(http)
                 if attempt + 1 < HTTPRetry.maxAttempts {
-                    try await HTTPRetry.wait(
-                        seconds: HTTPRetry.backoff(attempt: attempt, retryAfter: retryAfter))
+                    try await wait(HTTPRetry.backoff(attempt: attempt, retryAfter: retryAfter))
                     attempt += 1
                     continue
                 }

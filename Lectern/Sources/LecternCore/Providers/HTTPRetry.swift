@@ -98,11 +98,30 @@ enum HTTPRetry {
         return Swift.min(cap, remaining)
     }
 
+    /// Validates and trims an API key before it is placed in an HTTP header.
+    /// Rejects embedded ASCII control characters (including CR/LF header
+    /// injection) and Unicode line separators while allowing surrounding
+    /// whitespace/newlines to be trimmed cleanly.
+    static func normalizedAPIKey(_ raw: String?) throws -> String {
+        guard let key = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            throw LecternError.noKey
+        }
+        let hasControlCharacter = key.unicodeScalars.contains { scalar in
+            scalar.value < 0x20 || scalar.value == 0x7F || CharacterSet.newlines.contains(scalar)
+        }
+        guard !hasControlCharacter else {
+            throw LecternError.providerError(status: 0, message: "API key contains invalid control characters")
+        }
+        return key
+    }
+
     /// Whether there is still time to try again, given when the call started
     /// and how long the next wait would be. Checked before sleeping, so the
-    /// backoff itself cannot carry the call past the deadline.
+    /// backoff itself cannot carry the call past the deadline or into the
+    /// sub-second floor where `timeout(...)` refuses to start a request.
     static func hasTimeToRetry(startedAt: Date, nextWait: Int, deadline: TimeInterval = overallDeadline, now: Date = Date()) -> Bool {
-        now.addingTimeInterval(TimeInterval(nextWait)).timeIntervalSince(startedAt) < deadline
+        let afterWait = now.addingTimeInterval(TimeInterval(max(0, nextWait)))
+        return timeout(startedAt: startedAt, cap: deadline, deadline: deadline, now: afterWait) != nil
     }
 
     /// OpenAI returns HTTP 429 for both transient rate limits and permanent
@@ -119,6 +138,17 @@ enum HTTPRetry {
             return message
         }
         return "OpenAI API quota exceeded"
+    }
+
+    /// Detects OpenAI payload-size and context-window rejections so callers can
+    /// surface `.requestTooLarge` instead of a generic provider error.
+    static func isOpenAIRequestTooLarge(status: Int, data: Data) -> Bool {
+        if status == 413 { return true }
+        guard status == 400,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = obj["error"] as? [String: Any],
+              let code = error["code"] as? String else { return false }
+        return code == "context_length_exceeded" || code == "string_above_max_length"
     }
 
     /// Sleep between attempts. Cancellation propagates: a user who pressed
