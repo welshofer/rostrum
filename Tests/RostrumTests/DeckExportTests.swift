@@ -111,4 +111,35 @@ struct DeckExportTests {
         ].joined(separator: "\r\n")
         #expect(csv == expected)
     }
+
+    @Test func writeWithPrecomputedOutlineWritesProvidedMarkdownAndAttachments() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        _ = try slide.shapes.addChart(
+            .line,
+            data: ChartData(categories: ["Q1", "Q2"], name: "ARR", values: [10, 20]),
+            frame: Rect(x: .inches(1), y: .inches(1), width: .inches(5), height: .inches(3))
+        )
+        let outline = deck.outline()
+        let customMarkdown = outline.markdown(title: "Custom Deck") + "\n## Appendix\n- Verified\n"
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rostrum-precomputed-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let summary = try DeckExport.write(
+            deck,
+            outline: outline,
+            to: dir,
+            named: "Custom Deck",
+            markdown: customMarkdown
+        )
+        #expect(summary.markdownFile.lastPathComponent == "Custom Deck.md")
+        #expect(summary.slideFolders == 1)
+        #expect(summary.chartsWritten == 1)
+        #expect(summary.warnings.isEmpty)
+        let written = try String(contentsOf: summary.markdownFile, encoding: .utf8)
+        #expect(written == customMarkdown)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("slide-01/chart-1.csv").path))
+    }
 }

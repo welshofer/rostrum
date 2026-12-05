@@ -44,8 +44,13 @@ public struct StyleCatalog: Sendable {
     public func load(from root: URL) throws -> [Style] {
         let fm = FileManager.default
         var styles: [Style] = []
-        let entries = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        let entries = (try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
         for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard !entry.lastPathComponent.hasPrefix(".") else { continue }
             let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
             if isDir {
                 let design = entry.appendingPathComponent("design.md")
@@ -74,22 +79,25 @@ public struct StyleCatalog: Sendable {
     // MARK: - design.md header parsing
 
     private func parse(slug: String, designURL: URL, thumbnail: URL?) -> Style {
-        let text = (try? String(contentsOf: designURL, encoding: .utf8)) ?? ""
-        // YAML frontmatter takes precedence when present.
-        if let front = frontmatter(text) {
-            return Style(slug: slug, name: front.name ?? titleCase(slug), tags: front.tags,
-                         thumbnailURL: thumbnail, designURL: designURL)
-        }
-        let name = firstHeading(text) ?? titleCase(slug)
-        let vibe = field("Vibe", in: text)
-        let category = field("Category", in: text)
-        let theme = StyleTheme(rawValue: (field("Theme", in: text) ?? "").lowercased()) ?? .unknown
+        let rawText = (try? String(contentsOf: designURL, encoding: .utf8)) ?? ""
+        let text = rawText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        // YAML frontmatter overrides name and tags when present, while keeping
+        // the body's vibe, category, theme, palette swatches, and display font.
+        let front = frontmatter(text)
+        let body = front?.body ?? text
+        let name = front?.name ?? firstHeading(body) ?? titleCase(slug)
+        let vibe = field("Vibe", in: body)
+        let category = field("Category", in: body)
+        let theme = StyleTheme(rawValue: (field("Theme", in: body) ?? "").lowercased()) ?? .unknown
         // Theme rides along in tags so light/dark are one chip-tap (or text
         // search) away, same as category and vibe.
-        let tags = [category, vibe, theme == .unknown ? nil : theme.rawValue]
+        let bodyTags = [category, vibe, theme == .unknown ? nil : theme.rawValue]
             .compactMap { $0?.lowercased() }
+        let tags = front?.tags ?? bodyTags
         return Style(slug: slug, name: name, vibe: vibe, category: category, theme: theme,
-                     tags: tags, swatches: palette(text), displayFont: displayFont(text),
+                     tags: tags, swatches: palette(body), displayFont: displayFont(body),
                      thumbnailURL: thumbnail, designURL: designURL)
     }
 
@@ -143,31 +151,42 @@ public struct StyleCatalog: Sendable {
         var s = body.trimmingCharacters(in: .whitespaces)
         // Peel any wrapping quote characters, then take the first family token.
         while let q = s.first, q == "\"" || q == "'" { s = String(s.dropFirst()) }
-        if let i = s.firstIndex(where: { $0 == "," || $0 == "\"" || $0 == "'" || $0 == "." }) {
+        if let i = s.firstIndex(where: { $0 == "," || $0 == "\"" || $0 == "'" || $0 == "." || $0 == "\n" }) {
             s = String(s[..<i])
         }
         let name = s.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
         return name.isEmpty ? nil : name
     }
 
-    private func frontmatter(_ text: String) -> (name: String?, tags: [String])? {
-        guard text.hasPrefix("---") else { return nil }
-        var name: String?; var tags: [String] = []; var inFront = false
-        for line in text.components(separatedBy: "\n") {
+    private func frontmatter(_ text: String) -> (name: String?, tags: [String]?, body: String)? {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard let first = lines.first,
+              first.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
+        var name: String?
+        var tags: [String]?
+        var closingIndex: Int?
+        for index in 1..<lines.count {
+            let line = lines[index]
             if line.trimmingCharacters(in: .whitespaces) == "---" {
-                if inFront { break }; inFront = true; continue
+                closingIndex = index
+                break
             }
-            guard inFront, let colon = line.firstIndex(of: ":") else { continue }
+            guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if key == "name" { name = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+            if key == "name" {
+                let trimmed = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                if !trimmed.isEmpty { name = trimmed }
+            }
             if key == "tags" {
                 tags = value.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
                     .split(separator: ",").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }
                     .filter { !$0.isEmpty }
             }
         }
-        return (name, tags)
+        guard let closingIndex else { return nil }
+        let body = lines[(closingIndex + 1)...].joined(separator: "\n")
+        return (name, tags, body)
     }
 
     private func titleCase(_ slug: String) -> String {

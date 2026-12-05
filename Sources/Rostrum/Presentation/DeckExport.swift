@@ -64,6 +64,24 @@ public enum DeckExport {
                              includeVideoPosters: Bool,
                              fileManager: FileManager = .default) throws -> Summary {
         let outline = deck.outline(includeVideoPosters: includeVideoPosters)
+        return try write(deck,
+                         outline: outline,
+                         to: directory,
+                         named: name,
+                         markdown: nil,
+                         fileManager: fileManager)
+    }
+
+    /// Extract `deck` into `directory` using a precomputed `outline` and
+    /// optional custom `markdown`, avoiding a second outline pass or duplicate
+    /// Markdown write when the caller already extracted the deck.
+    @discardableResult
+    public static func write(_ deck: Presentation,
+                             outline: DeckOutline,
+                             to directory: URL,
+                             named name: String? = nil,
+                             markdown: String? = nil,
+                             fileManager: FileManager = .default) throws -> Summary {
         var warnings = outline.warnings
 
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -71,8 +89,8 @@ public enum DeckExport {
         let stem = SlideOutline.sanitized(name ?? directory.lastPathComponent, fallback: "deck")
         let documentName = stem.lowercased().hasSuffix(".md") ? stem : stem + ".md"
         let markdownFile = directory.appendingPathComponent(documentName)
-        let markdown = outline.markdown(title: name ?? directory.lastPathComponent)
-        try Data(markdown.utf8).write(to: markdownFile, options: .atomic)
+        let renderedMarkdown = markdown ?? outline.markdown(title: name ?? directory.lastPathComponent)
+        try Data(renderedMarkdown.utf8).write(to: markdownFile, options: .atomic)
 
         var folders = 0
         var assetsWritten = 0

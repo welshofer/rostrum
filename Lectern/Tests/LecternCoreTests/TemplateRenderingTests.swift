@@ -195,4 +195,82 @@ import RostrumLayout
         #expect(structured.0 == .bands)
         #expect(structured.1.map(\.heading) == ["Alpha — first", "Beta — second"])
     }
+
+    @Test func whitespaceOnlyCaptionDoesNotEmitZeroFollowingSlides() throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        let template = try PowerPointTemplate(data: source.serializedData(), name: "Corporate")
+        let blankLines = String(repeating: "\n", count: 80) + "   \t  "
+        let input = DeckIR(meta: Meta(title: "Blank caption"), slides: [
+            IRSlide(id: "chart", layout: "chart", title: "Revenue", body: Body(
+                chart: IRChart(kind: "line", categories: ["A", "B"], series: [IRSeries(name: "S", values: [1, 2])]),
+                source: blankLines))
+        ])
+        var warnings: [String] = []
+        let prepared = try TemplateRendering.prepare(input, in: source, template: template, warnings: &warnings)
+        #expect(prepared.slides.count == 1)
+        #expect(prepared.slides[0].body?.source == blankLines)
+        #expect(warnings.isEmpty)
+    }
+
+    @Test func oversizedSpaceFreeCitationSplitsAcrossContinuationSlides() throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        let template = try PowerPointTemplate(data: source.serializedData(), name: "Corporate")
+        let longURL = "https://example.com/" + String(repeating: "segment0123456789/", count: 320)
+        let input = DeckIR(
+            meta: Meta(title: "URL citation"),
+            sections: [IRSection(id: "s1", title: "Data", slideIds: ["chart"])],
+            slides: [
+                IRSlide(id: "chart", sectionId: "s1", layout: "chart", title: "Data", body: Body(
+                    chart: IRChart(kind: "line", categories: ["A", "B"], series: [IRSeries(name: "S", values: [1, 2])]),
+                    source: longURL))
+            ]
+        )
+        var warnings: [String] = []
+        let prepared = try TemplateRendering.prepare(input, in: source, template: template, warnings: &warnings)
+        #expect(prepared.slides.count > 2)
+        let recovered = prepared.slides.dropFirst().flatMap { ($0.body?.bullets ?? []).map(\.text) }.joined()
+        #expect(recovered == longURL)
+        #expect(prepared.sections?.first?.slideIds == prepared.slides.map(\.id))
+        #expect(warnings.contains { $0.contains("following slides") })
+    }
+
+    @Test func cancellationDuringCaptionBinarySearchThrowsCancellationError() async throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        let template = try PowerPointTemplate(data: source.serializedData(), name: "Corporate")
+        let caption = (1...20).map { "NOTES_PROBE_SENTINEL_\($0)" }.joined(separator: " ")
+        let input = DeckIR(meta: Meta(title: "Cancel search"), slides: [
+            IRSlide(id: "chart", layout: "chart", title: "Cancelable", body: Body(
+                chart: IRChart(kind: "line", categories: ["A", "B"], series: [IRSeries(name: "S", values: [1, 2])]),
+                source: caption))
+        ])
+
+        final class Probe: @unchecked Sendable {
+            var sawNotesSlideProbe = false
+        }
+        let probe = Probe()
+        let engine = TemplateLayoutEngine(presentation: source) { request in
+            if request.text.contains("Notes and sources (1)") {
+                probe.sawNotesSlideProbe = true
+                return 20
+            }
+            if request.text.contains("NOTES_PROBE_SENTINEL") {
+                if probe.sawNotesSlideProbe {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+                return 10_000
+            }
+            return 20
+        }
+
+        let task = Task {
+            var warnings: [String] = []
+            return try TemplateRendering.prepare(input, in: source, template: template, warnings: &warnings, engine: engine)
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+    }
 }

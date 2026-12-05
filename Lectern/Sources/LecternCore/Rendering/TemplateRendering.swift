@@ -80,7 +80,10 @@ enum TemplateRendering {
             }
             guard slide.kind == .chart,
                   let body = slide.body else { output.slides.append(slide); continue }
-            let source = [body.kicker, body.lead, body.source].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            let source = [body.kicker, body.lead, body.source]
+                .compactMap { $0 }
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .joined(separator: "\n")
             guard !source.isEmpty else { output.slides.append(slide); continue }
             let kind = "chart"
             let preferred = [kind, "obj"]
@@ -109,29 +112,67 @@ enum TemplateRendering {
                 let text = source[words[start].startIndex..<words[start + count - 1].endIndex]
                 return text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             }
+            func notesSlideFits(title: String, paragraphs: [String]) throws -> Bool {
+                try Task.checkCancellation()
+                do {
+                    _ = try engine.plan(title: title, columns: [paragraphs.map { LayoutParagraph($0) }],
+                                        preferredTypes: ["obj", "tx"], masterURI: template.selectedMasterID)
+                    try Task.checkCancellation()
+                    return true
+                } catch is LayoutError {
+                    try Task.checkCancellation()
+                    return false
+                }
+            }
             var start = 0
+            var pendingToken: Substring? = nil
             var additions: [String] = []
-            while start < words.count {
+            while pendingToken != nil || start < words.count {
                 try Task.checkCancellation()
                 let title = "Notes and sources (\(additions.count + 1))"
-                var low = 1, high = words.count - start, accepted = 0
-                while low <= high {
-                    let count = (low + high) / 2
-                    let text = paragraphs(start: start, count: count).map { LayoutParagraph($0) }
-                    if (try? engine.plan(title: title, columns: [text], preferredTypes: ["obj", "tx"],
-                                         masterURI: template.selectedMasterID)) != nil {
-                        accepted = count; low = count + 1
-                    } else { high = count - 1 }
+                let pageParagraphs: [String]
+                if let token = pendingToken {
+                    let chars = Array(token)
+                    var low = 1, high = chars.count, accepted = 0
+                    while low <= high {
+                        let count = (low + high) / 2
+                        if try notesSlideFits(title: title, paragraphs: [String(chars[..<count])]) {
+                            accepted = count; low = count + 1
+                        } else { high = count - 1 }
+                    }
+                    guard accepted > 0 else {
+                        throw LayoutError.cannotFit("The template has no readable text layout for notes and sources.")
+                    }
+                    pageParagraphs = [String(chars[..<accepted])]
+                    if accepted < chars.count {
+                        let nextIndex = token.index(token.startIndex, offsetBy: accepted)
+                        pendingToken = token[nextIndex...]
+                    } else {
+                        pendingToken = nil
+                    }
+                } else {
+                    var low = 1, high = words.count - start, accepted = 0
+                    while low <= high {
+                        let count = (low + high) / 2
+                        if try notesSlideFits(title: title, paragraphs: paragraphs(start: start, count: count)) {
+                            accepted = count; low = count + 1
+                        } else { high = count - 1 }
+                    }
+                    if accepted > 0 {
+                        pageParagraphs = paragraphs(start: start, count: accepted)
+                        start += accepted
+                    } else {
+                        pendingToken = words[start]
+                        start += 1
+                        continue
+                    }
                 }
-                guard accepted > 0 else { throw LayoutError.cannotFit("The template has no readable text layout for notes and sources.") }
                 var id = "\(slide.id)-source-notes-\(additions.count + 1)"
                 while usedIDs.contains(id) { id += "-next" }
                 usedIDs.insert(id)
-                let text = paragraphs(start: start, count: accepted)
                 output.slides.append(IRSlide(id: id, sectionId: slide.sectionId, layout: "bullets", title: title,
-                    body: Body(bullets: text.map { Bullet(text: $0) }), notes: "Notes and sources for: \(slide.title ?? "")"))
+                    body: Body(bullets: pageParagraphs.map { Bullet(text: $0) }), notes: "Notes and sources for: \(slide.title ?? "")"))
                 additions.append(id)
-                start += accepted
             }
             expansions[slide.id] = additions
             let unit = additions.count == 1 ? "slide" : "slides"
@@ -148,7 +189,9 @@ enum TemplateRendering {
     private static func objectCaption(_ input: IRSlide) -> String {
         let body = input.body
         return [body?.kicker, body?.lead, body?.source, input.kind == .quadrant ? body?.xAxis : nil, input.kind == .quadrant ? body?.yAxis : nil]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            .compactMap { $0 }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n")
     }
 
     private static func plan(_ input: IRSlide, template: PowerPointTemplate, image: Data?,
@@ -183,7 +226,7 @@ enum TemplateRendering {
         do {
             plan = try engine.plan(title: title, columns: columns, preferredTypes: preferred, object: object,
                                    picture: image != nil, masterURI: template.selectedMasterID, objectCaption: source, minimumObjectHeight: minimumObjectHeight, imageAspect: image.flatMap { ImageSniffer.sniff($0) }.map { Double($0.pixelWidth) / Double($0.pixelHeight) }, variant: variant, table: input.kind == .table ? try body?.table.map { try $0.layoutContent() } : nil, validateObject: validateObject)
-        } catch {
+        } catch let error as LayoutError {
             // A single-body corporate layout can still express two columns as
             // two headed sections. Preserve every paragraph and report the change.
             guard columns.count > 1 else { throw error }

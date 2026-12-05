@@ -25,6 +25,8 @@ public enum DeckExporter {
         public let warnings: [String]
     }
 
+    private static let deckExtensions: Set<String> = ["pptx", "potx", "ppsx", "pptm", "potm", "ppsm"]
+
     /// The folder a deck should export into: the deck's own name, minus
     /// `.pptx`.
     ///
@@ -35,12 +37,18 @@ public enum DeckExporter {
     /// chosen destination folder.
     public static func folderName(for deck: URL) -> String {
         var raw = deck.deletingPathExtension().lastPathComponent
-        // Foundation leaves leading-dot filenames (such as `...pptx` or
-        // `.hidden.pptx`) untouched in `deletingPathExtension()`. Strip the
-        // trailing extension segment before normalizing dots so dot-only deck
-        // names collapse to `"Deck"` rather than `"pptx"` or hidden folders.
-        if raw.hasPrefix("."), let dot = raw.lastIndex(of: "."), dot > raw.startIndex {
-            raw = String(raw[..<dot])
+        // Foundation leaves leading-dot filenames (such as `...pptx`, `.pptx`,
+        // or `.hidden.pptx`) untouched in `deletingPathExtension()`. Strip the
+        // trailing extension segment before normalizing dots so dot-only and
+        // extension-only deck names collapse to `"Deck"` rather than `"pptx"`
+        // or hidden folders.
+        if raw.hasPrefix(".") {
+            let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let dot = trimmedRaw.lastIndex(of: "."), dot > trimmedRaw.startIndex {
+                raw = String(trimmedRaw[..<dot])
+            } else if deckExtensions.contains(String(trimmedRaw.dropFirst()).lowercased()) {
+                return "Deck"
+            }
         }
         var stem = raw
         while true {
@@ -50,7 +58,7 @@ public enum DeckExporter {
             if trimmed == stem { break }
             stem = trimmed
         }
-        if stem.isEmpty || stem == "." || stem == ".." {
+        if stem.isEmpty || stem == "." || stem == ".." || stem.contains("/") || stem.contains("\\") {
             return "Deck"
         }
         return stem
@@ -76,13 +84,15 @@ public enum DeckExporter {
         try TableTextExtractor.preflight(presentation)
         let outline = presentation.outline()
         let metadata = metadataMarkdown(from: presentation, outline: outline)
-        try Task.checkCancellation()
-        let summary = try DeckExport.write(presentation, to: directory, named: name)
-        // Retain the base export's assets and all other outline fields, replacing
-        // only its table projection. One final atomic write avoids conflicting
-        // partial/lexical tables or duplicated metadata on a repeated export.
+        // Retain the base export's assets and all other outline fields while
+        // reusing the single precomputed outline and writing Markdown once.
         let markdown = outline.markdown(title: name, tableOverrides: metadata.tableOverrides) + metadata.text
-        try markdown.write(to: summary.markdownFile, atomically: true, encoding: .utf8)
+        try Task.checkCancellation()
+        let summary = try DeckExport.write(presentation,
+                                           outline: outline,
+                                           to: directory,
+                                           named: name,
+                                           markdown: markdown)
         return Outcome(directory: summary.directory,
                        markdownFile: summary.markdownFile,
                        slideCount: presentation.slides.count,
