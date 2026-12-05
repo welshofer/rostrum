@@ -148,4 +148,34 @@ import Testing
             #expect((0..<21_600_000).contains(ang))
         }
     }
+
+    @Test func failedSetFillAndSetBackgroundPreserveExistingStateAtomically() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        try slide.setBackground(.solid(Color("112233")))
+        _ = try slide.shapes.addShape(.rectangle, frame: frame, fill: .solid(Color("445566")))
+        let cleanData = try deck.serializedData()
+        let reopened = try Presentation(data: cleanData)
+        let reopenedSlide = try reopened.slides[0]
+        let reopenedShape = try #require(reopenedSlide.shapes.all.last)
+        let beforeXML = try reopenedSlide.part.dom().serialized()
+        #expect(!reopenedSlide.part.isDirty)
+
+        // Invalid image bytes must fail without stripping the existing shape fill or marking dirty.
+        #expect(throws: Error.self) {
+            try reopenedShape.setFill(.image(Data([1, 2, 3])))
+        }
+        #expect(!reopenedSlide.part.isDirty)
+        #expect(try reopenedSlide.part.dom().serialized() == beforeXML)
+        #expect(reopenedShape.element.firstChild(named: "p:spPr")?.firstChild(named: "a:solidFill") != nil)
+
+        // Invalid image bytes must fail without stripping the existing slide background or marking dirty.
+        #expect(throws: Error.self) {
+            try reopenedSlide.setBackground(.image(Data([1, 2, 3])))
+        }
+        #expect(!reopenedSlide.part.isDirty)
+        #expect(try reopenedSlide.part.dom().serialized() == beforeXML)
+        #expect(reopenedSlide.solidBackground == Color("112233"))
+        #expect(try reopened.serializedData() == cleanData)
+    }
 }

@@ -232,6 +232,36 @@ import Testing
         #expect(!clipped.fits([LayoutParagraph("Clipped")], in: try #require(slot.frame), layout: clippedLayout, slot: slot.index))
     }
 
+    @Test func structuredLayoutRejectsInvalidScaleZeroRegionAndCrampedCells() throws {
+        let cramped = Rect(x: .points(40), y: .points(100), width: .points(300), height: .points(50))
+        for kind in [StructuredKind.bands, .pyramid, .cycle] {
+            #expect(throws: LayoutError.self) {
+                _ = try StructuredLayout.frames(kind: kind, count: 6, in: cramped, scale: 1)
+            }
+        }
+
+        let normal = Rect(x: .points(40), y: .points(100), width: .points(640), height: .points(360))
+        for badScale in [Double.nan, .infinity, -.infinity, 0.0, -1.0] {
+            for kind in [StructuredKind.bands, .pyramid, .cycle, .process] {
+                #expect(throws: LayoutError.self) {
+                    _ = try StructuredLayout.frames(kind: kind, count: 3, in: normal, scale: badScale)
+                }
+            }
+        }
+
+        let zeroRegion = Rect(x: .points(40), y: .points(100), width: .zero, height: .points(360))
+        #expect(throws: LayoutError.self) {
+            _ = try StructuredLayout.frames(kind: .bands, count: 3, in: zeroRegion, scale: 1)
+        }
+
+        // Standard slide regions continue returning positive, readable frames.
+        for kind in [StructuredKind.bands, .pyramid, .cycle, .quadrant, .process, .timeline] {
+            let frames = try StructuredLayout.frames(kind: kind, count: 4, in: normal, scale: 1)
+            #expect(frames.count == 4)
+            #expect(frames.allSatisfy { $0.width > .zero && $0.height > .zero })
+        }
+    }
+
 }
 
 @Suite struct CompositionSelectionTests {
