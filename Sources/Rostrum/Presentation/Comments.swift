@@ -78,12 +78,16 @@ public final class Comment {
         body[attribute: "xmlns:a"] = MinimalTemplate.nsA
         reply.appendElement(body)
         // replyLst sits between pos and txBody/extLst (strict sequence).
-        let replyLst = children("replyLst").first ?? cm.getOrAddChild(
-            ModernComments.qualified("replyLst", like: cm),
-            beforeAnyOf: [
-                children("txBody").first?.name ?? ModernComments.qualified("txBody", like: cm),
-                children("extLst").first?.name ?? ModernComments.qualified("extLst", like: cm),
-            ])
+        let replyLst: XML.Element
+        if let existing = children("replyLst").first {
+            replyLst = existing
+        } else {
+            replyLst = XML.Element(ModernComments.qualified("replyLst", like: cm))
+            cm.insertChild(replyLst, beforeAnyOf: [
+                children("txBody").first?.name,
+                children("extLst").first?.name,
+            ].compactMap { $0 })
+        }
         replyLst.appendElement(reply)
         part.markDirty()
         return Comment(cm: reply, part: part, package: package, isReply: true)
@@ -171,7 +175,7 @@ extension Slide {
     static func ensureAuthor(named name: String, initials: String?, in package: OPCPackage) throws -> String {
         let authorsPart: Part
         let presentation = try package.mainDocumentPart()
-        if let rel = presentation.rels.first(ofType: ModernComments.authorsRelType) {
+        if let rel = presentation.rels.first(ofType: ModernComments.authorsRelType, includeExternal: true) {
             guard !rel.isExternal else {
                 throw RostrumError.packageInvalid("modern comment authors relationship must be internal")
             }
