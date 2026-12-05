@@ -618,6 +618,28 @@ struct XMLTests {
         expectMalformed("<!DOCTYPE lol [<!ENTITY a \"aaaa\"><!ENTITY b \"&a;&a;&a;\">]><r>&b;</r>")
         expectMalformed("<!DOCTYPE r SYSTEM \"http://example.com/evil.dtd\"><r/>")
         expectMalformed("<!DOCTYPE r><r/>")
+        expectMalformed("<!-- benign --><!DOCTYPE r><r/>")
+        expectMalformed("<?note harmless?><!DOCTYPE r [<!ENTITY a \"x\">]><r>&a;</r>")
+        expectMalformed("<!--> <!DOCTYPE r><r/><!-- -->")
+        expectMalformed("<!DOCTYPE")
+    }
+
+    @Test func allowsDoctypeTokenInsideCommentsCDATAAndProcessingInstructions() throws {
+        // Legitimate OOXML parts may carry literal "<!DOCTYPE" inside comments,
+        // CDATA runs, or processing instructions without declaring a DTD.
+        let withComment = try XML.parseDocument(Data("<!-- <!DOCTYPE html> --><r><!-- <!DOCTYPE svg> --></r>".utf8))
+        #expect(withComment.root.name == "r")
+        #expect(withComment.prologue.count == 1)
+
+        let withCDATA = try XML.parse(Data("<a:t><![CDATA[<!DOCTYPE html>]]></a:t>".utf8))
+        #expect(withCDATA.textContent == "<!DOCTYPE html>")
+
+        let withAdjacentCDATA = try XML.parse(Data("<a:t><![CDATA[prefix ]]><![CDATA[<!DOCTYPE html>]]></a:t>".utf8))
+        #expect(withAdjacentCDATA.textContent == "prefix <!DOCTYPE html>")
+
+        let withPI = try XML.parseDocument(Data("<?note <!DOCTYPE html>?><r><?inner <!DOCTYPE svg>?></r>".utf8))
+        #expect(withPI.root.name == "r")
+        #expect(withPI.prologue.count == 1)
     }
 
     @Test func rejectsNonUTF8DeclaredEncodings() throws {

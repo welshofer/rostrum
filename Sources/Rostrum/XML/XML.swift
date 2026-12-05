@@ -504,6 +504,68 @@ public enum XML {
         return nil
     }
 
+    /// Returns `true` when `data` contains a `<!DOCTYPE` token outside XML
+    /// comments (`<!--...-->`), CDATA sections (`<![CDATA[...]]>`), and
+    /// processing instructions (`<?...?>`).
+    ///
+    /// A literal substring search rejects valid OOXML parts whose comments,
+    /// CDATA text runs, or processing instructions happen to mention
+    /// `"<!DOCTYPE"`. Stepping over those three constructs preserves full
+    /// protection against real DTDs (including any `<!DOCTYPE` after comments,
+    /// CDATA, or PIs, or unclosed declarations) while eliminating false positives.
+    static func containsDocumentTypeDeclaration(_ data: Data) -> Bool {
+        // Shortest possible token is `<!DOCTYPE` (9 bytes).
+        guard data.count >= 9 else { return false }
+        return data.withUnsafeBytes { raw -> Bool in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let n = bytes.count
+            var i = 0
+            while i < n {
+                guard bytes[i] == 0x3C else { i += 1; continue } // '<'
+                if i + 3 < n
+                    && bytes[i + 1] == 0x21 && bytes[i + 2] == 0x2D && bytes[i + 3] == 0x2D {
+                    // <!-- ... -->
+                    if let close = Self.indexOf3(bytes, from: i + 4, 0x2D, 0x2D, 0x3E) {
+                        i = close + 3
+                    } else {
+                        return false
+                    }
+                } else if i + 8 < n
+                    && bytes[i + 1] == 0x21 && bytes[i + 2] == 0x5B
+                    && bytes[i + 3] == 0x43 && bytes[i + 4] == 0x44
+                    && bytes[i + 5] == 0x41 && bytes[i + 6] == 0x54
+                    && bytes[i + 7] == 0x41 && bytes[i + 8] == 0x5B {
+                    // <![CDATA[ ... ]]>
+                    if let close = Self.indexOf3(bytes, from: i + 9, 0x5D, 0x5D, 0x3E) {
+                        i = close + 3
+                    } else {
+                        return false
+                    }
+                } else if i + 1 < n && bytes[i + 1] == 0x3F {
+                    // <? ... ?>
+                    if let close = Self.indexOf2(bytes, from: i + 2, 0x3F, 0x3E) {
+                        i = close + 2
+                    } else {
+                        return false
+                    }
+                } else if i + 8 < n
+                    && bytes[i + 1] == 0x21 // !
+                    && bytes[i + 2] == 0x44 // D
+                    && bytes[i + 3] == 0x4F // O
+                    && bytes[i + 4] == 0x43 // C
+                    && bytes[i + 5] == 0x54 // T
+                    && bytes[i + 6] == 0x59 // Y
+                    && bytes[i + 7] == 0x50 // P
+                    && bytes[i + 8] == 0x45 { // E
+                    return true
+                } else {
+                    i += 1
+                }
+            }
+            return false
+        }
+    }
+
     /// Parse a complete XML document, keeping the comments and processing
     /// instructions that sit outside the root element.
     public static func parseDocument(_ data: Data) throws -> Document {
@@ -541,7 +603,7 @@ public enum XML {
         // ("billion laughs"). libxml2 has its own expansion ceilings, but they
         // differ between Apple Foundation and swift-corelibs-foundation, so
         // reject the construct itself rather than trusting either.
-        if text.contains("<!DOCTYPE") {
+        if Self.containsDocumentTypeDeclaration(data) {
             throw RostrumError.xmlMalformed(
                 "document type declarations are not permitted in OOXML parts")
         }
