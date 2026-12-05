@@ -45,7 +45,9 @@ public enum StructuredLayout {
             // ordered arrows; circular arrangements otherwise waste text width.
             return (0..<count).map { i in
                 let row = i / columns, col = row % 2 == 0 ? i % columns : columns - 1 - i % columns
-                return rect(col * (cwEMU + gapEMU), row * (chEMU + gapEMU), cwEMU, chEMU)
+                let xOffset = col == 0 ? 0 : col * (cwEMU + gapEMU)
+                let yOffset = row == 0 ? 0 : row * (chEMU + gapEMU)
+                return rect(xOffset, yOffset, cwEMU, chEMU)
             }
         }
         if kind == .bands || kind == .pyramid {
@@ -56,8 +58,10 @@ public enum StructuredLayout {
             let chEMU = (regionH - totalGapY) / count
             func bandWidthEMU(level: Int) -> Int {
                 guard kind == .pyramid else { return regionW }
+                if level == count { return regionW }
                 let fraction: Double = 0.55 + 0.45 * Double(level) / Double(count)
                 let floored: Double = (Double(regionW) * fraction).rounded(.down)
+                guard floored < Double(regionW) else { return regionW }
                 return max(0, min(regionW, Int(floored)))
             }
             let minWidthEMU = bandWidthEMU(level: 1)
@@ -67,7 +71,7 @@ public enum StructuredLayout {
             return (0..<count).map { i -> Rect in
                 let widthEMU = bandWidthEMU(level: i + 1)
                 let xOffset = (regionW - widthEMU) / 2
-                let yOffset = i * (chEMU + gapEMU)
+                let yOffset = i == 0 ? 0 : i * (chEMU + gapEMU)
                 return rect(xOffset, yOffset, widthEMU, chEMU)
             }
         }
@@ -86,7 +90,9 @@ public enum StructuredLayout {
         return (0..<count).map { i in
             let row = i / columns
             let col = [.process, .timeline].contains(kind) && row % 2 == 1 ? columns - 1 - i % columns : i % columns
-            return rect(col * (cwEMU + gapEMU), row * (chEMU + gapEMU), cwEMU, chEMU)
+            let xOffset = col == 0 ? 0 : col * (cwEMU + gapEMU)
+            let yOffset = row == 0 ? 0 : row * (chEMU + gapEMU)
+            return rect(xOffset, yOffset, cwEMU, chEMU)
         }
     }
 
@@ -110,6 +116,9 @@ public enum StructuredLayout {
             throw LayoutError.cannotFit("Structured content needs 1–12 items and a positive region.")
         }
         let loopSpace = kind == .cycle ? EMU.points(28 * scale) : .zero
+        guard region.width > .zero, region.height > loopSpace else {
+            throw LayoutError.cannotFit("Structured content needs 1–12 items and a positive region.")
+        }
         let availableRegion = Rect(x: region.x, y: region.y, width: region.width,
             height: region.height - loopSpace)
         let cells = try frames(kind: kind, count: items.count, in: availableRegion, scale: scale)

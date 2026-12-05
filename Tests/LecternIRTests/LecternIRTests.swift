@@ -114,7 +114,24 @@ struct LecternIRTests {
             Issue.record("expected DecodingError.dataCorrupted, got \(error)")
         }
 
-        // 4. Malformed stringified JSON still carries both 'real JSON array' hint and non-nil underlyingError.
+        // 4. Null value for non-optional field inside double-encoded `slides` preserves nested path and valueNotFound underlyingError.
+        let nullIdJSON = #"{"meta": {"title": "Q3"}, "slides": "[{\"id\": null, \"layout\": \"title\"}]"}"#
+        do {
+            _ = try JSONDecoder().decode(DeckIR.self, from: Data(nullIdJSON.utf8))
+            Issue.record("expected DecodingError.dataCorrupted for null slide id in double-encoded slides")
+        } catch let DecodingError.dataCorrupted(context) {
+            #expect(context.debugDescription.contains("[0].id"))
+            #expect(context.debugDescription.contains("real JSON array"))
+            if case DecodingError.valueNotFound? = context.underlyingError {
+                // expected
+            } else {
+                Issue.record("expected underlyingError DecodingError.valueNotFound, got \(String(describing: context.underlyingError))")
+            }
+        } catch {
+            Issue.record("expected DecodingError.dataCorrupted, got \(error)")
+        }
+
+        // 5. Malformed stringified JSON still carries both 'real JSON array' hint and non-nil underlyingError.
         let malformedStringJSON = #"{"meta": {"title": "Q3"}, "slides": "[{\"id\": bad}]"}"#
         do {
             _ = try JSONDecoder().decode(DeckIR.self, from: Data(malformedStringJSON.utf8))
