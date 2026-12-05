@@ -488,7 +488,13 @@ extension Presentation {
         let accentSlots: [ThemeSlot] = [.accent1, .accent2, .accent3, .accent4, .accent5, .accent6]
         if accentSlots.allSatisfy({ !set.contains($0) }) {
             let source = design.palette.isEmpty ? named : design.palette
-            var used = Set([effectiveBg?.hex, finalText?.hex, slotColor[.dk1]?.hex].compactMap { $0 })
+            var used = Set([effectiveBg?.hex, finalText?.hex].compactMap { $0 })
+            for (key, color) in design.colors {
+                if let slot = Design.themeSlot(forRole: key),
+                   slot == .lt1 || slot == .dk1 || slot == .lt2 || slot == .dk2 {
+                    used.insert(color.hex)
+                }
+            }
             var accents: [Color] = []
             for color in source {
                 if used.contains(color.hex) { continue }
