@@ -118,6 +118,8 @@ public extension Chart {
         /// The chart would exceed the number of series a workbook column
         /// layout can address.
         case tooManySeries(limit: Int)
+        /// A supplied value is NaN or infinite and cannot be written to XML.
+        case nonFiniteValue
 
         public var description: String {
             switch self {
@@ -155,6 +157,8 @@ public extension Chart {
                     + "delete the chart shape instead"
             case .tooManySeries(let limit):
                 return "a chart can hold at most \(limit) series"
+            case .nonFiniteValue:
+                return "series values must be finite numbers; NaN and infinity cannot be plotted"
             }
         }
     }
@@ -306,9 +310,23 @@ public extension Chart {
             nextPosition += 1
         }
 
-        plot.removeChild(seriesBefore[index])
+        let removedSeries = seriesBefore[index]
+        let removedCat = removedSeries.firstChild(named: "c:cat")
+        let removedHasReadableCategories = removedCat.map { !readStrings(in: $0).isEmpty } ?? false
+        plot.removeChild(removedSeries)
+        let survivors = plot.children(named: "c:ser")
+        if removedHasReadableCategories, let removedCat, let firstSurvivor = survivors.first {
+            if let existingCat = firstSurvivor.firstChild(named: "c:cat") {
+                if readStrings(in: existingCat).isEmpty {
+                    Self.setStrings(current.categories, in: existingCat)
+                }
+            } else {
+                firstSurvivor.insertChild(removedCat.deepCopy(),
+                                          beforeAnyOf: Self.childrenAfterCategories)
+            }
+        }
         let lastRow = current.categories.count + 1
-        for (position, element) in plot.children(named: "c:ser").enumerated() {
+        for (position, element) in survivors.enumerated() {
             element.firstChild(named: "c:idx")?[attribute: "val"] = String(position)
             element.firstChild(named: "c:order")?[attribute: "val"] = String(position)
             Self.retarget(element, at: position, lastRow: lastRow)
@@ -408,6 +426,9 @@ extension Chart {
             return .seriesCountFixedByChartType(
                 plotType: String(plot.name.dropFirst(2)), allowed: bounds)
         }
+        if values.contains(where: { $0.map { !$0.isFinite } ?? false }) {
+            return .nonFiniteValue
+        }
         guard values.count == data.categories.count else {
             return .valueCountMismatch(categories: data.categories.count, values: values.count)
         }
@@ -471,6 +492,12 @@ extension Chart {
         "c:spPr", "c:invertIfNegative", "c:pictureOptions", "c:marker", "c:explosion",
         "c:dPt", "c:dLbls", "c:trendline", "c:errBars", "c:cat", "c:xVal", "c:val",
         "c:yVal", "c:smooth", "c:shape", "c:bubbleSize", "c:bubble3D", "c:extLst",
+    ]
+
+    /// Everything `CT_*Ser` allows after `c:cat`, so a category reference
+    /// transferred from a removed series lands in its schema position.
+    private static let childrenAfterCategories = [
+        "c:val", "c:yVal", "c:smooth", "c:shape", "c:bubbleSize", "c:bubble3D", "c:extLst",
     ]
 
     /// A `c:tx` naming the series and pointing at row 1 of its column, in the

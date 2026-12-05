@@ -490,4 +490,57 @@ private func chartDescendants(_ element: XML.Element, named name: String) -> [XM
         }
         #expect(try build() == build())
     }
+
+    @Test func chartWorkbookRejectsEmptyMismatchedOversizedAndNonFiniteDataWithoutTrapping() throws {
+        // 1. Mutated empty series on ChartData, XYChartData, BubbleChartData.
+        var emptySeriesChart = ChartData(categories: ["Q1"], name: "S", values: [1])
+        emptySeriesChart.series = []
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: emptySeriesChart) }
+
+        var emptyCategoriesChart = ChartData(categories: ["Q1"], name: "S", values: [1])
+        emptyCategoriesChart.categories = []
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: emptyCategoriesChart) }
+
+        var emptyXY = XYChartData(name: "S", points: [(1, 2)])
+        emptyXY.series = []
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeXY(data: emptyXY) }
+
+        var emptyBubble = BubbleChartData(name: "S", points: [.init(x: 1, y: 2, size: 3)])
+        emptyBubble.series = []
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeBubble(data: emptyBubble) }
+
+        // 2. Mismatched series.values.count vs categories.count (both shorter and longer) must throw, not trap OOB.
+        var shortValues = ChartData(categories: ["Q1", "Q2", "Q3"], name: "S", values: [1, 2, 3])
+        shortValues.series[0].values = [1]
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: shortValues) }
+
+        var longValues = ChartData(categories: ["Q1"], name: "S", values: [1])
+        longValues.series[0].values = [1, 2]
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: longValues) }
+
+        // 3. >255 series and non-finite values must throw RostrumError.
+        var tooMany = ChartData(categories: ["Q1"], name: "S", values: [1])
+        tooMany.series = Array(repeating: ChartData.Series(name: "S", values: [1]), count: 256)
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: tooMany) }
+
+        var tooManyXY = XYChartData(name: "S", points: [(1, 2)])
+        tooManyXY.series = Array(repeating: XYChartData.Series(name: "S", points: [(1, 2)]), count: 256)
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeXY(data: tooManyXY) }
+
+        var tooManyBubble = BubbleChartData(name: "S", points: [.init(x: 1, y: 2, size: 3)])
+        tooManyBubble.series = Array(repeating: BubbleChartData.Series(name: "S", points: [.init(x: 1, y: 2, size: 3)]), count: 256)
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeBubble(data: tooManyBubble) }
+
+        var nanChart = ChartData(categories: ["Q1"], name: "S", values: [1])
+        nanChart.series[0].values = [.nan]
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.make(data: nanChart) }
+
+        var infXY = XYChartData(name: "S", points: [(1, 2)])
+        infXY.series[0].points = [(.infinity, 2)]
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeXY(data: infXY) }
+
+        var nanBubble = BubbleChartData(name: "S", points: [.init(x: 1, y: 2, size: 3)])
+        nanBubble.series[0].points = [.init(x: 1, y: 2, size: .nan)]
+        #expect(throws: RostrumError.self) { _ = try ChartWorkbook.makeBubble(data: nanBubble) }
+    }
 }

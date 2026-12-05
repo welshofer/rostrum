@@ -686,4 +686,92 @@ import Testing
         #expect(maxChart.seriesElements.compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] } == ["0", String(UInt32.max), "1"])
         #expect(maxChart.seriesElements.compactMap { $0.firstChild(named: "c:order")?[attribute: "val"] } == ["0", String(UInt32.max), "1"])
     }
+
+    @Test func preservesCategoriesWhenRemovingSeriesZeroAndPreflightsNonFiniteValues() throws {
+        // 1. Two-series chart where only series 0 carries <c:cat> and series 1 omits it.
+        let deck = try deckWithChart()
+        let chart = try #require(deck.charts.first)
+        chart.seriesElements[1].removeChildren(named: "c:cat")
+        chart.part.markDirty()
+        #expect(chart.seriesElements[0].firstChild(named: "c:cat") != nil)
+        #expect(chart.seriesElements[1].firstChild(named: "c:cat") == nil)
+
+        try chart.removeSeries(at: 0)
+        let survivor = try #require(chart.seriesElements.first)
+        let childNames = survivor.childElements.map(\.name)
+        let catIdx = try #require(childNames.firstIndex(of: "c:cat"))
+        let valIdx = try #require(childNames.firstIndex(of: "c:val"))
+        #expect(catIdx < valIdx, "c:cat must precede c:val in schema order")
+
+        let reopened = try Presentation(data: try deck.serializedData())
+        let saved = try #require(reopened.charts.first)
+        #expect(saved.categories == ["Q1", "Q2", "Q3"])
+        #expect(saved.series.map(\.name) == ["Cost"])
+        #expect(saved.series[0].values == [5, 8, 11])
+        #expect(try reopened.validate().isEmpty)
+
+        // 1b. Line chart where series 0 has c:cat and series 1 omits c:cat and has c:smooth + c:extLst.
+        let lineDeck = try deckWithChart(.line)
+        let lineChart = try #require(lineDeck.charts.first)
+        lineChart.seriesElements[1].removeChildren(named: "c:cat")
+        lineChart.seriesElements[1].appendElement(XML.Element("c:extLst"))
+        lineChart.part.markDirty()
+        try lineChart.removeSeries(at: 0)
+        let lineNames = try #require(lineChart.seriesElements.first).childElements.map(\.name)
+        let lineCatIdx = try #require(lineNames.firstIndex(of: "c:cat"))
+        let lineValIdx = try #require(lineNames.firstIndex(of: "c:val"))
+        let lineSmoothIdx = try #require(lineNames.firstIndex(of: "c:smooth"))
+        let lineExtIdx = try #require(lineNames.firstIndex(of: "c:extLst"))
+        #expect(lineCatIdx < lineValIdx)
+        #expect(lineValIdx < lineSmoothIdx)
+        #expect(lineSmoothIdx < lineExtIdx)
+        #expect(try lineDeck.validate().isEmpty)
+
+        // 1c. Series 0 has an empty c:cat (ptCount=0) and series 1 holds real categories; removing series 1 must populate series 0's c:cat.
+        let emptyCatDeck = try deckWithChart()
+        let emptyCatChart = try #require(emptyCatDeck.charts.first)
+        let ser0Cat = try #require(emptyCatChart.seriesElements[0].firstChild(named: "c:cat"))
+        let ser0CatCache = try #require(Chart.textCache(in: ser0Cat))
+        ser0CatCache.removeChildren(named: "c:pt")
+        ser0CatCache.firstChild(named: "c:ptCount")?[attribute: "val"] = "0"
+        emptyCatChart.part.markDirty()
+        try emptyCatChart.removeSeries(at: 1)
+        #expect(emptyCatChart.categories == ["Q1", "Q2", "Q3"])
+        #expect(emptyCatChart.data != nil)
+
+        // 1d. Series 0 has an empty c:cat, series 1 omits c:cat, series 2 holds real categories; removing series 0 must NOT copy the empty c:cat onto series 1.
+        let threeDeck = try deckWithChart(data: ChartData(
+            categories: ["Q1", "Q2", "Q3"],
+            series: [.init(name: "A", values: [1, 2, 3]),
+                     .init(name: "B", values: [4, 5, 6]),
+                     .init(name: "C", values: [7, 8, 9])]))
+        let threeChart = try #require(threeDeck.charts.first)
+        let s0Cat = try #require(threeChart.seriesElements[0].firstChild(named: "c:cat"))
+        let s0Cache = try #require(Chart.textCache(in: s0Cat))
+        s0Cache.removeChildren(named: "c:pt")
+        s0Cache.firstChild(named: "c:ptCount")?[attribute: "val"] = "0"
+        threeChart.seriesElements[1].removeChildren(named: "c:cat")
+        threeChart.part.markDirty()
+        try threeChart.removeSeries(at: 0)
+        #expect(threeChart.seriesElements[0].firstChild(named: "c:cat") == nil)
+        #expect(threeChart.categories == ["Q1", "Q2", "Q3"])
+        try threeChart.removeSeries(at: 1)
+        #expect(threeChart.categories == ["Q1", "Q2", "Q3"])
+
+        // 2. addSeriesProblem must return .nonFiniteValue for NaN / +Inf / -Inf matching addSeries.
+        let beforeNonFinite = try reopened.serializedData()
+        let badInputs: [[Double?]] = [
+            [.nan, 1, 2],
+            [1, .infinity, 2],
+            [1, 2, -.infinity],
+            [nil, .nan, 2],
+        ]
+        for values in badInputs {
+            #expect(saved.addSeriesProblem(name: "Bad", values: values) == .nonFiniteValue)
+            #expect(throws: RostrumError.self) {
+                try saved.addSeries(name: "Bad", values: values)
+            }
+        }
+        #expect(try reopened.serializedData() == beforeNonFinite)
+    }
 }
