@@ -186,10 +186,11 @@ extension RichTextLayout {
             let style = resolve(text: text, properties: [piece.firstChild(named: "a:rPr")].compactMap { $0 } + defaults,
                 theme: theme, defaultSize: defaultSize, scale: scale)
             let metrics = face(style)
+            let resolvedText = style.text
             let original = Preparation.Piece(text: text, style: style, metrics: metrics)
             guard let fonts, !fonts.previewSymbolFallbackFamilies.isEmpty, let metrics,
-                  let family = style.fontFamily, text.utf8.contains(where: { $0 >= 0x80 }),
-                  text.unicodeScalars.contains(where: { TextShaper.isStandaloneSymbol($0.value) && metrics.glyphID(for: $0) == 0 }) else {
+                  let family = style.fontFamily, resolvedText.utf8.contains(where: { $0 >= 0x80 }),
+                  resolvedText.unicodeScalars.contains(where: { TextShaper.isStandaloneSymbol($0.value) && metrics.glyphID(for: $0) == 0 }) else {
                 pieces.append(original)
                 continue
             }
@@ -199,7 +200,7 @@ extension RichTextLayout {
                 var run = style; run.text = pending
                 pieces.append(Preparation.Piece(text: pending, style: run, metrics: metrics)); pending = ""
             }
-            for character in text {
+            for character in resolvedText {
                 // Never split a grapheme/emoji sequence into unrelated faces.
                 let scalars = character.unicodeScalars
                 if scalars.count == 1, let scalar = scalars.first, metrics.glyphID(for: scalar) == 0,

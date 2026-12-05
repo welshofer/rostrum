@@ -153,7 +153,7 @@ public struct RichTextLayout: Sendable {
             let drawingML: Bool
             // Run identity for text; original atom index for tab metadata.
             let source: Int
-            let breakAfter: Bool
+            var breakAfter: Bool
             var tab = false
             var hard = false
         }
@@ -171,16 +171,31 @@ public struct RichTextLayout: Sendable {
                       glyph.scalarRange.lowerBound >= previousEnd else { return false }
                 previousEnd = glyph.scalarRange.upperBound
             }
-            for glyph in glyphs {
+            if glyphs.isEmpty {
+                if !breaks.isEmpty, let last = atoms.last, !last.hard, !last.tab {
+                    atoms[atoms.count - 1].breakAfter = true
+                }
+                return true
+            }
+            if let firstRange = glyphs.first?.scalarRange, firstRange.lowerBound > 0,
+               (1...firstRange.lowerBound).contains(where: breaks.contains),
+               let last = atoms.last, !last.hard, !last.tab {
+                atoms[atoms.count - 1].breakAfter = true
+            }
+            for i in glyphs.indices {
+                let glyph = glyphs[i]
                 let range = glyph.scalarRange
                 let value = String(String.UnicodeScalarView(scalars[range]))
                 // A single glyph may cover multiple source scalars (NFC or a
                 // ligature). Match the dictionary's default-zero addition.
                 let advance = 0.0 + glyph.advance
+                let gapEnd = i + 1 < glyphs.count ? glyphs[i + 1].scalarRange.lowerBound : scalars.count
+                let breakAfter = breaks.contains(range.upperBound)
+                    || (range.upperBound < gapEnd && ((range.upperBound + 1)...gapEnd).contains(where: breaks.contains))
                 atoms.append(Atom(text: value, styleIndex: styleIndex,
                     width: advance + tracking * Double(value.count),
                     ascent: ascent, height: lineHeight, drawingML: drawingML,
-                    source: source, breakAfter: breaks.contains(range.upperBound)))
+                    source: source, breakAfter: breakAfter))
             }
             return true
         }
@@ -394,15 +409,25 @@ public struct RichTextLayout: Sendable {
                                 grouped[glyph.scalarRange, default: 0] += nativeGrid
                                     ? Self.nativeAdvance(glyph, font: metrics, pointSize: style.measurementPointSize) : glyph.advance
                             }
+                            let sortedRanges = grouped.keys.sorted(by: { $0.lowerBound < $1.lowerBound })
+                            if let firstRange = sortedRanges.first, firstRange.lowerBound > 0,
+                               (1...firstRange.lowerBound).contains(where: breaks.contains),
+                               let last = atoms.last, !last.hard, !last.tab {
+                                atoms[atoms.count - 1].breakAfter = true
+                            }
                             var expectedScalar = 0, coversAllScalars = true
-                            for range in grouped.keys.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                            for i in sortedRanges.indices {
+                                let range = sortedRanges[i]
                                 if range.lowerBound != expectedScalar { coversAllScalars = false }
                                 expectedScalar = range.upperBound
+                                let gapEnd = i + 1 < sortedRanges.count ? sortedRanges[i + 1].lowerBound : scalars.count
+                                let breakAfter = breaks.contains(range.upperBound)
+                                    || (range.upperBound < gapEnd && ((range.upperBound + 1)...gapEnd).contains(where: breaks.contains))
                                 let value = String(String.UnicodeScalarView(scalars[range]))
                                 atoms.append(Atom(text: value, styleIndex: styleIndex,
                                     width: (grouped[range] ?? 0) + style.tracking * Double(value.count),
                                     ascent: ascent, height: lineHeight, drawingML: vertical.drawingML,
-                                    source: source, breakAfter: breaks.contains(range.upperBound)))
+                                    source: source, breakAfter: breakAfter))
                             }
                             if !hadControl, coversAllScalars, expectedScalar == scalars.count {
                                 intactPieces[source - 1] = (atoms.count - startAtomCount, exactAdvance)
@@ -543,7 +568,9 @@ public struct RichTextLayout: Sendable {
                         theme: theme, defaultSize: defaultPointSize, scale: scale); run.text = char; bullet = run
                 } else if let auto = bulletProperties?.firstChild(named: "a:buAutoNum") {
                     let start = Int(Self.bounded(Self.number(auto, "startAt", 1), 1...32767))
-                    let value = auto[attribute: "startAt"] != nil ? start : (numberByLevel[level] ?? start)
+                    let hasLocalStart = bulletProperties === paragraph.firstChild(named: "a:pPr")
+                        && auto[attribute: "startAt"] != nil
+                    let value = hasLocalStart ? start : (numberByLevel[level] ?? start)
                     numberByLevel[level] = value + 1
                     var run = runStyles.first ?? baseStyle ?? Self.resolve(text: "", properties: emptyDefaults,
                         theme: theme, defaultSize: defaultPointSize, scale: scale); run.text = Self.numberLabel(value, type: auto[attribute: "type"] ?? "arabicPeriod"); bullet = run
@@ -626,7 +653,7 @@ public struct RichTextLayout: Sendable {
             let align = attribute("algn") ?? "l"
             var lineAtoms: [Atom] = [], lineWidth = 0.0, firstLine = true, index = 0
             func startX() -> Double {
-                let markerOffset = markerPositions != nil && !firstLine ? 0 : max(0, indent + bulletAdvance)
+                let markerOffset = firstLine ? max(0, indent + bulletAdvance) : 0
                 let nonTextBulletOffset = firstLine ? (hasPictureBullet ? max(0, indent) : indent) : 0
                 let value = left + (bullet != nil ? markerOffset : nonTextBulletOffset)
                 return usesNativeAdvanceGrid ? max(0, value) : value

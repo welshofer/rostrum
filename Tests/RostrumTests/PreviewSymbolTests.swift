@@ -67,4 +67,16 @@ import Testing
         let metrics = try #require(fonts.metrics(for: FontFaceKey(family: "Symbols")))
         #expect(abs(symbol.width - TextShaper(metrics).shape("✓", pointSize: 16).width) < 0.001)
     }
+
+    @Test func symbolFallbackPreservesAllCapsRunTransformation() throws {
+        let fonts = try fonts()
+        fonts.previewSymbolFallbackFamilies = ["Symbols"]
+        let xml = try body("keep ✓ next")
+        xml.firstChild(named: "a:p")?.firstChild(named: "a:r")?.firstChild(named: "a:rPr")?[attribute: "cap"] = "all"
+        let layout = RichTextLayout(textBody: xml, width: 500, height: 100, fonts: fonts)
+        let spans = layout.lines.flatMap(\.spans)
+        #expect(spans.map(\.run.text).joined() == "KEEP ✓ NEXT")
+        let symbol = try #require(spans.first { $0.run.text == "✓" })
+        #expect(symbol.run.fontFamily == "symbols")
+    }
 }
