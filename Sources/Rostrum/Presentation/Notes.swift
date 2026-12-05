@@ -17,7 +17,8 @@ public enum NotesImportError: Error, Equatable, CustomStringConvertible {
 extension Slide {
     /// True if this slide already has an internal notes part.
     public var hasNotes: Bool {
-        part.rels.first(ofType: RelType.notesSlide, includeExternal: false) != nil
+        let rels = part.rels.all(ofType: RelType.notesSlide)
+        return !rels.isEmpty && !rels.contains(where: \.isExternal)
     }
 
     /// The slide's speaker-notes text ("" when none).
@@ -65,10 +66,11 @@ extension Slide {
     }
 
     private func existingNotesPart() throws -> Part? {
-        guard let rel = part.rels.first(ofType: RelType.notesSlide, includeExternal: true) else { return nil }
-        guard !rel.isExternal else {
+        let rels = part.rels.all(ofType: RelType.notesSlide)
+        if rels.contains(where: \.isExternal) {
             throw RostrumError.packageInvalid("notes slide must be internal")
         }
+        guard let rel = rels.first else { return nil }
         return try package.part(at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI))
     }
 
@@ -95,8 +97,11 @@ extension Slide {
     /// sldIdLst).
     private func ensureNotesMaster() throws -> Part {
         let presentation = try package.mainDocumentPart()
-        if let relationship = presentation.rels.first(ofType: RelType.notesMaster, includeExternal: true) {
-            guard !relationship.isExternal else { throw RostrumError.packageInvalid("notes master must be internal") }
+        let masterRels = presentation.rels.all(ofType: RelType.notesMaster)
+        if masterRels.contains(where: \.isExternal) {
+            throw RostrumError.packageInvalid("notes master must be internal")
+        }
+        if !masterRels.isEmpty {
             return try presentation.related(by: RelType.notesMaster, in: package)
         }
         var n = 1
@@ -121,25 +126,35 @@ extension Slide {
             type: RelType.notesMaster,
             target: presentation.uri.relativeReference(to: uri))
         let dom = try presentation.dom()
-        let successorLocals: Set<String> = [
-            "handoutMasterIdLst", "sldIdLst", "sldSz", "notesSz", "smartTags",
-            "embeddedFontLst", "custShowLst", "photoAlbum", "custDataLst",
-            "kinsoku", "defaultTextStyle", "modifyVerifier", "extLst",
-        ]
-        var successors = [
-            "p:handoutMasterIdLst", "p:sldIdLst", "p:sldSz", "p:notesSz",
-            "p:smartTags", "p:embeddedFontLst", "p:custShowLst", "p:photoAlbum",
-            "p:custDataLst", "p:kinsoku", "p:defaultTextStyle", "p:modifyVerifier",
-            "p:extLst",
-        ]
-        for child in dom.childElements {
-            let local = String(child.name.split(separator: ":", maxSplits: 1).last ?? "")
-            if successorLocals.contains(local), !successors.contains(child.name) {
-                successors.append(child.name)
-            }
+        let rootScope = ModernComments.applyingNamespaces(of: dom, to: [:])
+        func pmlLocalName(of child: XML.Element) -> String? {
+            let childScope = ModernComments.applyingNamespaces(of: child, to: rootScope)
+            let (prefix, local) = ModernComments.splitQualifiedName(child.name)
+            return childScope[prefix] == MinimalTemplate.nsP ? local : nil
         }
-        let list = dom.getOrAddChild("p:notesMasterIdLst", beforeAnyOf: successors)
-        list.appendElement(XML.Element("p:notesMasterId", attributes: [("r:id", rId)]))
+        let list: XML.Element
+        if let existing = dom.childElements.first(where: { pmlLocalName(of: $0) == "notesMasterIdLst" }) {
+            list = existing
+        } else {
+            let successorLocals: Set<String> = [
+                "handoutMasterIdLst", "sldIdLst", "sldSz", "notesSz", "smartTags",
+                "embeddedFontLst", "custShowLst", "photoAlbum", "custDataLst",
+                "kinsoku", "defaultTextStyle", "modifyVerifier", "extLst",
+            ]
+            let newList = XML.Element(ModernComments.qualified("notesMasterIdLst", like: dom))
+            if let insertIdx = dom.children.firstIndex(where: { node in
+                if case .element(let child) = node, let local = pmlLocalName(of: child) {
+                    return successorLocals.contains(local)
+                }
+                return false
+            }) {
+                dom.children.insert(.element(newList), at: insertIdx)
+            } else {
+                dom.appendElement(newList)
+            }
+            list = newList
+        }
+        list.appendElement(XML.Element(ModernComments.qualified("notesMasterId", like: list), attributes: [("r:id", rId)]))
         presentation.markDirty()
         return master
     }

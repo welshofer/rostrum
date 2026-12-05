@@ -145,7 +145,9 @@ public final class DocumentProperties {
             case "vt:lpwstr", "vt:lpstr": self = .text(text)
             case "vt:i4", "vt:int", "vt:i8": self = Int(text).map(CustomValue.number) ?? .text(text)
             case "vt:r8":
-                if let value = Double(text), value.isFinite {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isHex = trimmed.contains("x") || trimmed.contains("X")
+                if !isHex, let value = Double(trimmed), value.isFinite {
                     self = .decimal(value)
                 } else {
                     self = .text(text)
@@ -229,6 +231,11 @@ public final class DocumentProperties {
         "dcterms:created", "dcterms:modified", "cp:category", "cp:contentStatus",
     ]
 
+    private static func asciiLowercased(_ value: String) -> String {
+        guard value.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return value }
+        return String(decoding: value.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 + 32) : $0 }, as: UTF8.self)
+    }
+
     private func existingPart(relType: String, fallbackURI: PackURI) -> Part? {
         for rel in package.rels.all(ofType: relType) where !rel.isExternal {
             let uri = PackURI.resolve(target: rel.target, relativeTo: "/")
@@ -238,21 +245,21 @@ public final class DocumentProperties {
     }
 
     private func ensurePackageRelationship(type: String, uri: PackURI) {
+        for stale in package.rels.all(ofType: type) where !stale.isExternal {
+            let resolved = PackURI.resolve(target: stale.target, relativeTo: "/")
+            if (try? package.part(at: resolved)) == nil {
+                package.rels.remove(rId: stale.rId)
+            }
+        }
         let targetPart = try? package.part(at: uri)
-        let targetLower = uri.value.lowercased()
+        let targetLower = Self.asciiLowercased(uri.value)
         let alreadyLinked = package.rels.all(ofType: type).contains { rel in
             guard !rel.isExternal else { return false }
             let resolved = PackURI.resolve(target: rel.target, relativeTo: "/")
             if let targetPart, let resolvedPart = try? package.part(at: resolved) {
                 return resolvedPart === targetPart
             }
-            return resolved.value.lowercased() == targetLower
-        }
-        for stale in package.rels.all(ofType: type) where !stale.isExternal {
-            let resolved = PackURI.resolve(target: stale.target, relativeTo: "/")
-            if (try? package.part(at: resolved)) == nil {
-                package.rels.remove(rId: stale.rId)
-            }
+            return targetPart == nil && Self.asciiLowercased(resolved.value) == targetLower
         }
         if !alreadyLinked {
             let target = uri.value.hasPrefix("/") ? String(uri.value.dropFirst()) : uri.value

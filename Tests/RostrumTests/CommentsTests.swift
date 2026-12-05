@@ -212,12 +212,34 @@ import Testing
         let second = try slide0.addLegacyComment("Second", author: "Bob")
         #expect(second.id == "6")
 
-        // 3. External legacy comments relationship must throw rather than silently creating a duplicate rel.
+        // Also verify a linked legacy comment part carrying fallback "application/xml" contentType is scanned by nextIndex.
+        let slide0After = try slide0.part.related(by: LegacyComments.commentsRelType, in: idxDeck.package)
+        slide0After.flushIfDirty()
+        let fallbackBytes = slide0After.blob
+        idxDeck.package.removePart(at: slide0After.uri)
+        idxDeck.package.addPart(uri: slide0After.uri, contentType: "application/xml", blob: fallbackBytes)
+        try authorsPart.dom().firstChild(named: "p:cmAuthor")?[attribute: "lastIdx"] = "0"
+        authorsPart.markDirty()
+        let third = try slide0.addLegacyComment("Third", author: "Bob")
+        #expect(third.id == "7")
+
+        // 3. External legacy comments or commentAuthors relationships and non-p:cmLst roots must throw.
         let extDeck = try Presentation()
         let extSlide = try extDeck.slides[0]
         extSlide.part.rels.add(type: LegacyComments.commentsRelType, target: "https://example.com/c1.xml", isExternal: true)
         #expect(throws: RostrumError.self) {
             _ = try extSlide.addLegacyComment("Blocked", author: "Carol")
+        }
+        let extAuthorsDeck = try Presentation()
+        extAuthorsDeck.presentationPart.rels.add(type: LegacyComments.authorsRelType, target: "https://example.com/a.xml", isExternal: true)
+        #expect(throws: RostrumError.self) {
+            _ = try extAuthorsDeck.slides[0].addLegacyComment("Blocked", author: "Carol")
+        }
+        let badRootDeck = try Presentation()
+        badRootDeck.package.addPart(uri: PackURI("/ppt/comments/comment1.xml"), contentType: LegacyComments.contentType, blob: Data("<foreign:cmLst xmlns:foreign=\"urn:foreign\"/>".utf8))
+        try badRootDeck.slides[0].part.rels.add(type: LegacyComments.commentsRelType, target: "../comments/comment1.xml")
+        #expect(throws: RostrumError.self) {
+            _ = try badRootDeck.slides[0].addLegacyComment("Blocked", author: "Carol")
         }
 
         // 4. Deleted legacy comment must reject setText and setPosition; differently-prefixed extLst must stay after p:text.

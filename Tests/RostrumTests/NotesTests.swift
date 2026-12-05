@@ -235,13 +235,15 @@ import Testing
         let reopened = try Presentation(data: bytes)
         #expect(try reopened.slides[0].notesText == "Collision-free note")
 
-        // 3. p:notesMasterIdLst must be inserted before p:defaultTextStyle / p:extLst even when notesSz uses an alternate prefix.
+        // 3. p:notesMasterIdLst must be inserted after p:sldMasterIdLst and before PML successors
+        //    even when a foreign-namespace <foreign:extLst> precedes p:sldMasterIdLst or notesSz uses an alternate prefix.
         let orderDeck = try Presentation()
         let orderSlide = try orderDeck.slides[0]
         let presRoot = try orderDeck.presentationPart.dom()
         presRoot.removeChildren(named: "p:sldIdLst")
         presRoot.removeChildren(named: "p:sldSz")
         presRoot.removeChildren(named: "p:notesSz")
+        presRoot.children.insert(.element(XML.Element("foreign:extLst", attributes: [("xmlns:foreign", "urn:foreign")])), at: 0)
         presRoot.appendElement(XML.Element("pml:notesSz", attributes: [
             ("xmlns:pml", MinimalTemplate.nsP), ("cx", "6858000"), ("cy", "9144000"),
         ]))
@@ -249,13 +251,22 @@ import Testing
         presRoot.appendElement(XML.Element("p:extLst"))
         try orderSlide.setNotes("Ordered")
         let names = presRoot.childElements.map(\.name)
+        let sldMasterIdx = try #require(names.firstIndex(of: "p:sldMasterIdLst"))
         let notesMasterIdx = try #require(names.firstIndex(of: "p:notesMasterIdLst"))
         let notesSzIdx = try #require(names.firstIndex(of: "pml:notesSz"))
         let defaultTextIdx = try #require(names.firstIndex(of: "p:defaultTextStyle"))
         let extLstIdx = try #require(names.firstIndex(of: "p:extLst"))
+        #expect(sldMasterIdx < notesMasterIdx)
         #expect(notesMasterIdx < notesSzIdx)
         #expect(notesMasterIdx < defaultTextIdx)
         #expect(notesMasterIdx < extLstIdx)
+
+        // 4. External notesMaster relationship on presentation must be rejected.
+        let extMasterDeck = try Presentation()
+        extMasterDeck.presentationPart.rels.add(type: RelType.notesMaster, target: "https://example.com/nm1.xml", isExternal: true)
+        #expect(throws: RostrumError.self) {
+            try extMasterDeck.slides[0].setNotes("Should fail")
+        }
     }
 
 }
