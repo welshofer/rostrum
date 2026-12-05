@@ -312,6 +312,7 @@ public actor DeckRenderer {
             defer { composition?.end(outcome: "interrupted") }
             var tablePages: [String: Slide] = [:]
             var builtSlides: [String: Slide] = [:]
+            var fullBleedInk: [PackURI: Color] = [:]
             for slide in deck.slides {
                 try Task.checkCancellation()
                 // Decided before the builder runs: reserving the panel changes
@@ -353,23 +354,25 @@ public actor DeckRenderer {
                     case .fullBleed:
                         // Edge-to-edge background behind the text, dimmed only
                         // as much as this image needs to keep the ink legible.
-                        let foreground = built.title?.textFrame?.paragraphs.first?.runs.first?.color
-                            ?? presentation.style.ink
-                        let dark = foreground.relativeLuminance > 0.5
+                        let dark = Self.paintsADarkBackground(slide.kind, presentation.style)
                         // At working strength the field reads as the scrim
                         // colour, so the ink Rostrum picks against that colour
                         // is the ink the scrim has to serve.
                         let ink: Color = dark ? .white : .black
-                        for shape in built.shapes.all {
-                            shape.textFrame?.setColor(ink)
-                        }
                         let scrimmed = Self.scrimmed(data, dark: dark,
                                                      textLuminance: ink.relativeLuminance)
                         // No alt text: a background fill is not a shape, and a
                         // decorative backdrop is what assistive tech should
                         // skip anyway.
-                        do { try built.setBackground(.image(scrimmed, .stretch)) }
-                        catch { Self.noteLostImage(on: slide, into: &dropped) }
+                        do {
+                            try built.setBackground(.image(scrimmed, .stretch))
+                            for shape in built.shapes.all {
+                                shape.textFrame?.setColor(ink)
+                            }
+                            fullBleedInk[built.part.uri] = ink
+                        } catch {
+                            Self.noteLostImage(on: slide, into: &dropped)
+                        }
                     case .sidePanel(let side):
                         // A framed panel on the right (title/content sit left).
                         if let picture = try? built.shapes.addPicture(
@@ -398,8 +401,7 @@ public actor DeckRenderer {
                 Self.addFurniture(deck, to: presentation)
                 // Full-bleed furniture uses the same foreground as the content.
                 for slide in presentation.slides {
-                    if (try? slide.part.dom())?.firstChild(named: "p:cSld")?.firstChild(named: "p:bg")?.firstChild(named: "p:bgPr")?.firstChild(named: "a:blipFill") != nil {
-                        let ink = slide.title?.textFrame?.paragraphs.first?.runs.first?.color ?? presentation.style.ink
+                    if let ink = fullBleedInk[slide.part.uri] {
                         for shape in slide.shapes.all {
                             shape.textFrame?.setColor(ink)
                         }
@@ -931,7 +933,7 @@ public actor DeckRenderer {
     }
     #endif
 
-    private static func scrimmed(_ data: Data, dark: Bool, textLuminance: Double) -> Data {
+    static func scrimmed(_ data: Data, dark: Bool, textLuminance: Double) -> Data {
         #if canImport(CoreGraphics)
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
               let img = CGImageSourceCreateImageAtIndex(src, 0, nil),
@@ -942,9 +944,9 @@ public actor DeckRenderer {
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return data }
         let rect = CGRect(x: 0, y: 0, width: img.width, height: img.height)
         ctx.draw(img, in: rect)
-        let alpha = max(0.6, scrimAlpha(luminances: sampledLuminances(of: img),
+        let alpha = scrimAlpha(luminances: sampledLuminances(of: img),
                                scrimIsBlack: dark,
-                               textLuminance: textLuminance))
+                               textLuminance: textLuminance)
         ctx.setFillColor(dark ? CGColor(red: 0, green: 0, blue: 0, alpha: alpha)
                               : CGColor(red: 1, green: 1, blue: 1, alpha: alpha))
         ctx.fill(rect)
