@@ -698,7 +698,7 @@ enum SVGPresetGeometry {
             }
             if preset == "leftUpArrow" {
                 let a2 = adj("adj2", 25_000, max: 50_000)
-                let a1 = adj("adj1", 25_000, max: min(50_000, 2 * a2))
+                let a1 = adj("adj1", 25_000, max: 2 * a2)
                 let maxA3 = ss > 0 ? max(0, min(100_000 * w / ss - 2 * a2, 100_000 * h / ss - 2 * a2)) : 0
                 let a3 = adj("adj3", 25_000, max: maxA3)
                 let dx1 = ss * a3 / 100_000

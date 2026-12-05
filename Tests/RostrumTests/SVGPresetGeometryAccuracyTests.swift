@@ -50,6 +50,14 @@ struct SVGPresetGeometryAccuracyTests {
         let customPts = try parsePolygonPoints(customSVG)
         #expect(customSVG != svg)
         #expect(customPts.allSatisfy { $0.0 >= 100 - 1e-6 && $0.0 <= 1100 + 1e-6 && $0.1 >= 200 - 1e-6 && $0.1 <= 1000 + 1e-6 })
+
+        // ECMA-376 maxAdj1 = 2 * a2 allows adj1 > 50_000 (e.g. adj2=40_000, adj1=80_000 -> flush shaft with x6 == x + w, y6 == y + h).
+        let flushAdj = makeAdjustments([("adj1", "val 80000"), ("adj2", "val 40000"), ("adj3", "val 20000")])
+        let flushSVG = SVGPresetGeometry.render("leftUpArrow", adjustments: flushAdj, frame: (100, 200, 1000, 800), fill: "#112233", stroke: "")
+        let flushPts = try parsePolygonPoints(flushSVG)
+        // Outer bottom-right corner (x6, y6) must reach (1100, 1000) without being clipped to 50_000.
+        #expect(flushPts.contains { abs($0.0 - 1100) < 1e-6 && abs($0.1 - 1000) < 1e-6 })
+        #expect(flushPts.allSatisfy { $0.0 >= 100 - 1e-6 && $0.0 <= 1100 + 1e-6 && $0.1 >= 200 - 1e-6 && $0.1 <= 1000 + 1e-6 })
     }
 
     @Test func pieWedgeFillsFullBoundingBoxQuarterEllipse() throws {
@@ -98,5 +106,30 @@ struct SVGPresetGeometryAccuracyTests {
         // Default blockArc: 180..0 deg -> 2 outer + 2 inner arcs.
         let defaultBlockD = try parsePathD(SVGPresetGeometry.render("blockArc", adjustments: nil, frame: (0, 0, 200, 100), fill: "#0000AA", stroke: ""))
         #expect(defaultBlockD.components(separatedBy: " A").dropFirst().count == 4)
+
+        // Solid-center blockArc (adj3 = 50_000 -> irx == 0) collapses cleanly to pie center without zero-radius arcs.
+        let solidBlockAdj = makeAdjustments([("adj1", "val 10800000"), ("adj2", "val 0"), ("adj3", "val 50000")])
+        let solidBlockD = try parsePathD(SVGPresetGeometry.render("blockArc", adjustments: solidBlockAdj, frame: (0, 0, 200, 100), fill: "#0000AA", stroke: ""))
+        #expect(solidBlockD.hasPrefix("M100 50 L0 50 A100 50 0 0 1 "))
+        #expect(solidBlockD.components(separatedBy: " A").dropFirst().count == 2)
+
+        // End-to-end Presentation.renderSVG smoke check for pieWedge + leftUpArrow.
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let spTree = try #require(slide.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree"))
+        let wedge = try XML.parse(Data("""
+        <p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:nvSpPr><p:cNvPr id="80" name="Wedge"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+          <p:spPr>
+            <a:xfrm><a:off x="100000" y="200000"/><a:ext cx="400000" cy="300000"/></a:xfrm>
+            <a:prstGeom prst="pieWedge"><a:avLst/></a:prstGeom>
+            <a:solidFill><a:srgbClr val="115599"/></a:solidFill>
+          </p:spPr>
+        </p:sp>
+        """.utf8))
+        spTree.appendElement(wedge)
+        slide.part.markDirty()
+        let rendered = try deck.renderSVG(slideAt: 0)
+        #expect(rendered.contains("M100000 500000 A400000 300000 0 0 1 500000 200000 L500000 500000 Z"))
     }
 }

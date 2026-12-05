@@ -56,7 +56,26 @@ struct BackgroundRefAlphaTests {
         let transparentSVG = try deck.renderSVG(slideAt: 0)
         #expect(transparentSVG.contains("fill=\"rgba(0,0,0,0.0)\""))
 
-        // 4. Malformed or cyclic phClr bgRef fails closed to .none.
+        // 4. Multi-phClr gradient leaves slide and theme DOMs unmutated.
+        try setBgFillStyle(deck, """
+        <a:gradFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:gsLst>
+            <a:gs pos="0"><a:schemeClr val="phClr"><a:tint val="50000"/></a:schemeClr></a:gs>
+            <a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="50000"/></a:schemeClr></a:gs>
+          </a:gsLst>
+          <a:lin ang="0"/>
+        </a:gradFill>
+        """)
+        try setBackground(slide, "<p:bg xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><p:bgRef idx=\"1001\"><a:srgbClr val=\"808080\"><a:alpha val=\"50000\"/></a:srgbClr></p:bgRef></p:bg>")
+        let themeBefore = try XML.document(deck.theme.part.dom())
+        let slideBefore = try XML.document(slide.part.dom())
+        let multiSVG = try deck.renderSVG(slideAt: 0)
+        #expect(multiSVG.contains("rgba(191,191,191,0.5)") || multiSVG.contains("rgba(192,192,192,0.5)"))
+        #expect(multiSVG.contains("rgba(92,92,92,0.5)"))
+        #expect(try XML.document(deck.theme.part.dom()) == themeBefore)
+        #expect(try XML.document(slide.part.dom()) == slideBefore)
+
+        // 5. Malformed or cyclic phClr bgRef fails closed to .none.
         try setBackground(slide, "<p:bg xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><p:bgRef idx=\"1001\"><a:srgbClr val=\"BAD\"/></p:bgRef></p:bg>")
         #expect(slide.effectiveBackground == .none)
         try setBackground(slide, "<p:bg xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><p:bgRef idx=\"1001\"><a:schemeClr val=\"phClr\"/></p:bgRef></p:bg>")
