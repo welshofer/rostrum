@@ -211,9 +211,11 @@ public final class ShapeCollection: Sequence {
         let minSide = Swift.min(frame.width.rawValue, frame.height.rawValue)
         if minSide > 0, let avLst = spPr.firstChild(named: "a:prstGeom")?.firstChild(named: "a:avLst") {
             // roundRect adj is the corner radius as a fraction (×100000) of the
-            // shorter side, capped at 50% (a pill).
-            let adj = Swift.max(0, Swift.min(50_000,
-                Int((Double(cornerRadius.rawValue) / Double(minSide) * 100_000).rounded())))
+            // shorter side, capped at 50% (a pill). Clamp in Double before Int
+            // conversion so extreme cornerRadius values cannot trap.
+            let rawRatio = Double(cornerRadius.rawValue) / Double(minSide) * 100_000
+            let clamped = rawRatio.isFinite ? Swift.max(0.0, Swift.min(50_000.0, rawRatio)) : (rawRatio > 0 ? 50_000.0 : 0.0)
+            let adj = Int(clamped.rounded())
             avLst.appendElement(XML.Element("a:gd", attributes: [("name", "adj"), ("fmla", "val \(adj)")]))
         }
         spPr.appendElement(try fill.fillElement(embeddingInto: part, package: package))
@@ -259,9 +261,11 @@ public final class ShapeCollection: Sequence {
         cxnSp.appendElement(nvCxnSpPr)
 
         let minX = Swift.min(start.x.rawValue, end.x.rawValue)
+        let maxX = Swift.max(start.x.rawValue, end.x.rawValue)
         let minY = Swift.min(start.y.rawValue, end.y.rawValue)
-        let width = Swift.abs(end.x.rawValue - start.x.rawValue)
-        let height = Swift.abs(end.y.rawValue - start.y.rawValue)
+        let maxY = Swift.max(start.y.rawValue, end.y.rawValue)
+        let width = Int(Swift.min(UInt(Int.max), UInt(bitPattern: maxX &- minX)))
+        let height = Int(Swift.min(UInt(Int.max), UInt(bitPattern: maxY &- minY)))
         var xfrmAttrs: [(String, String)] = []
         if end.x.rawValue < start.x.rawValue { xfrmAttrs.append(("flipH", "1")) }
         if end.y.rawValue < start.y.rawValue { xfrmAttrs.append(("flipV", "1")) }
@@ -479,12 +483,12 @@ public class Shape {
         get { explicitFrame ?? Rect(x: .zero, y: .zero, width: .zero, height: .zero) }
         set {
             guard let xfrm = ShapeTransform.mutableElement(of: element) else { return }
-            let off = xfrm.getOrAddChild("a:off", beforeAnyOf: ["a:ext"])
+            let off = xfrm.getOrAddChild("a:off", beforeAnyOf: ["a:ext", "a:chOff", "a:chExt"])
             off[attribute: "x"] = String(newValue.x.rawValue)
             off[attribute: "y"] = String(newValue.y.rawValue)
-            let ext = xfrm.getOrAddChild("a:ext")
-            ext[attribute: "cx"] = String(newValue.width.rawValue)
-            ext[attribute: "cy"] = String(newValue.height.rawValue)
+            let ext = xfrm.getOrAddChild("a:ext", beforeAnyOf: ["a:chOff", "a:chExt"])
+            ext[attribute: "cx"] = String(Swift.max(0, newValue.width.rawValue))
+            ext[attribute: "cy"] = String(Swift.max(0, newValue.height.rawValue))
             part.markDirty()
         }
     }
@@ -494,7 +498,21 @@ public class Shape {
         get { ShapeTransform.rotation(of: element) }
         set {
             guard let xfrm = ShapeTransform.mutableElement(of: element) else { return }
-            xfrm[attribute: "rot"] = newValue == 0 ? nil : String(Int((newValue * 60_000).rounded()))
+            guard newValue.isFinite else {
+                xfrm[attribute: "rot"] = nil
+                part.markDirty()
+                return
+            }
+            let scaled = (newValue * 60_000).rounded()
+            let angle: Int
+            if !scaled.isFinite || scaled > Double(Int32.max) || scaled < Double(Int32.min) {
+                let wrapped = newValue.truncatingRemainder(dividingBy: 360)
+                let wrappedScaled = (wrapped * 60_000).rounded()
+                angle = wrappedScaled.isFinite ? Int(wrappedScaled) : 0
+            } else {
+                angle = Int(scaled)
+            }
+            xfrm[attribute: "rot"] = angle == 0 ? nil : String(angle)
             part.markDirty()
         }
     }
@@ -514,10 +532,12 @@ public class Shape {
             throw RostrumError.packageInvalid("\(element.name) has no p:spPr to fill")
         }
         let fillElement = try fill.fillElement(embeddingInto: part, package: package)
-        let spPr = mutableSpPr ?? element.getOrAddChild("p:grpSpPr")
+        guard let spPr = mutableSpPr ?? ShapeTransform.mutableGroupProperties(of: element) else {
+            throw RostrumError.packageInvalid("\(element.name) has no properties container to fill")
+        }
         for name in Fill.choiceNames { spPr.removeChildren(named: name) }
         spPr.insertChild(fillElement,
-                         beforeAnyOf: ["a:ln", "a:effectLst", "a:sp3d", "a:extLst"])
+                         beforeAnyOf: ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"])
         part.markDirty()
     }
 
@@ -525,7 +545,7 @@ public class Shape {
     public func setLine(_ line: Line?) {
         guard let spPr = mutableSpPr else { return }
         spPr.removeChildren(named: "a:ln")
-        spPr.insertChild(Line.makeElement(line), beforeAnyOf: ["a:effectLst", "a:sp3d", "a:extLst"])
+        spPr.insertChild(Line.makeElement(line), beforeAnyOf: ["a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"])
         part.markDirty()
     }
 
@@ -534,6 +554,7 @@ public class Shape {
     public func enableSoftShadow() {
         guard let spPr = mutableSpPr else { return }
         spPr.removeChildren(named: "a:effectLst")
+        spPr.removeChildren(named: "a:effectDag")
         let effectLst = XML.Element("a:effectLst")
         let shadow = XML.Element("a:outerShdw", attributes: [
             ("blurRad", "254000"), ("dist", "50800"), ("dir", "2700000"),
@@ -541,7 +562,7 @@ public class Shape {
         ])
         shadow.appendElement(Color.black.srgbElement(alpha: 0.35))
         effectLst.appendElement(shadow)
-        spPr.insertChild(effectLst, beforeAnyOf: ["a:sp3d", "a:extLst"])
+        spPr.insertChild(effectLst, beforeAnyOf: ["a:scene3d", "a:sp3d", "a:extLst"])
         part.markDirty()
     }
 

@@ -29,6 +29,20 @@ enum ShapeTransform {
         }
     }
 
+    private static let shapePropertyFollowers = ["p:style", "p:txBody", "p:extLst"]
+    private static let groupPropertyFollowers = [
+        "p:sp", "p:grpSp", "p:graphicFrame", "p:cxnSp", "p:pic", "p:contentPart", "p:extLst",
+    ]
+    private static let groupTransformFollowers = [
+        "a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill",
+        "a:effectLst", "a:effectDag", "a:scene3d", "a:extLst",
+    ]
+    private static let shapeTransformFollowers = [
+        "a:custGeom", "a:prstGeom",
+        "a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill",
+        "a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst",
+    ]
+
     /// Get-or-create the transform in schema position, for setters.
     ///
     /// Returns nil for element kinds with no legal home for one: we refuse to
@@ -37,15 +51,13 @@ enum ShapeTransform {
     static func mutableElement(of e: XML.Element) -> XML.Element? {
         switch e.name {
         case "p:graphicFrame":
-            return e.getOrAddChild("p:xfrm", beforeAnyOf: ["a:graphic"])
+            return e.getOrAddChild("p:xfrm", beforeAnyOf: ["a:graphic", "p:extLst"])
         case "p:grpSp":
-            return e.getOrAddChild(
-                "p:grpSpPr",
-                beforeAnyOf: ["p:sp", "p:grpSp", "p:graphicFrame", "p:cxnSp", "p:pic", "p:extLst"]
-            ).getOrAddChild("a:xfrm")
+            return e.getOrAddChild("p:grpSpPr", beforeAnyOf: groupPropertyFollowers)
+                .getOrAddChild("a:xfrm", beforeAnyOf: groupTransformFollowers)
         case "p:sp", "p:pic", "p:cxnSp":
-            return e.getOrAddChild("p:spPr", beforeAnyOf: ["p:style", "p:txBody"])
-                .getOrAddChild("a:xfrm", beforeAnyOf: ["a:custGeom", "a:prstGeom"])
+            return e.getOrAddChild("p:spPr", beforeAnyOf: shapePropertyFollowers)
+                .getOrAddChild("a:xfrm", beforeAnyOf: shapeTransformFollowers)
         default:
             return nil
         }
@@ -56,10 +68,17 @@ enum ShapeTransform {
     static func mutableShapeProperties(of e: XML.Element) -> XML.Element? {
         switch e.name {
         case "p:sp", "p:pic", "p:cxnSp":
-            return e.getOrAddChild("p:spPr", beforeAnyOf: ["p:style", "p:txBody"])
+            return e.getOrAddChild("p:spPr", beforeAnyOf: shapePropertyFollowers)
         default:
             return nil
         }
+    }
+
+    /// The `p:grpSpPr` a group shape carries, created in schema position before
+    /// child shapes and `p:extLst`.
+    static func mutableGroupProperties(of e: XML.Element) -> XML.Element? {
+        guard e.name == "p:grpSp" else { return nil }
+        return e.getOrAddChild("p:grpSpPr", beforeAnyOf: groupPropertyFollowers)
     }
 
     /// The rectangle described by an `a:off`/`a:ext` pair, or nil when either
