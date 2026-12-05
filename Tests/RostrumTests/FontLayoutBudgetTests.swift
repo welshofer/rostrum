@@ -101,4 +101,66 @@ import Testing
         #expect(parsed.diagnostics.contains("Malformed or unsupported GSUB Latin layout table"))
         #expect(parsed.ligatureLookups.isEmpty)
     }
+
+    private func pairPosFormat1GPOS(firstGlyphs: [Int], pairs: [(second: Int, advance: Int)]) -> [UInt8] {
+        let u16 = TestFont.be16
+        let s16: (Int) -> [UInt8] = { TestFont.be16(Int(UInt16(bitPattern: Int16($0)))) }
+        var bytes: [UInt8] = []
+        // Header (10) + ScriptList (20) + FeatureList (14) + LookupList (at 44)
+        bytes += u16(1) + u16(0) + u16(10) + u16(30) + u16(44)
+        // ScriptList at 10 (20 bytes): "latn"
+        bytes += u16(1) + Array("latn".utf8) + u16(8)
+        bytes += u16(4) + u16(0)
+        bytes += u16(0) + u16(65535) + u16(1) + u16(0)
+        // FeatureList at 30 (14 bytes): "kern" -> lookup 0
+        bytes += u16(1) + Array("kern".utf8) + u16(8)
+        bytes += u16(0) + u16(1) + u16(0)
+        // LookupList at 44: 1 lookup at +4 -> Type 2, flag 0, 1 subtable at +8
+        bytes += u16(1) + u16(4)
+        bytes += u16(2) + u16(0) + u16(1) + u16(8)
+        // Subtable (PairPosFormat1): format=1, covOffset, v1=4 (xAdvance), v2=0, pairSetCount
+        let covOffset = 10 + 2 * firstGlyphs.count
+        let covSize = 4 + 2 * firstGlyphs.count
+        let setOffset = covOffset + covSize
+        bytes += u16(1) + u16(covOffset) + u16(4) + u16(0) + u16(firstGlyphs.count)
+        for _ in firstGlyphs { bytes += u16(setOffset) }
+        // Coverage Format 1
+        bytes += u16(1) + u16(firstGlyphs.count)
+        for g in firstGlyphs { bytes += u16(g) }
+        // Shared PairSet: count + (secondGlyph, xAdvance) records
+        bytes += u16(pairs.count)
+        for p in pairs { bytes += u16(p.second) + s16(p.advance) }
+        return bytes
+    }
+
+    @Test func pairPosFormat1RequiresSortedSecondGlyphsAndSupportsBinarySearch() throws {
+        // Unsorted secondGlyphs must be refused as malformed GPOS.
+        let unsorted = pairPosFormat1GPOS(firstGlyphs: [1], pairs: [(20, -40), (10, -50)])
+        let parsedUnsorted = FontLayoutTables(tables: ["GPOS": unsorted])
+        #expect(parsedUnsorted.diagnostics.contains("Malformed or unsupported GPOS Latin layout table"))
+        #expect(parsedUnsorted.pairLookups.isEmpty)
+
+        // Duplicate secondGlyphs must also be refused.
+        let duplicate = pairPosFormat1GPOS(firstGlyphs: [1], pairs: [(10, -40), (10, -50)])
+        let parsedDup = FontLayoutTables(tables: ["GPOS": duplicate])
+        #expect(parsedDup.diagnostics.contains("Malformed or unsupported GPOS Latin layout table"))
+        #expect(parsedDup.pairLookups.isEmpty)
+
+        // Large sorted PairSet aliased across two first glyphs resolves hits and misses accurately.
+        let count = 4096
+        let pairs: [(Int, Int)] = (1...count).map { g in
+            let adv = g == 1 ? -10 : (g == 2048 ? -20 : (g == count ? -30 : -5))
+            return (g, adv)
+        }
+        let sorted = pairPosFormat1GPOS(firstGlyphs: [1, 2], pairs: pairs)
+        let parsedSorted = FontLayoutTables(tables: ["GPOS": sorted])
+        #expect(parsedSorted.diagnostics.isEmpty)
+        let table = try #require(parsedSorted.pairLookups.first?.content.first)
+        #expect(try table.pair(1, 1)?.first.advance == -10)
+        #expect(try table.pair(1, 2048)?.first.advance == -20)
+        #expect(try table.pair(2, count)?.first.advance == -30)
+        #expect(try table.pair(1, 0) == nil)
+        #expect(try table.pair(1, count + 1) == nil)
+        #expect(try table.pair(3, 1) == nil)
+    }
 }

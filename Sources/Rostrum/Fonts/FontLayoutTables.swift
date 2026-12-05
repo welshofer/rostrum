@@ -42,10 +42,15 @@ struct FontLayoutTables: Sendable {
             if format == 1 {
                 let set = offset + (try reader.u16(offset + 10 + 2 * index))
                 let count = try reader.u16(set)
+                let stride = 2 + size1 + size2
+                var low = 0, high = count
                 var found: Int?
-                for i in 0..<count {
-                    let p = set + 2 + i * (2 + size1 + size2)
-                    if try reader.u16(p) == right { found = p + 2; break }
+                while low < high {
+                    let mid = low + (high - low) / 2
+                    let p = set + 2 + mid * stride
+                    let glyph = try reader.u16(p)
+                    if glyph == right { found = p + 2; break }
+                    if glyph < right { low = mid + 1 } else { high = mid }
                 }
                 guard let found else { return nil }
                 record = found
@@ -124,15 +129,6 @@ struct FontLayoutTables: Sendable {
             catch is BudgetExceeded { diagnostics.append("GDEF layout expansion exceeds the parsing budget") }
             catch { diagnostics.append("Malformed or unsupported GDEF table") }
         }
-        if let bytes = tables["kern"] {
-            var budget = Budget(bytes: bytes.count)
-            do { try readKern(SFNTReader(bytes: bytes), budget: &budget) }
-            catch is BudgetExceeded {
-                legacyPairs = [:]
-                diagnostics.append("kern layout expansion exceeds the parsing budget")
-            }
-            catch { diagnostics.append("Malformed or unsupported kern table") }
-        }
         for tag in ["GSUB", "GPOS"] {
             guard let bytes = tables[tag] else { continue }
             var budget = Budget(bytes: bytes.count)
@@ -144,6 +140,18 @@ struct FontLayoutTables: Sendable {
             catch {
                 if tag == "GSUB" { ligatureLookups = [] } else { pairLookups = []; markLookups = [] }
                 diagnostics.append("Malformed or unsupported \(tag) Latin layout table")
+            }
+        }
+        if pairLookups.isEmpty, let bytes = tables["kern"] {
+            var budget = Budget(bytes: bytes.count)
+            do { try readKern(SFNTReader(bytes: bytes), budget: &budget) }
+            catch is BudgetExceeded {
+                legacyPairs = [:]
+                diagnostics.append("kern layout expansion exceeds the parsing budget")
+            }
+            catch {
+                legacyPairs = [:]
+                diagnostics.append("Malformed or unsupported kern table")
             }
         }
         if let bytes = tables["GSUB"] {
@@ -351,12 +359,21 @@ struct FontLayoutTables: Sendable {
                         let count = try r.u16(sub + 8)
                         try budget.consume(count)
                         guard coverage.values.allSatisfy({ $0 < count }) else { throw corrupt() }
+                        let stride = 2 + 2 * (v1.nonzeroBitCount + v2.nonzeroBitCount)
+                        var validatedSets: Set<Int> = []
                         for j in 0..<count {
                             let set = sub + (try r.u16(sub + 10 + 2 * j))
                             let pairs = try r.u16(set)
                             try budget.consume(pairs)
-                            guard set + 2 + pairs * (2 + 2 * (v1.nonzeroBitCount + v2.nonzeroBitCount)) <= r.count
-                            else { throw corrupt() }
+                            guard set + 2 + pairs * stride <= r.count else { throw corrupt() }
+                            if validatedSets.insert(set).inserted {
+                                var previous = -1
+                                for k in 0..<pairs {
+                                    let secondGlyph = try r.u16(set + 2 + k * stride)
+                                    guard secondGlyph > previous else { throw corrupt() }
+                                    previous = secondGlyph
+                                }
+                            }
                         }
                     }
                     if (v1 | v2) & 3 != 0 {
