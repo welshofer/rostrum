@@ -532,32 +532,54 @@ enum SVGPresetGeometry {
                     + "<line x1=\"\(n(cx - irx * 0.707))\" y1=\"\(n(cy - iry * 0.707))\" x2=\"\(n(cx + irx * 0.707))\" y2=\"\(n(cy + iry * 0.707))\" stroke=\"\(fill == "none" ? "#000000" : fill)\" stroke-width=\"\(n(sw))\"/>"
             }
             return path(d, evenOdd: true)
-        case "pie", "pieWedge", "chord", "blockArc":
+        case "pieWedge":
+            guard w > 0, h > 0 else { return boxFallback(ix, iy, iw, ih, fill: fill, stroke: stroke) }
+            return path("M\(n(x)) \(n(y + h)) A\(n(w)) \(n(h)) 0 0 1 \(n(x + w)) \(n(y)) L\(n(x + w)) \(n(y + h)) Z")
+        case "pie", "chord", "blockArc":
             let rx = w / 2, ry = h / 2, cx = x + rx, cy = y + ry
             guard rx > 0, ry > 0 else { return boxFallback(ix, iy, iw, ih, fill: fill, stroke: stroke) }
-            let defaultStart = preset == "pieWedge" ? 10_800_000.0 : (preset == "blockArc" ? 10_800_000.0 : 0.0)
-            let defaultEnd = preset == "pieWedge" ? 16_200_000.0 : (preset == "blockArc" ? 0.0 : 16_200_000.0)
+            let defaultStart = preset == "blockArc" ? 10_800_000.0 : 0.0
+            let defaultEnd = preset == "blockArc" ? 0.0 : 16_200_000.0
             let stAng = angleAdjustment("adj1", fallback: defaultStart, in: adjustments)
             let endAng = angleAdjustment("adj2", fallback: defaultEnd, in: adjustments)
             var swAng = endAng - stAng
             if swAng <= 0 { swAng += 21_600_000 }
             func ptOn(_ rrx: Double, _ rry: Double, _ ang: Double) -> (Double, Double) {
                 let rad = ang * .pi / 10_800_000
-                let phi = atan2(sin(rad) / max(1, rry), cos(rad) / max(1, rrx))
-                return (cx + rrx * cos(phi), cy + rry * sin(phi))
+                let s = sin(rad), c = cos(rad)
+                let cleanS = abs(s) < 1e-12 ? 0 : s
+                let cleanC = abs(c) < 1e-12 ? 0 : c
+                let phi = atan2(cleanS / rry, cleanC / rrx)
+                let px = cx + rrx * cos(phi), py = cy + rry * sin(phi)
+                return (abs(px - px.rounded()) < 1e-9 ? px.rounded() : px,
+                        abs(py - py.rounded()) < 1e-9 ? py.rounded() : py)
             }
-            let p1 = ptOn(rx, ry, stAng), p2 = ptOn(rx, ry, endAng)
-            let largeArc = swAng > 10_800_000 ? 1 : 0
+            func arcChain(_ rrx: Double, _ rry: Double, from start: Double, sweep: Double, clockwise: Bool) -> String {
+                let steps = max(1, min(4, Int(ceil(abs(sweep) / 5_400_000))))
+                let stepSw = (clockwise ? sweep : -sweep) / Double(steps)
+                let sweepFlag = clockwise ? 1 : 0
+                var segments = ""
+                for step in 1...steps {
+                    let pt = ptOn(rrx, rry, start + stepSw * Double(step))
+                    segments += " A\(n(rrx)) \(n(rry)) 0 0 \(sweepFlag) \(n(pt.0)) \(n(pt.1))"
+                }
+                return segments
+            }
+            let p1 = ptOn(rx, ry, stAng)
+            let outerArcs = arcChain(rx, ry, from: stAng, sweep: swAng, clockwise: true)
             if preset == "chord" {
-                return path("M\(n(p1.0)) \(n(p1.1)) A\(n(rx)) \(n(ry)) 0 \(largeArc) 1 \(n(p2.0)) \(n(p2.1)) Z")
+                return path("M\(n(p1.0)) \(n(p1.1))\(outerArcs) Z")
             } else if preset == "blockArc" {
                 let thick = adj("adj3", 25_000, max: 50_000) / 100_000
-                let irx = max(1, rx * (1 - 2 * thick)), iry = max(1, ry * (1 - 2 * thick))
-                let ip1 = ptOn(irx, iry, stAng), ip2 = ptOn(irx, iry, endAng)
-                return path("M\(n(p1.0)) \(n(p1.1)) A\(n(rx)) \(n(ry)) 0 \(largeArc) 1 \(n(p2.0)) \(n(p2.1))"
-                    + " L\(n(ip2.0)) \(n(ip2.1)) A\(n(irx)) \(n(iry)) 0 \(largeArc) 0 \(n(ip1.0)) \(n(ip1.1)) Z")
+                let irx = rx * (1 - 2 * thick), iry = ry * (1 - 2 * thick)
+                if irx <= 0 || iry <= 0 {
+                    return path("M\(n(cx)) \(n(cy)) L\(n(p1.0)) \(n(p1.1))\(outerArcs) Z")
+                }
+                let ip2 = ptOn(irx, iry, stAng + swAng)
+                let innerArcs = arcChain(irx, iry, from: stAng + swAng, sweep: swAng, clockwise: false)
+                return path("M\(n(p1.0)) \(n(p1.1))\(outerArcs) L\(n(ip2.0)) \(n(ip2.1))\(innerArcs) Z")
             } else {
-                return path("M\(n(cx)) \(n(cy)) L\(n(p1.0)) \(n(p1.1)) A\(n(rx)) \(n(ry)) 0 \(largeArc) 1 \(n(p2.0)) \(n(p2.1)) Z")
+                return path("M\(n(cx)) \(n(cy)) L\(n(p1.0)) \(n(p1.1))\(outerArcs) Z")
             }
         case "heart":
             let cx = x + w / 2
@@ -675,12 +697,20 @@ enum SVGPresetGeometry {
                 ])
             }
             if preset == "leftUpArrow" {
+                let a2 = adj("adj2", 25_000, max: 50_000)
+                let a1 = adj("adj1", 25_000, max: min(50_000, 2 * a2))
+                let maxA3 = ss > 0 ? max(0, min(100_000 * w / ss - 2 * a2, 100_000 * h / ss - 2 * a2)) : 0
+                let a3 = adj("adj3", 25_000, max: maxA3)
+                let dx1 = ss * a3 / 100_000
+                let dy2 = ss * a2 / 100_000
+                let dy1 = ss * a1 / 200_000
+                let x1 = dx1
+                let x4 = w - 2 * dy2, x5 = w - dy2, x3 = x5 - dy1, x6 = x5 + dy1
+                let y2 = dx1
+                let y4 = h - 2 * dy2, y5 = h - dy2, y3 = y5 - dy1, y6 = y5 + dy1
                 return polygon([
-                    (head, 0), (2 * head, head), (head + shaft / 2, head),
-                    (head + shaft / 2, h - head - shaft / 2), (w - head, h - head - shaft / 2),
-                    (w - head, h - 2 * head), (w, h - head), (w - head, h),
-                    (w - head, h - head + shaft / 2), (head - shaft / 2, h - head + shaft / 2),
-                    (head - shaft / 2, head), (0, head),
+                    (0, y5), (x1, y4), (x1, y3), (x3, y3), (x3, y2), (x4, y2),
+                    (x5, 0), (w, y2), (x6, y2), (x6, y6), (x1, y6), (x1, h),
                 ])
             }
             return polygon([
