@@ -33,13 +33,15 @@ public actor DeckCardIndex {
     private struct InFlightEntry {
         let id: UInt64
         let cacheGeneration: UInt64
-        let task: Task<DeckCard?, Never>
-        var waiters: Int
+        let task: Task<Void, Never>
+        var pendingCallers: Set<UInt64>
+        var callers: [(id: UInt64, continuation: CheckedContinuation<DeckCard?, Never>)]
     }
 
     private var memory: [String: DeckCard] = [:]
     private var inFlight: [String: InFlightEntry] = [:]
     private var nextTaskID: UInt64 = 0
+    private var nextCallerID: UInt64 = 0
     private var cacheGeneration: UInt64 = 0
     private let directory: URL
     private let fileManager: FileManager
@@ -75,11 +77,14 @@ public actor DeckCardIndex {
         if let cached = memory[key] { return cached }
         if Task.isCancelled { return nil }
 
-        let entry: InFlightEntry
+        let callerID = nextCallerID
+        nextCallerID &+= 1
+
+        let entryID: UInt64
         if var existing = inFlight[key] {
-            existing.waiters += 1
+            existing.pendingCallers.insert(callerID)
             inFlight[key] = existing
-            entry = existing
+            entryID = existing.id
         } else {
             let taskID = nextTaskID
             nextTaskID &+= 1
@@ -94,10 +99,10 @@ public actor DeckCardIndex {
             // Register the shared task *before* awaiting the parse gate so
             // concurrent callers for the same deck coalesce even while both
             // slots are busy.
-            let task = Task<DeckCard?, Never> {
+            let task = Task<Void, Never> {
                 guard await self.acquire() else {
-                    await self.abandonUnacquired(key: key, id: taskID)
-                    return nil
+                    self.abandonUnacquired(key: key, id: taskID)
+                    return
                 }
                 let loaded: (card: DeckCard, shouldWrite: Bool)?
                 if Task.isCancelled {
@@ -112,7 +117,7 @@ public actor DeckCardIndex {
                     loaded = nil
                 }
                 let card = loaded?.card
-                let shouldPersist = await self.finish(
+                let shouldPersist = self.finish(
                     key: key, id: taskID, cacheGeneration: gen, value: card
                 )
                 if shouldPersist, loaded?.shouldWrite == true, let card {
@@ -120,47 +125,88 @@ public actor DeckCardIndex {
                         Self.write(card, key: key, in: directory)
                     }.value
                 }
-                return card
             }
-            let created = InFlightEntry(id: taskID, cacheGeneration: gen, task: task, waiters: 1)
+            let created = InFlightEntry(
+                id: taskID, cacheGeneration: gen, task: task,
+                pendingCallers: [callerID], callers: []
+            )
             inFlight[key] = created
-            entry = created
+            entryID = taskID
         }
 
         return await withTaskCancellationHandler {
-            await entry.task.value
+            await withCheckedContinuation { continuation in
+                attachCaller(key: key, entryID: entryID, callerID: callerID, continuation: continuation)
+            }
         } onCancel: {
-            Task { await self.detachWaiter(key: key, id: entry.id) }
+            Task { await self.detachCaller(key: key, entryID: entryID, callerID: callerID) }
         }
     }
 
-    private func detachWaiter(key: String, id: UInt64) {
-        guard var entry = inFlight[key], entry.id == id else { return }
-        entry.waiters -= 1
-        if entry.waiters <= 0 {
-            inFlight[key] = nil
-            entry.task.cancel()
-        } else {
-            inFlight[key] = entry
+    private func attachCaller(key: String, entryID: UInt64, callerID: UInt64,
+                              continuation: CheckedContinuation<DeckCard?, Never>) {
+        guard var entry = inFlight[key], entry.id == entryID else {
+            continuation.resume(returning: Task.isCancelled ? nil : memory[key])
+            return
+        }
+        let wasPending = entry.pendingCallers.remove(callerID) != nil
+        if !wasPending || Task.isCancelled {
+            if entry.pendingCallers.isEmpty && entry.callers.isEmpty {
+                inFlight[key] = nil
+                entry.task.cancel()
+            } else {
+                inFlight[key] = entry
+            }
+            continuation.resume(returning: nil)
+            return
+        }
+        entry.callers.append((id: callerID, continuation: continuation))
+        inFlight[key] = entry
+    }
+
+    private func detachCaller(key: String, entryID: UInt64, callerID: UInt64) {
+        guard var entry = inFlight[key], entry.id == entryID else { return }
+        if entry.pendingCallers.remove(callerID) != nil {
+            if entry.pendingCallers.isEmpty && entry.callers.isEmpty {
+                inFlight[key] = nil
+                entry.task.cancel()
+            } else {
+                inFlight[key] = entry
+            }
+            return
+        }
+        if let index = entry.callers.firstIndex(where: { $0.id == callerID }) {
+            let caller = entry.callers.remove(at: index)
+            if entry.pendingCallers.isEmpty && entry.callers.isEmpty {
+                inFlight[key] = nil
+                entry.task.cancel()
+            } else {
+                inFlight[key] = entry
+            }
+            caller.continuation.resume(returning: nil)
         }
     }
 
     private func abandonUnacquired(key: String, id: UInt64) {
-        if inFlight[key]?.id == id {
-            inFlight[key] = nil
-        }
+        guard let entry = inFlight[key], entry.id == id else { return }
+        inFlight[key] = nil
+        entry.callers.forEach { $0.continuation.resume(returning: nil) }
     }
 
     private func finish(key: String, id: UInt64, cacheGeneration gen: UInt64, value: DeckCard?) -> Bool {
         release()
+        let entry: InFlightEntry?
         if inFlight[key]?.id == id {
-            inFlight[key] = nil
+            entry = inFlight.removeValue(forKey: key)
+        } else {
+            entry = nil
         }
-        guard self.cacheGeneration == gen, !Task.isCancelled else { return false }
-        if let value {
+        let valid = self.cacheGeneration == gen && !Task.isCancelled
+        if valid, let value {
             memory[key] = value
         }
-        return true
+        entry?.callers.forEach { $0.continuation.resume(returning: valid ? value : nil) }
+        return valid
     }
 
     // MARK: - Parse gate
@@ -229,9 +275,12 @@ public actor DeckCardIndex {
     public func removeAll() {
         cacheGeneration &+= 1
         memory.removeAll()
-        let activeTasks = inFlight.values.map(\.task)
+        let activeEntries = Array(inFlight.values)
         inFlight.removeAll()
-        activeTasks.forEach { $0.cancel() }
+        for entry in activeEntries {
+            entry.task.cancel()
+            entry.callers.forEach { $0.continuation.resume(returning: nil) }
+        }
         pendingWaiters.removeAll()
         let queued = waiting
         waiting.removeAll()
