@@ -254,6 +254,20 @@ public struct Design: Sendable, Equatable {
         }
     }
 
+    /// Precedence when multiple explicit color roles map to the same theme slot
+    /// (for example, `background` must beat alphabetically-later `surface` for `.lt1`).
+    static func rolePriority(for role: String) -> Int {
+        switch role {
+        case "background": return 3
+        case "bg", "page": return 2
+        case "surface": return 1
+        case "text": return 3
+        case "ink": return 2
+        case "foreground", "fg": return 1
+        default: return 2
+        }
+    }
+
     /// The hyperlink color to use, preferring an explicit link/blue token.
     static func linkColor(_ design: Design) -> Color? {
         let keys = design.colors.keys.sorted()
@@ -415,11 +429,23 @@ extension Presentation {
 
         var set = Set<ThemeSlot>()
         var slotColor: [ThemeSlot: Color] = [:]
+        var slotPriority: [ThemeSlot: Int] = [:]
         for key in design.colors.keys.sorted() {
-            if let slot = Design.themeSlot(forRole: key) {
-                theme.setColor(slot, design.colors[key]!)
-                set.insert(slot); slotColor[slot] = design.colors[key]!
-            }
+            guard let color = design.colors[key], let slot = Design.themeSlot(forRole: key) else { continue }
+            let priority = Design.rolePriority(for: key)
+            if let existing = slotPriority[slot], existing > priority { continue }
+            theme.setColor(slot, color)
+            set.insert(slot)
+            slotColor[slot] = color
+            slotPriority[slot] = priority
+        }
+        if let surface = design.colors["surface"],
+           slotColor[.lt1] != nil,
+           (slotPriority[.lt1] ?? 0) > Design.rolePriority(for: "surface"),
+           !set.contains(.lt2) {
+            theme.setColor(.lt2, surface)
+            set.insert(.lt2)
+            slotColor[.lt2] = surface
         }
 
         // Background & text by luminance, unless explicit roles set them.
@@ -444,14 +470,15 @@ extension Presentation {
         // text color to actually contrast with the background — picking the most
         // readable available color, with white/black as the ultimate fallback.
         let effectiveBg = slotColor[.lt1] ?? background
-        let effectiveText = slotColor[.dk1] ?? text
+        var finalText = slotColor[.dk1] ?? text
         if let bg = effectiveBg {
-            let unreadable = effectiveText.map { Design.contrastRatio($0, bg) < 4.5 } ?? true
+            let unreadable = finalText.map { Design.contrastRatio($0, bg) < 4.5 } ?? true
             if unreadable {
                 let fallbacks = [Design.parseColor("#FFFFFF"), Design.parseColor("#000000")].compactMap { $0 }
                 let candidates = pool + fallbacks
                 if let readable = candidates.max(by: { Design.contrastRatio($0, bg) < Design.contrastRatio($1, bg) }) {
                     theme.setColor(.dk1, readable); set.insert(.dk1)
+                    finalText = readable
                 }
             }
         }
@@ -461,7 +488,7 @@ extension Presentation {
         let accentSlots: [ThemeSlot] = [.accent1, .accent2, .accent3, .accent4, .accent5, .accent6]
         if accentSlots.allSatisfy({ !set.contains($0) }) {
             let source = design.palette.isEmpty ? named : design.palette
-            var used = Set([background?.hex, text?.hex].compactMap { $0 })
+            var used = Set([effectiveBg?.hex, finalText?.hex, slotColor[.dk1]?.hex].compactMap { $0 })
             var accents: [Color] = []
             for color in source {
                 if used.contains(color.hex) { continue }
