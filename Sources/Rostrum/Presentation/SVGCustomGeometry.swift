@@ -102,12 +102,24 @@ enum SVGCustomGeometry {
         var result: [Path] = [], commands = 0
         for path in list.childElements {
             guard path.name == "a:path", let shade = shades[path[attribute: "fill"] ?? "norm"] else { return nil }
-            guard path[attribute: "w"] == nil || path[attribute: "w"].flatMap(Double.init) != nil,
-                  path[attribute: "h"] == nil || path[attribute: "h"].flatMap(Double.init) != nil else { return nil }
-            let pw = path[attribute: "w"].flatMap(Double.init) ?? width
-            let ph = path[attribute: "h"].flatMap(Double.init) ?? height
-            guard pw > 0, ph > 0, pw.isFinite, ph.isFinite else { return nil }
-            let sx = width / pw, sy = height / ph
+            let explicitW: Double?
+            if let rawW = path[attribute: "w"] {
+                guard let parsed = Double(rawW), parsed.isFinite, parsed > 0 else { return nil }
+                explicitW = parsed
+            } else {
+                explicitW = nil
+            }
+            let explicitH: Double?
+            if let rawH = path[attribute: "h"] {
+                guard let parsed = Double(rawH), parsed.isFinite, parsed > 0 else { return nil }
+                explicitH = parsed
+            } else {
+                explicitH = nil
+            }
+            guard explicitW != nil || explicitH != nil || width > 0 || height > 0 else { return nil }
+            let sx = explicitW.map { width / $0 } ?? 1.0
+            let sy = explicitH.map { height / $0 } ?? 1.0
+            guard sx.isFinite, sy.isFinite else { return nil }
             var parts: [String] = [], hasPoint = false, hasClose = false
             var currentX = 0.0, currentY = 0.0, startX = 0.0, startY = 0.0
             for command in path.childElements {

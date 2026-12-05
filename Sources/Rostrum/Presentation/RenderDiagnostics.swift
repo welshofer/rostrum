@@ -76,14 +76,23 @@ final class RenderDiagnosticCollector {
         let family: String
         let format: String
     }
+    private struct FaceResolution {
+        let family: String?
+        let issues: [(FidelityIssueCode, FidelityImpact, String)]
+    }
     private var embeddedFaces: [EmbeddedFace] = []
-    private var resolvedFaces: [FontFaceKey: String] = [:]
-    private var unavailableFaces: [FontFaceKey: (FidelityIssueCode, FidelityImpact, String)] = [:]
-    func reset() { images.reset(); textAttributes.reset(); themeEffectOverrideProblem = nil; recentLocation = nil; recentIssues = []; issues = []; seen = []; omittedEffectIndices = [:]; embeddedFaces = []; resolvedFaces = [:]; unavailableFaces = [:] }
+    private var faceResolutions: [FontFaceKey: FaceResolution] = [:]
+    func reset() { images.reset(); textAttributes.reset(); themeEffectOverrideProblem = nil; recentLocation = nil; recentIssues = []; issues = []; seen = []; omittedEffectIndices = [:]; embeddedFaces = []; faceResolutions = [:] }
 
     /// Names point at renderer-owned CSS faces, so aliases use one resource and
     /// the SVG does not accidentally pick a similarly named platform font.
     func embeddedFamily(for face: FontFaceKey, fonts: FontLibrary) -> String? {
+        if let cached = faceResolutions[face] {
+            for issue in cached.issues {
+                record(issue.0, issue.1, issue.2)
+            }
+            return cached.family
+        }
         let resourceFace = fonts.previewFace(for: face) ?? face
         // Face keys are case-folded; messages use a registered font's own name,
         // or the caller's spelling of a configured fallback registered by alias.
@@ -93,46 +102,46 @@ final class RenderDiagnosticCollector {
             return names.first { $0.lowercased() == key.family } ?? key.family
         }
         let requested = name(face), resource = name(resourceFace)
+        var faceIssues: [(FidelityIssueCode, FidelityImpact, String)] = []
         if resourceFace.family != face.family {
-            record(.missingFont, .missingResource, "Requested font \(requested) is unavailable; preview uses registered \(resource). The document font is unchanged.")
+            faceIssues.append((.missingFont, .missingResource, "Requested font \(requested) is unavailable; preview uses registered \(resource). The document font is unchanged."))
         } else if resourceFace != face {
-            record(.viewerFontDependency, .approximation, "Requested style of \(requested) is unavailable; using its registered regular face with viewer style synthesis.")
+            faceIssues.append((.viewerFontDependency, .approximation, "Requested style of \(requested) is unavailable; using its registered regular face with viewer style synthesis."))
         }
-        if let existing = resolvedFaces[face] { return existing }
-        if let missing = unavailableFaces[face] { record(missing.0, missing.1, missing.2); return nil }
-        func unavailable(_ code: FidelityIssueCode, _ impact: FidelityImpact, _ reason: String) -> String? {
-            unavailableFaces[face] = (code, impact, reason)
-            record(code, impact, reason)
-            return nil
+        func finish(_ family: String?, extra: (FidelityIssueCode, FidelityImpact, String)? = nil) -> String? {
+            if let extra { faceIssues.append(extra) }
+            faceResolutions[face] = FaceResolution(family: family, issues: faceIssues)
+            for issue in faceIssues {
+                record(issue.0, issue.1, issue.2)
+            }
+            return family
         }
         guard fonts.data(for: resourceFace) != nil else {
-            return unavailable(.viewerFontDependency, .approximation, "No embeddable registered font resource for \(requested).")
+            return finish(nil, extra: (.viewerFontDependency, .approximation, "No embeddable registered font resource for \(requested)."))
         }
         let sfntData: Data
         do {
             guard let extracted = try fonts.embeddableSFNTData(for: resourceFace) else {
-                return unavailable(.viewerFontDependency, .approximation, "No embeddable registered font resource for \(requested).")
+                return finish(nil, extra: (.viewerFontDependency, .approximation, "No embeddable registered font resource for \(requested)."))
             }
             sfntData = extracted
         } catch {
-            return unavailable(.unsupportedFontEmbedding, .approximation, "Collection-face extraction failed before embedding \(requested) in SVG.")
+            return finish(nil, extra: (.unsupportedFontEmbedding, .approximation, "Collection-face extraction failed before embedding \(requested) in SVG."))
         }
         if let restriction = EOTLite.fsType(of: sfntData), restriction & 0x0202 != 0 {
-            return unavailable(.fontEmbeddingRestricted, .missingResource, "OS/2 embedding restrictions prevent embedding \(requested) in SVG.")
+            return finish(nil, extra: (.fontEmbeddingRestricted, .missingResource, "OS/2 embedding restrictions prevent embedding \(requested) in SVG."))
         }
         guard fonts.metrics(for: resourceFace)?.hasOutlines == true else {
-            return unavailable(.unsupportedFontEmbedding, .missingResource, "Font \(requested) has metrics but no supported outline tables for SVG.")
+            return finish(nil, extra: (.unsupportedFontEmbedding, .missingResource, "Font \(requested) has metrics but no supported outline tables for SVG."))
         }
         if let shared = embeddedFaces.first(where: { $0.data == sfntData && $0.bold == resourceFace.bold && $0.italic == resourceFace.italic }) {
-            resolvedFaces[face] = shared.family
-            return shared.family
+            return finish(shared.family)
         }
         let family = "RostrumEmbeddedFace\(embeddedFaces.count + 1)"
         let signature = Array(sfntData.prefix(4))
         let format = signature == [0x4F, 0x54, 0x54, 0x4F] ? "opentype" : "truetype"
         embeddedFaces.append(EmbeddedFace(data: sfntData, encoded: fonts.encodedSource(for: resourceFace) ?? sfntData.base64EncodedString(), bold: resourceFace.bold, italic: resourceFace.italic, family: family, format: format))
-        resolvedFaces[face] = family
-        return family
+        return finish(family)
     }
 
     var fontDefinitions: String {

@@ -397,11 +397,17 @@ struct SVGRenderer {
                                  problems: inout SlideRenderProblems) -> String {
         guard let properties = node.firstChild(named: "p:spPr") else { return "" }
         let (x, y, w, h) = frame(of: properties)
-        let styled = effectiveLine(properties, reference: node.firstChild(named: "p:style")?.firstChild(named: "a:lnRef"))
+        let lnRef = node.firstChild(named: "p:style")?.firstChild(named: "a:lnRef")
+        let styled = effectiveLine(properties, reference: lnRef)
         let line = styled.firstChild(named: "a:ln")
+        if line == nil, lnRef?[attribute: "idx"] == "0" { return "" }
         if line?.firstChild(named: "a:noFill") != nil { return "" }
+        if let cmpd = line?[attribute: "cmpd"], cmpd != "sng" {
+            diagnostics.record(.unsupportedBorder, .approximation, "Compound connector strokes are approximated.")
+        }
+        let effectiveLnRef = (lnRef?[attribute: "idx"] == "0") ? nil : lnRef
         let color = colorHex(in: line?.firstChild(named: "a:solidFill"))
-            ?? colorHex(in: node.firstChild(named: "p:style")?.firstChild(named: "a:lnRef")) ?? "#000000"
+            ?? colorHex(in: effectiveLnRef) ?? "#000000"
         let width = max(1, line?.coordinate("w") ?? 12700)
         let preset = properties.firstChild(named: "a:prstGeom")?[attribute: "prst"] ?? "line"
         if !["line", "straightConnector1", "bentConnector2", "bentConnector3", "bentConnector4", "bentConnector5",
@@ -410,11 +416,12 @@ struct SVGRenderer {
                 "Preview approximates this bent or curved connector with a straight line.")
         }
         var optionalProblems: SlideRenderProblems? = problems
+        let dashAttrs = dashAttributes(line, width: width, problems: &optionalProblems)
+        if let updated = optionalProblems { problems = updated }
         let attrs = "stroke=\"\(color)\" stroke-width=\"\(width)\" fill=\"none\""
-            + dashAttributes(line, width: width, problems: &optionalProblems)
+            + dashAttrs
             + lineCapJoinAttributes(line)
             + lineEndMarkers(line, color: color, defs: &defs, problems: &problems)
-        if let updated = optionalProblems { problems = updated }
         func adjustment(_ name: String, default fallback: Double = 0.5) -> Double {
             guard let guide = properties.firstChild(named: "a:prstGeom")?.firstChild(named: "a:avLst")?
                 .children(named: "a:gd").first(where: { $0[attribute: "name"] == name }) else {
@@ -515,8 +522,19 @@ struct SVGRenderer {
         diagnoseReferencedEffects(of: sp, properties: spPr)
         let f = resolvedFrame(of: sp, spPr: spPr, ownedBy: owner)
         var out = ""
+        let custom = spPr.firstChild(named: "a:custGeom")
         let preset = spPr.firstChild(named: "a:prstGeom")
-        let prst = spPr.firstChild(named: "a:custGeom") != nil ? "rect" : preset?[attribute: "prst"] ?? "rect"
+        let prst = custom != nil ? "rect" : preset?[attribute: "prst"] ?? "rect"
+        let isNotesSlideImage = notesContext != nil && NotesPageRenderContext.placeholderType(sp) == "sldImg"
+        let resolvedCustom = (!isNotesSlideImage ? custom : nil)
+            .flatMap { SVGCustomGeometry.resolve($0, width: Double(f.2), height: Double(f.3)) }
+        let resolvedGeneratedPreset = (!isNotesSlideImage && custom == nil)
+            ? SVGPresetGeometry.definition(prst, adjustments: preset?.firstChild(named: "a:avLst"))
+                .flatMap { SVGCustomGeometry.resolve($0, width: Double(max(0, f.2)), height: Double(max(0, f.3))) }
+            : nil
+        // Custom and generated preset paths render inside `<g transform="translate(f.0 f.1)">`,
+        // so `userSpaceOnUse` gradients and image patterns must use local `(0, 0, f.2, f.3)` coordinates.
+        let paintBox = (resolvedCustom != nil || resolvedGeneratedPreset != nil) ? (0, 0, f.2, f.3) : f
         let style = sp.firstChild(named: "p:style")
         let selectedFill = effectiveFill(spPr, reference: style?.firstChild(named: "a:fillRef"), ownedBy: owner, groupFill: groupFill)
         let fill: String?
@@ -531,9 +549,9 @@ struct SVGRenderer {
                     path: location.path + "/p:style/a:fillRef", package: package)
                 diagnostics.location = location
             }
-            fill = imagePattern(blip, ownedBy: selectedFill.owner, box: f, defs: &defs, shapeRotation: shapeRotation)
+            fill = imagePattern(blip, ownedBy: selectedFill.owner, box: paintBox, defs: &defs, shapeRotation: shapeRotation)
         } else {
-            fill = paint(for: selectedFill.properties, box: f, defs: &defs, ownedBy: selectedFill.owner, shapeRotation: shapeRotation)
+            fill = paint(for: selectedFill.properties, box: paintBox, defs: &defs, ownedBy: selectedFill.owner, shapeRotation: shapeRotation)
         }
         let lineProperties = effectiveLine(spPr, reference: style?.firstChild(named: "a:lnRef"))
         let stroke = strokeAttrs(lineProperties)
@@ -551,8 +569,8 @@ struct SVGRenderer {
             let ln = lineProperties.firstChild(named: "a:ln")
             let strokeColor = ln.flatMap { colorHex(in: $0.firstChild(named: "a:solidFill")) }
                 ?? style?.firstChild(named: "a:lnRef").flatMap { colorHex(in: $0) }
-            if let custom = spPr.firstChild(named: "a:custGeom") {
-                if let paths = SVGCustomGeometry.paths(custom, width: Double(f.2), height: Double(f.3)) {
+            if custom != nil {
+                if let paths = resolvedCustom?.paths {
                     let markerAttrs = (!stroke.isEmpty && paths.contains { $0.stroke && !$0.closed })
                         ? strokeColor.map { lineEndMarkers(ln, color: $0, defs: &defs, problems: &problems) } ?? ""
                         : ""
@@ -564,6 +582,8 @@ struct SVGRenderer {
                 }
             } else if let doubleSVG = doubleShapeSVG(preset: prst, frame: f, fill: fill, lineProperties: lineProperties) {
                 out += doubleSVG
+            } else if let generated = resolvedGeneratedPreset {
+                out += SVGCustomGeometry.render(generated.paths, x: f.0, y: f.1, fill: fill ?? "none", stroke: stroke)
             } else {
                 let markerAttrs = (!stroke.isEmpty && SVGPresetGeometry.openPresets.contains(prst))
                     ? strokeColor.map { lineEndMarkers(ln, color: $0, defs: &defs, problems: &problems) } ?? ""
@@ -576,9 +596,9 @@ struct SVGRenderer {
             // A custom geometry places its text in its own `a:rect`, which may
             // be inset from the shape bounds by guide formulas.
             var customTextFrame: (Int, Int, Int, Int)?
-            if let custom = spPr.firstChild(named: "a:custGeom"), let rect = custom.firstChild(named: "a:rect"),
+            if let custom, let rect = custom.firstChild(named: "a:rect"),
                ["l", "t", "r", "b"].contains(where: { rect[attribute: $0] != $0 }) {
-                if let resolved = SVGCustomGeometry.resolve(custom, width: Double(f.2), height: Double(f.3))?.textRect,
+                if let resolved = resolvedCustom?.textRect,
                    resolved.right - resolved.left >= 1, resolved.bottom - resolved.top >= 1 {
                     customTextFrame = (coord(Double(f.0) + resolved.left.rounded()), coord(Double(f.1) + resolved.top.rounded()),
                                        coord(resolved.right - resolved.left), coord(resolved.bottom - resolved.top))
@@ -586,9 +606,20 @@ struct SVGRenderer {
                     diagnostics.record(.unsupportedGeometry, .approximation, "Custom geometry text rectangle is not resolved; using the shape bounds.")
                 }
             }
+            let fallbackTextFrame: (Int, Int, Int, Int)
+            if let generated = resolvedGeneratedPreset {
+                if let rect = generated.textRect, rect.right - rect.left >= 1, rect.bottom - rect.top >= 1 {
+                    fallbackTextFrame = (coord(Double(f.0) + rect.left.rounded()), coord(Double(f.1) + rect.top.rounded()),
+                                         coord(rect.right - rect.left), coord(rect.bottom - rect.top))
+                } else {
+                    fallbackTextFrame = f
+                }
+            } else {
+                fallbackTextFrame = SVGPresetGeometry.textFrame(prst, adjustments: preset?.firstChild(named: "a:avLst"), frame: f)
+            }
             let textFrame = ShapeTransform.rect(sp.firstChild(named: "dsp:txXfrm")).map { ($0.x.rawValue, $0.y.rawValue, $0.width.rawValue, $0.height.rawValue) }
                 ?? customTextFrame
-                ?? SVGPresetGeometry.textFrame(prst, adjustments: preset?.firstChild(named: "a:avLst"), frame: f)
+                ?? fallbackTextFrame
             let text = renderText(txBody, box: textFrame,
                                   inheriting: inheritedRunDefaults(for: sp, ownedBy: owner),
                                   fontReference: style?.firstChild(named: "a:fontRef"), respectInsets: true,
@@ -3268,10 +3299,8 @@ struct SVGRenderer {
         if gradient.firstChild(named: "a:path") != nil {
             defs += "<radialGradient id=\"\(id)\"\(SVGPaint.radialGradientAttributes(gradient))>\(stops)</radialGradient>"
         } else {
-            let degrees = Double(gradient.firstChild(named: "a:lin")?.boundedInt("ang", in: 0...21600000) ?? 0) / 60000
-            let radians = degrees * .pi / 180
-            let dx = cos(radians), dy = sin(radians)
-            defs += "<linearGradient id=\"\(id)\" x1=\"\((1 - dx) / 2)\" y1=\"\((1 - dy) / 2)\" x2=\"\((1 + dx) / 2)\" y2=\"\((1 + dy) / 2)\">\(stops)</linearGradient>"
+            let vector = SVGPaint.gradientVector(gradient.firstChild(named: "a:lin"), frame: frame)
+            defs += "<linearGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" x1=\"\(vector.0)\" y1=\"\(vector.1)\" x2=\"\(vector.2)\" y2=\"\(vector.3)\">\(stops)</linearGradient>"
         }
         return "url(#\(id))"
     }
@@ -3507,7 +3536,7 @@ struct SVGRenderer {
             // Explicitly reverse the start marker rather than relying on SVG 2
             // auto-start-reverse, which older viewers may not implement.
             let marker = start ? "<g transform=\"rotate(180 5 5)\">\(shape)</g>" : shape
-            defs += "<marker id=\"\(id)\" viewBox=\"0 0 10 10\" refX=\"\(start ? 0 : 10)\" refY=\"5\" markerWidth=\"\(markerWidth)\" markerHeight=\"\(markerHeight)\" orient=\"auto\" overflow=\"visible\">\(marker)</marker>"
+            defs += "<marker id=\"\(id)\" viewBox=\"0 0 10 10\" preserveAspectRatio=\"none\" refX=\"\(start ? 0 : 10)\" refY=\"5\" markerWidth=\"\(markerWidth)\" markerHeight=\"\(markerHeight)\" orient=\"auto\" overflow=\"visible\">\(marker)</marker>"
             attrs += " \(attribute)=\"url(#\(id))\""
         }
         return attrs
