@@ -228,22 +228,49 @@ public final class Sections: Sequence {
             .compactMap { $0[attribute: "id"].flatMap(Int.init) } ?? []
     }
 
-    private func sectionListElement(creatingIfMissing create: Bool) throws -> XML.Element? {
+    private func existingSectionListWithNamespaces() throws -> (dom: XML.Element, list: XML.Element, names: SectionNamespaces)? {
         let dom = try presentationPart.dom()
         // Most decks have no sections. Avoid indexing the growing slide list
         // just to discover that absence on every slide edit. This conservative
         // local-name check admits aliases and namespace lookalikes; every
         // potential match still goes through the complete validator below.
-        if !create {
-            let potentialExtension = dom.childElements.contains { list in
-                list.name.split(separator: ":").last == "extLst"
-                    && list.childElements.contains { ext in
-                        ext.name.split(separator: ":").last == "ext"
-                            && ext[attribute: "uri"] == SectionExt.uri
-                    }
-            }
-            guard potentialExtension else { return nil }
+        let potentialExtension = dom.childElements.contains { list in
+            list.name.split(separator: ":").last == "extLst"
+                && list.childElements.contains { ext in
+                    ext.name.split(separator: ":").last == "ext"
+                        && ext[attribute: "uri"] == SectionExt.uri
+                }
         }
+        guard potentialExtension else { return nil }
+        let names = SectionNamespaces(dom)
+        let extLists = names.children(dom, "extLst", namespace: MinimalTemplate.nsP)
+        let extensions = extLists.flatMap { names.children($0, "ext", namespace: MinimalTemplate.nsP) }
+            .filter { $0[attribute: "uri"] == SectionExt.uri }
+        guard extensions.count <= 1 else {
+            throw RostrumError.packageInvalid("multiple section extensions cannot be maintained")
+        }
+        guard let existing = extensions.first else { return nil }
+        let lists = names.children(existing, "sectionLst")
+        guard lists.count <= 1 else {
+            throw RostrumError.packageInvalid("multiple section lists cannot be maintained")
+        }
+        if let list = lists.first {
+            try validateStructure(list, names: names)
+            return (dom, list, names)
+        }
+        // A section URI with misspelled/undeclared vocabulary is malformed,
+        // rather than sectionless: slide edits must not leave stale members.
+        guard !existing.childElements.contains(where: { $0.name.split(separator: ":").last == "sectionLst" }) else {
+            throw RostrumError.packageInvalid("section list has an invalid namespace")
+        }
+        return nil
+    }
+
+    private func sectionListElement(creatingIfMissing create: Bool) throws -> XML.Element? {
+        if !create {
+            return try existingSectionListWithNamespaces()?.list
+        }
+        let dom = try presentationPart.dom()
         let names = SectionNamespaces(dom)
         let extLists = names.children(dom, "extLst", namespace: MinimalTemplate.nsP)
         let extensions = extLists.flatMap { names.children($0, "ext", namespace: MinimalTemplate.nsP) }
@@ -267,7 +294,6 @@ public final class Sections: Sequence {
                 throw RostrumError.packageInvalid("section list has an invalid namespace")
             }
         }
-        guard create else { return nil }
         let list = XML.Element("p14:sectionLst", attributes: [("xmlns:p14", SectionExt.ns)])
         if let existing { existing.appendElement(list) }
         else {
@@ -302,8 +328,7 @@ public final class Sections: Sequence {
     }
 
     private var elements: [XML.Element] {
-        guard let list = try? sectionListElement(creatingIfMissing: false),
-              let names = try? namespaces() else { return [] }
+        guard let (_, list, names) = try? existingSectionListWithNamespaces() else { return [] }
         return names.children(list, "section")
     }
 
@@ -326,8 +351,12 @@ public final class Sections: Sequence {
     }
 
     public func makeIterator() -> AnyIterator<Section> {
-        var i = 0
-        return AnyIterator { defer { i += 1 }; return i < self.count ? (try? self[i]) : nil }
+        var iterator = elements.makeIterator()
+        return AnyIterator {
+            iterator.next().map {
+                Section(element: $0, package: self.package, presentationPart: self.presentationPart)
+            }
+        }
     }
 
     /// Replace all sections with a full partition of the deck's current slides.
@@ -591,11 +620,12 @@ extension Sections {
     /// Sectionless decks remain sectionless. Existing sections must partition
     /// the live slides; malformed references are refused before any mutation.
     func membership() throws -> Membership? {
-        guard let list = try sectionListElement(creatingIfMissing: false) else { return nil }
-        let names = try namespaces()
+        guard let (dom, list, names) = try existingSectionListWithNamespaces() else { return nil }
         let sections = names.children(list, "section")
         guard !sections.isEmpty else { return nil }
-        let liveIDs = try slideIds()
+        let liveIDs = names.children(dom, "sldIdLst", namespace: MinimalTemplate.nsP).first
+            .map { names.children($0, "sldId", namespace: MinimalTemplate.nsP) }?
+            .compactMap { $0[attribute: "id"].flatMap(Int.init) } ?? []
         guard Set(liveIDs).count == liveIDs.count else {
             throw RostrumError.packageInvalid("duplicate slide IDs prevent section maintenance")
         }
