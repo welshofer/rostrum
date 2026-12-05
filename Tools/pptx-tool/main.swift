@@ -42,6 +42,15 @@ struct CLIOptions {
 }
 
 func parseCLI(_ arguments: [String]) -> CLIOptions {
+    if arguments.count >= 2 {
+        switch arguments[1] {
+        case "--help", "-h", "help":
+            print(usageText)
+            exit(0)
+        default:
+            break
+        }
+    }
     guard arguments.count >= 2, let command = Subcommand(rawValue: arguments[1]) else {
         print(usageText)
         let detail = arguments.count < 2 ? "missing command" : "unknown command '\(arguments[1])'"
@@ -77,6 +86,13 @@ func parseCLI(_ arguments: [String]) -> CLIOptions {
             }
 
             switch name {
+            case "--help", "-h":
+                guard inlineValue == nil else {
+                    die("\(name) does not take a value")
+                }
+                print(usageText)
+                exit(0)
+
             case "--max-uncompressed":
                 guard !sawMaxUncompressed else {
                     die("--max-uncompressed specified more than once")
@@ -235,13 +251,30 @@ if options.command == .extract, let outPath = options.outputDirectory {
     exit(summary.warnings.isEmpty ? 0 : 1)
 }
 
+func emitRenderProblems(_ problems: SlideRenderProblems, slideNumber: Int?) {
+    let prefix = slideNumber.map { "pptx-tool: slide \($0) " } ?? "pptx-tool: "
+    if problems.layoutUnresolved {
+        FileHandle.standardError.write(Data("\(prefix)layoutUnresolved: Preview could not load the slide layout.\n".utf8))
+    }
+    if problems.masterUnresolved {
+        FileHandle.standardError.write(Data("\(prefix)masterUnresolved: Preview could not load the slide master.\n".utf8))
+    }
+    for message in problems.unsupportedContent {
+        FileHandle.standardError.write(Data("\(prefix)unsupportedContent: \(message)\n".utf8))
+    }
+    for issue in problems.fidelityIssues {
+        let loc = slideNumber == nil ? "\(issue.location.partURI)\(issue.location.path)" : issue.location.path
+        FileHandle.standardError.write(Data("\(prefix)\(issue.code.rawValue) \(loc): \(issue.message)\n".utf8))
+    }
+}
+
 if options.command == .render, let outPath = options.outputDirectory {
     do {
         // Register fonts embedded in the deck first so self-contained decks
         // render cleanly out of the box, while explicit --font paths still override.
         _ = deck.registerEmbeddedFonts()
         for fontPath in options.fontPaths {
-            try deck.fonts.register(contentsOf: URL(fileURLWithPath: fontPath))
+            try deck.fonts.registerAllFaces(contentsOf: URL(fileURLWithPath: fontPath))
         }
         let directory = URL(fileURLWithPath: outPath, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -251,17 +284,13 @@ if options.command == .render, let outPath = options.outputDirectory {
             let result = try notes
                 ? deck.renderNotesSVGReportingProblems(slideAt: index, strictRendering: options.strict)
                 : deck.renderSVGReportingProblems(slideAt: index, strictRendering: options.strict)
-            for issue in result.problems.fidelityIssues {
-                FileHandle.standardError.write(Data("pptx-tool: slide \(index + 1) \(issue.code.rawValue) \(issue.location.path): \(issue.message)\n".utf8))
-            }
+            emitRenderProblems(result.problems, slideNumber: index + 1)
             let url = directory.appendingPathComponent(String(format: notes ? "notes-%02d.svg" : "slide-%02d.svg", index + 1))
             try result.svg.write(to: url, atomically: true, encoding: .utf8)
             print(url.path)
         }
     } catch let error as StrictRenderingError {
-        for issue in error.problems.fidelityIssues {
-            FileHandle.standardError.write(Data("pptx-tool: \(issue.code.rawValue) \(issue.location.partURI)\(issue.location.path): \(issue.message)\n".utf8))
-        }
+        emitRenderProblems(error.problems, slideNumber: nil)
         die(error.description, code: 1)
     } catch { die("render failed: \(error)", code: 1) }
     exit(0)
@@ -299,7 +328,7 @@ let byteCount = (fileAttributes?[.size] as? NSNumber)?.uint64Value ?? 0
 field("file:", path)
 field("bytes:", String(byteCount))
 field("slides:", String(deck.slides.count))
-field("layouts:", String(deck.layouts.count))
+field("layouts:", String(deck.allLayouts.count))
 field("masters:", String(partCount(deck, "/ppt/slideMasters/")))
 field("media:", String(partCount(deck, "/ppt/media/")))
 field("charts:", String(partCount(deck, "/ppt/charts/")))

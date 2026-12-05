@@ -154,6 +154,46 @@ public final class FontLibrary {
         try register(try Data(contentsOf: url), aliases: aliases, fontIndex: fontIndex)
     }
 
+    /// Register every face contained in `data` (all faces of a `.ttc` TrueType
+    /// collection, or face 0 of a standalone `.ttf`/`.otf`), returning each
+    /// face's primary family name in collection order. Validates every face
+    /// before mutating the library so a corrupt face leaves no partial state.
+    @discardableResult
+    public func registerAllFaces(_ data: Data, aliases: [String] = []) throws -> [String] {
+        guard data.count >= 4 else {
+            return [try register(data, aliases: aliases, fontIndex: 0)]
+        }
+        let bytes = [UInt8](data.prefix(12))
+        let signature = (UInt32(bytes[0]) << 24) | (UInt32(bytes[1]) << 16) | (UInt32(bytes[2]) << 8) | UInt32(bytes[3])
+        guard signature == 0x7474_6366 else {
+            return [try register(data, aliases: aliases, fontIndex: 0)]
+        }
+        guard bytes.count >= 12 else {
+            throw RostrumError.fontCorrupt("truncated font collection header")
+        }
+        let rawCount = (UInt32(bytes[8]) << 24) | (UInt32(bytes[9]) << 16) | (UInt32(bytes[10]) << 8) | UInt32(bytes[11])
+        guard rawCount > 0, rawCount <= 1024, 12 + 4 * Int(rawCount) <= data.count else {
+            throw RostrumError.fontCorrupt("invalid font collection face count \(rawCount)")
+        }
+        let faceCount = Int(rawCount)
+        var preparedFaces: [PreparedFont] = []
+        preparedFaces.reserveCapacity(faceCount)
+        for index in 0..<faceCount {
+            let prepared = try PreparedFont(data: data, fontIndex: index)
+            guard !(prepared.metrics.familyNames + aliases).isEmpty else {
+                throw RostrumError.fontCorrupt("font has no family name; pass aliases: when registering")
+            }
+            preparedFaces.append(prepared)
+        }
+        return try preparedFaces.map { try register($0, aliases: aliases) }
+    }
+
+    /// Register every face in a font file (`.ttf`, `.otf`, or multi-face `.ttc`) from disk.
+    @discardableResult
+    public func registerAllFaces(contentsOf url: URL, aliases: [String] = []) throws -> [String] {
+        try registerAllFaces(try Data(contentsOf: url), aliases: aliases)
+    }
+
     /// Family-only compatibility lookup: regular, bold, italic, then bold-italic.
     /// This fixed preference is independent of registration order.
     public func metrics(for typeface: String) -> FontMetrics? {

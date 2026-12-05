@@ -64,6 +64,69 @@ import Testing
         let metrics = try FontMetrics(data: font)
         #expect(metrics.familyNames == ["Test Sans", "Test Family"])
     }
+
+    @Test func registerAllFacesRegistersEveryFaceInTTCAtomically() throws {
+        func u32Bytes(_ v: UInt32) -> [UInt8] {
+            [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+        }
+        func relocate(_ bytes: [UInt8], delta: Int) throws -> [UInt8] {
+            var shifted = bytes
+            let reader = SFNTReader(bytes: shifted)
+            let n = try reader.u16(4)
+            for i in 0..<n {
+                let rec = 12 + 16 * i
+                let oldOff = try reader.u32(rec + 8)
+                let newOff = UInt32(oldOff + delta)
+                shifted[rec + 8] = UInt8((newOff >> 24) & 0xFF)
+                shifted[rec + 9] = UInt8((newOff >> 16) & 0xFF)
+                shifted[rec + 10] = UInt8((newOff >> 8) & 0xFF)
+                shifted[rec + 11] = UInt8(newOff & 0xFF)
+            }
+            return shifted
+        }
+        func makeTTC(_ face0: [UInt8], _ face1: [UInt8]) throws -> Data {
+            let headerSize = 20
+            let face0Start = headerSize
+            let face1Start = face0Start + face0.count
+            let header = Array("ttcf".utf8) + u32Bytes(0x0001_0000) + u32Bytes(2)
+                + u32Bytes(UInt32(face0Start)) + u32Bytes(UInt32(face1Start))
+            return Data(header + (try relocate(face0, delta: face0Start)) + (try relocate(face1, delta: face1Start)))
+        }
+
+        let face0 = [UInt8](TestFont.standard(familyName: "TTC One"))
+        let face1 = [UInt8](TestFont.standard(familyName: "TTC Two"))
+        let ttc = try makeTTC(face0, face1)
+
+        let library = FontLibrary()
+        let registered = try library.registerAllFaces(ttc)
+        #expect(registered == ["TTC One", "TTC Two"])
+        #expect(library.metrics(for: "TTC One") != nil)
+        #expect(library.metrics(for: "TTC Two") != nil)
+
+        // Standalone single-face font still works identically.
+        let single = FontLibrary()
+        #expect(try single.registerAllFaces(TestFont.standard(familyName: "Single Face")) == ["Single Face"])
+        #expect(single.metrics(for: "Single Face") != nil)
+
+        // Atomicity: a nameless second face fails without registering face 0.
+        let badSecond = [UInt8](TestFont.standard())
+        let badTTC = try makeTTC(face0, badSecond)
+        let atomicLib = FontLibrary()
+        #expect(throws: RostrumError.self) {
+            _ = try atomicLib.registerAllFaces(badTTC)
+        }
+        #expect(atomicLib.isEmpty)
+
+        // Corrupt ttcf headers (zero faces or truncated offsets) throw RostrumError.
+        let zeroFaces = Data(Array("ttcf".utf8) + u32Bytes(0x0001_0000) + u32Bytes(0))
+        #expect(throws: RostrumError.self) {
+            _ = try atomicLib.registerAllFaces(zeroFaces)
+        }
+        let truncated = Data(Array("ttcf".utf8) + u32Bytes(0x0001_0000) + u32Bytes(4) + u32Bytes(20))
+        #expect(throws: RostrumError.self) {
+            _ = try atomicLib.registerAllFaces(truncated)
+        }
+    }
 }
 
 @Suite struct MeasuredBuildersTests {

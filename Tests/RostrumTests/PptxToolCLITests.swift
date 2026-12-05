@@ -394,6 +394,100 @@ struct PptxToolCLITests {
             #expect(unembeddedResult.stderr.contains("missingFont"))
         }
     }
+
+    private static func makeTwoFaceTTC(face0: [UInt8], face1: [UInt8]) throws -> Data {
+        func u32Bytes(_ v: UInt32) -> [UInt8] {
+            [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+        }
+        func relocate(_ bytes: [UInt8], delta: Int) throws -> [UInt8] {
+            var shifted = bytes
+            let reader = SFNTReader(bytes: shifted)
+            let n = try reader.u16(4)
+            for i in 0..<n {
+                let rec = 12 + 16 * i
+                let oldOff = try reader.u32(rec + 8)
+                let newOff = UInt32(oldOff + delta)
+                shifted[rec + 8] = UInt8((newOff >> 24) & 0xFF)
+                shifted[rec + 9] = UInt8((newOff >> 16) & 0xFF)
+                shifted[rec + 10] = UInt8((newOff >> 8) & 0xFF)
+                shifted[rec + 11] = UInt8(newOff & 0xFF)
+            }
+            return shifted
+        }
+        let headerSize = 20
+        let face0Start = headerSize
+        let face1Start = face0Start + face0.count
+        let header = Array("ttcf".utf8)
+            + u32Bytes(0x0001_0000)
+            + u32Bytes(2)
+            + u32Bytes(UInt32(face0Start))
+            + u32Bytes(UInt32(face1Start))
+        return Data(header + (try relocate(face0, delta: face0Start)) + (try relocate(face1, delta: face1Start)))
+    }
+
+    @Test func helpFlagsMultiFaceTTCAllLayoutsAndRenderProblemDiagnostics() throws {
+        try Self.withScratchDir { dir in
+            // 1. --help, -h, help, and subcommand --help/-h exit 0 with usage on stdout.
+            for helpArgs in [["--help"], ["-h"], ["help"], ["inspect", "--help"], ["render", "-h"]] {
+                let res = try Self.runCLI(helpArgs)
+                #expect(res.status == 0, "Expected exit 0 for \(helpArgs), got \(res.status): \(res.stderr)")
+                #expect(res.stdout.contains("usage: pptx-tool"))
+                #expect(res.stderr.isEmpty)
+            }
+
+            // 2. inspect reports layouts across all slide masters (deck.allLayouts.count).
+            let multi = try Presentation()
+            let other = try Presentation()
+            other.theme.majorFont = "Courier New"
+            _ = try multi.slides.importAll(from: other)
+            #expect(multi.slideMasters.count == 2)
+            #expect(multi.allLayouts.count > multi.layouts.count)
+            let multiURL = dir.appendingPathComponent("multi-master.pptx")
+            try multi.save(to: multiURL)
+            let inspected = try Self.runCLI(["inspect", multiURL.path])
+            #expect(inspected.status == 0)
+            #expect(inspected.stdout.contains("layouts:   \(multi.allLayouts.count)"))
+
+            // 3. render --font loads all faces of a .ttc collection (face 1 "DejaVu Sans").
+            let face0 = [UInt8](TestFont.standard(familyName: "TTCAlpha"))
+            let face1URL = Self.repoRoot
+                .appendingPathComponent("Tests/RostrumTests/Fixtures/Typography/DejaVuSans.ttf")
+            let face1 = [UInt8](try Data(contentsOf: face1URL))
+            let ttcURL = dir.appendingPathComponent("pair.ttc")
+            try Self.makeTwoFaceTTC(face0: face0, face1: face1).write(to: ttcURL)
+
+            let ttcDeck = try Presentation()
+            ttcDeck.theme.majorFont = "DejaVu Sans"
+            ttcDeck.theme.minorFont = "DejaVu Sans"
+            let ttcSlide = try ttcDeck.slides[0]
+            let box = try ttcSlide.shapes.addTextBox(
+                Rect(x: .inches(1), y: .inches(1), width: .inches(6), height: .inches(1)))
+            box.textFrame?.text = "Second collection face"
+            box.textFrame?.paragraphs.first?.runs.first?.fontName = "DejaVu Sans"
+            let ttcDeckURL = dir.appendingPathComponent("ttc-deck.pptx")
+            try ttcDeck.save(to: ttcDeckURL)
+
+            let ttcOut = dir.appendingPathComponent("ttc-out", isDirectory: true)
+            let ttcRender = try Self.runCLI(["render", ttcDeckURL.path, ttcOut.path, "--font", ttcURL.path, "--strict"])
+            #expect(ttcRender.status == 0, "Expected --strict render with TTC face 1 to succeed, stderr: \(ttcRender.stderr)")
+            #expect(!ttcRender.stderr.contains("missingFont"))
+            let ttcSVG = try String(contentsOf: ttcOut.appendingPathComponent("slide-01.svg"), encoding: .utf8)
+            #expect(ttcSVG.contains("@font-face"))
+
+            // 4. render reports layoutUnresolved to stderr when a slide's layout cannot be loaded.
+            let brokenLayout = try Presentation()
+            let brokenSlide = try brokenLayout.slides[0]
+            if let rel = brokenSlide.part.rels.first(ofType: RelType.slideLayout) {
+                brokenSlide.part.rels.remove(rId: rel.rId)
+            }
+            let brokenURL = dir.appendingPathComponent("broken-layout.pptx")
+            try brokenLayout.save(to: brokenURL)
+            let brokenOut = dir.appendingPathComponent("broken-out", isDirectory: true)
+            let brokenRender = try Self.runCLI(["render", brokenURL.path, brokenOut.path])
+            #expect(brokenRender.status == 0)
+            #expect(brokenRender.stderr.contains("layoutUnresolved"))
+        }
+    }
 }
 
 #endif
