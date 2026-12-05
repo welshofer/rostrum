@@ -91,4 +91,67 @@ import Testing
         #expect(a == b)
         _ = try Presentation(data: a)
     }
+
+    @Test func tableStylesAvoidsCaseCollisionOrdersTblPrBeforeTrAndClampsUpdatesBorders() throws {
+        // 1. Uppercase /ppt/TableStyles.xml must not collide case-insensitively (M1.12) on setStyleDefinition.
+        let deck = try Presentation()
+        let table = try deck.slides[0].shapes.addTable(rows: 2, columns: 2, frame: frame)
+        let upperURI = PackURI("/ppt/TableStyles.xml")
+        deck.package.addPart(
+            uri: upperURI,
+            contentType: ContentType.tableStyles,
+            blob: Data("<a:tblStyleLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"/>".utf8)
+        )
+        let customStyle = try XML.parse(Data("""
+        <a:tblStyle xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" styleId="{11111111-2222-3333-4444-555555555555}" styleName="Custom"/>
+        """.utf8))
+        try table.setStyleDefinition(customStyle)
+        let styleParts = deck.package.parts.keys.filter { $0.value.lowercased().hasPrefix("/ppt/tablestyles") }
+        #expect(styleParts.count == 2)
+        #expect(Set(styleParts.map { $0.value.lowercased() }).count == 2, "M1.12 case collision in tableStyles URI")
+        #expect(try Presentation(data: try deck.serializedData()).validate().isEmpty)
+
+        // 2. a:tblPr must insert before a:tr when a:tblGrid is absent (both styleID and table flags).
+        let gridlessDeck = try Presentation()
+        let gridless = try gridlessDeck.slides[0].shapes.addTable(rows: 1, columns: 1, frame: frame)
+        gridless.tbl.removeChildren(named: "a:tblPr")
+        gridless.tbl.removeChildren(named: "a:tblGrid")
+        gridless.styleID = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
+        let namesAfterStyle = gridless.tbl.childElements.map(\.name)
+        #expect(namesAfterStyle.first == "a:tblPr", "a:tblPr must precede a:tr")
+
+        gridless.tbl.removeChildren(named: "a:tblPr")
+        gridless.lastRowFooter = true
+        let namesAfterFlag = gridless.tbl.childElements.map(\.name)
+        #expect(namesAfterFlag.first == "a:tblPr", "a:tblPr must precede a:tr on flag write")
+
+        // 3. setBorder clamps negative/oversized width and updates headEnd/tailEnd in schema order on existing borders.
+        let cell = try table.cell(0, 0)
+        cell.setBorder(.top, line: Line(color: .black, width: EMU(-500), headEnd: Arrowhead(.triangle)))
+        let border = try #require(cell.tcPr.firstChild(named: "a:lnT"))
+        #expect(border[attribute: "w"] == "0", "negative border width must clamp to 0")
+        border.appendElement(XML.Element("a:extLst"))
+        cell.setBorder(.top, line: Line(color: Color("FF0000"), width: EMU(99_999_999), headEnd: Arrowhead(.stealth), tailEnd: Arrowhead(.oval)))
+        #expect(border[attribute: "w"] == "20116800", "excessive border width must clamp to ST_LineWidth max")
+        #expect(border.firstChild(named: "a:headEnd")?[attribute: "type"] == "stealth")
+        #expect(border.firstChild(named: "a:tailEnd")?[attribute: "type"] == "oval")
+        let borderChildren = border.childElements.map(\.name)
+        let headIdx = try #require(borderChildren.firstIndex(of: "a:headEnd"))
+        let tailIdx = try #require(borderChildren.firstIndex(of: "a:tailEnd"))
+        let extIdx = try #require(borderChildren.firstIndex(of: "a:extLst"))
+        #expect(headIdx < tailIdx && tailIdx < extIdx)
+
+        // Updating without headEnd/tailEnd preserves existing ends.
+        cell.setBorder(.top, line: Line(color: Color("00FF00"), width: .points(2)))
+        #expect(border.firstChild(named: "a:headEnd")?[attribute: "type"] == "stealth")
+        #expect(border.firstChild(named: "a:tailEnd")?[attribute: "type"] == "oval")
+
+        // 4. External tableStyles relationship on presentation must be rejected.
+        let extDeck = try Presentation()
+        let extTable = try extDeck.slides[0].shapes.addTable(rows: 1, columns: 1, frame: frame)
+        extDeck.presentationPart.rels.add(type: RelType.tableStyles, target: "https://example.invalid/tableStyles.xml", isExternal: true)
+        #expect(throws: RostrumError.self) {
+            try extTable.setStyleDefinition(customStyle)
+        }
+    }
 }
