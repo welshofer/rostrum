@@ -69,19 +69,23 @@ enum BackgroundResolver {
                     wrapper.appendElement(XML.Element("a:noFill")); return (wrapper, part)
                 }
                 let paint = list[offset].deepCopy()
-                // phClr substitutes the fully transformed reference colour;
-                // transforms on the matrix colour then apply in their order.
-                let placeholder = colour(in: ref, theme: theme)
-                var stack = [paint]
-                while let node = stack.popLast() {
-                    for child in node.childElements {
-                        if child.name == "a:schemeClr", child[attribute: "val"] == "phClr", let placeholder {
-                            let replacement = placeholder.srgbElement()
-                            replacement.children = child.children
-                            if let position = node.children.firstIndex(where: { if case .element(let e) = $0 { return e === child }; return false }) {
-                                node.children[position] = .element(replacement)
-                            }
-                        } else { stack.append(child) }
+                // phClr substitutes the reference colour element (preserving alpha and
+                // transforms on p:bgRef); transforms on the matrix phClr then apply in order.
+                let refColor = ref.childElements.first(where: { DrawingColor.colorElementSet.contains($0.name) })
+                if let refColor {
+                    var stack = [paint]
+                    while let node = stack.popLast() {
+                        for child in node.childElements {
+                            if child.name == "a:schemeClr", child[attribute: "val"] == "phClr" {
+                                let replacement = refColor.deepCopy()
+                                for transform in child.childElements {
+                                    replacement.appendElement(transform.deepCopy())
+                                }
+                                if let position = node.children.firstIndex(where: { if case .element(let e) = $0 { return e === child }; return false }) {
+                                    node.children[position] = .element(replacement)
+                                }
+                            } else { stack.append(child) }
+                        }
                     }
                 }
                 wrapper.appendElement(paint)
