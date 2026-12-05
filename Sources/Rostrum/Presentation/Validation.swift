@@ -17,7 +17,7 @@ extension Presentation {
     public func validate() throws -> [ValidationIssue] {
         var issues: [ValidationIssue] = []
         for (uri, part) in package.parts.sorted(by: { $0.key.value < $1.key.value }) {
-            _ = try part.decodedData()
+            try part.verifyPayload()
             guard Self.isXMLContentType(part.contentType) else { continue }
             let dom: XML.Element
             do {
