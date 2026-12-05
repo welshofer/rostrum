@@ -369,4 +369,64 @@ import Testing
         #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         #expect(try Presentation(contentsOf: dest).slideCount == seed.slideCount)
     }
+
+    @Test func enforcesM112CaseCollisionRejectionCaseInsensitiveLookupAndSentinelBounds() throws {
+        let seed = try Presentation()
+        let seedBytes = try seed.serializedData()
+        let seedReader = try ZipReader(data: seedBytes)
+
+        // 1. Archive carrying two parts differing only in ASCII case (ECMA-376 M1.12) must be rejected.
+        var collidingPartsZip = ZipWriter()
+        for name in seedReader.entryNames {
+            collidingPartsZip.addFile(name: name, data: try seedReader.data(forEntry: name))
+        }
+        collidingPartsZip.addFile(name: "ppt/slides/SLIDE1.XML", data: Data("<p:sld xmlns:p=\"x\"/>".utf8))
+        let collidingPartsBytes = try collidingPartsZip.finalize()
+        #expect(throws: RostrumError.self) {
+            _ = try OPCPackage.read(data: collidingPartsBytes)
+        }
+
+        // 2. Archive carrying two .rels streams differing only in ASCII case must be rejected.
+        var collidingRelsZip = ZipWriter()
+        for name in seedReader.entryNames {
+            collidingRelsZip.addFile(name: name, data: try seedReader.data(forEntry: name))
+        }
+        collidingRelsZip.addFile(name: "_rels/.RELS", data: Relationships().serialized())
+        let collidingRelsBytes = try collidingRelsZip.finalize()
+        #expect(throws: RostrumError.self) {
+            _ = try OPCPackage.read(data: collidingRelsBytes)
+        }
+
+        // 3. Programmatically adding case-colliding parts must fail serialize() rather than emitting invalid OPC.
+        let collidingPkg = try OPCPackage.read(data: seedBytes)
+        collidingPkg.addPart(uri: PackURI("/ppt/slides/SLIDE1.XML"), contentType: ContentType.slide, blob: Data("<p:sld/>".utf8))
+        #expect(throws: RostrumError.self) {
+            _ = try collidingPkg.serialize()
+        }
+
+        // 4. part(at:) resolves valid differently-cased URIs (and stops resolving after removePart).
+        let pkg = try OPCPackage.read(data: seedBytes)
+        let exactSlide = try pkg.part(at: PackURI("/ppt/slides/slide1.xml"))
+        let mixedCaseSlide = try pkg.part(at: PackURI("/PPT/Slides/SLIDE1.xml"))
+        #expect(mixedCaseSlide === exactSlide)
+
+        let extraURI = PackURI("/ppt/custom/Note%20Item.xml")
+        let extra = pkg.addPart(uri: extraURI, contentType: "application/xml", blob: Data("<n/>".utf8))
+        #expect(try pkg.part(at: PackURI("/PPT/CUSTOM/note%20item.XML")) === extra)
+        pkg.removePart(at: extraURI)
+        #expect(throws: RostrumError.self) {
+            _ = try pkg.part(at: PackURI("/PPT/CUSTOM/note%20item.XML"))
+        }
+
+        // 5. OPCPackage.initialPayload must reject the 0xFFFF_FFFF Zip64 sentinel size.
+        let sentinelEntry = ZipReader.Entry(
+            name: "ppt/media/sentinel.bin",
+            method: 0,
+            compressedSize: 0,
+            uncompressedSize: Int(0xFFFF_FFFF as UInt64),
+            crc32: 0,
+            localHeaderOffset: 0
+        )
+        #expect(OPCPackage.initialPayload(raw: Data(), entry: sentinelEntry) == nil)
+    }
 }
