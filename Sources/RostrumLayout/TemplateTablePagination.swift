@@ -129,14 +129,29 @@ extension TemplateLayoutEngine {
             try prepare($0.slide, title: current.title, columns: [], measuredTable: $0.slide.tableLayout,
                 resolvedTableStyle: style)
         }
-        return try zip(current.pages, prepared).map { page, prepared in
-            let slide = try write(page.slide, prepared: prepared)
-            if let frame = page.slide.captionFrame {
-                let captionShape = try slide.addText(current.caption, in: frame, role: .caption,
-                    style: style)
-                captionShape.textFrame?.setMargins(left: .zero, top: .zero, right: .zero, bottom: .zero)
+        return try writeTablePages(current, prepared: prepared, style: style)
+    }
+
+    func writeTablePages(_ current: TemplateTablePaginationPlan, prepared: [PreparedSlide],
+                         style: DeckStyle) throws -> [Slide] {
+        let initialSlideCount = presentation.slides.count
+        var created: [Slide] = []
+        do {
+            for (page, preparedSlide) in zip(current.pages, prepared) {
+                let slide = try write(page.slide, prepared: preparedSlide)
+                created.append(slide)
+                if let frame = page.slide.captionFrame {
+                    let captionShape = try slide.addText(current.caption, in: frame, role: .caption,
+                        style: style)
+                    captionShape.textFrame?.setMargins(left: .zero, top: .zero, right: .zero, bottom: .zero)
+                }
             }
-            return slide
+            return created
+        } catch {
+            while presentation.slides.count > initialSlideCount {
+                try? presentation.slides.remove(at: presentation.slides.count - 1)
+            }
+            throw error
         }
     }
 

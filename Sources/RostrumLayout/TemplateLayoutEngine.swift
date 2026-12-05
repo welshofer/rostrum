@@ -147,8 +147,17 @@ public final class TemplateLayoutEngine {
         struct TableKey: Hashable { let width: EMU; let font: Data; let theme: PackURI; let availableHeight: EMU? }
         var tablePlans: [TableKey: TableLayoutPlan] = [:]
         var remainingTableCells = 8192
+        func usableSlots(_ layout: SlideLayout) -> [TemplatePlaceholder] {
+            var seen: Set<Int> = []
+            let firstByIndex = firstPlaceholderElements(in: layout)
+            return layout.placeholders.filter { slot in
+                guard seen.insert(slot.index).inserted else { return false }
+                guard !slot.isFurniture else { return false }
+                return firstByIndex[slot.index]?.name == "p:sp"
+            }
+        }
         func combinedCover(_ layout: SlideLayout) -> TemplatePlaceholder? {
-            let text = layout.placeholders.filter { !$0.isFurniture && ["title", "ctrTitle", "body", "obj", "subTitle"].contains($0.type) }
+            let text = usableSlots(layout).filter { ["title", "ctrTitle", "body", "obj", "subTitle"].contains($0.type) }
             guard text.count == 1, let slot = text.first, slot.type == "body" else { return nil }
             let title = layout.textDefaults(for: slot.index).paragraph.firstChild(named: "a:defRPr")?[attribute: "sz"].flatMap(Double.init) ?? 0
             let subtitle = layout.textDefaults(for: slot.index, level: 1).paragraph.firstChild(named: "a:defRPr")?[attribute: "sz"].flatMap(Double.init) ?? title
@@ -189,7 +198,7 @@ public final class TemplateLayoutEngine {
             return aa == ba ? a.offset < b.offset : aa > ba
         }
         for (_, layout) in layouts {
-            let slots = layout.placeholders.filter { !$0.isFurniture }
+            let slots = usableSlots(layout)
             let cover = preferredTypes.first == "title" ? combinedCover(layout) : nil
             guard let titleSlot = slots.first(where: \.isTitle) ?? cover, let titleFrame = titleSlot.frame else { continue }
             if cover != nil {
@@ -206,8 +215,7 @@ public final class TemplateLayoutEngine {
                     pictureSlot: coverPic, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
                 continue
             }
-            var seenIndices: Set<Int> = [titleSlot.index]
-            let distinctSlots = slots.filter { !$0.isTitle && seenIndices.insert($0.index).inserted }
+            let distinctSlots = slots.filter { !$0.isTitle && $0.index != titleSlot.index }
             let body = distinctSlots.filter { ["body", "obj", "subTitle"].contains($0.type) }
                 .sorted { a, b in
                     switch (a.frame, b.frame) {
@@ -394,6 +402,21 @@ public final class TemplateLayoutEngine {
         let tableLayout: TableLayoutPlan?
     }
 
+    private func firstPlaceholderElements(in layout: SlideLayout) -> [Int: XML.Element] {
+        guard let spTree = try? layout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree") else {
+            return [:]
+        }
+        var firstByIndex: [Int: XML.Element] = [:]
+        for child in spTree.childElements {
+            guard let ph = child.childElements.first?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") else {
+                continue
+            }
+            let idx = ph[attribute: "idx"].flatMap(Int.init) ?? 0
+            if firstByIndex[idx] == nil { firstByIndex[idx] = child }
+        }
+        return firstByIndex
+    }
+
     // Pagination prepares every page before inserting any slides. Its table
     // geometry was freshly measured as one complete operation.
     func prepare(_ plan: TemplateSlidePlan, title: String, columns: [[LayoutParagraph]],
@@ -406,10 +429,14 @@ public final class TemplateLayoutEngine {
         let titleParagraphs = plan.combinesTitleAndBody ? coverParagraphs(title: title, columns: columns) : [LayoutParagraph(title)]
         var prepared: [(Int, XML.Element)] = []
         let contents = [(plan.title.index, titleParagraphs)] + zip(plan.textSlots, columns).map { ($0.index, $1) }
+        let firstByIndex = firstPlaceholderElements(in: plan.layout)
+        let layoutPlaceholders = plan.layout.placeholders
         // Validate the exact written bodies before adding a slide. Content,
         // template styles or registered fonts may have changed since planning.
         for (index, paragraphs) in contents {
-            guard let context = context(plan.layout, slot: index), context.supported,
+            guard firstByIndex[index]?.name == "p:sp",
+                  let firstSlot = layoutPlaceholders.first(where: { $0.index == index }), !firstSlot.isFurniture,
+                  let context = context(plan.layout, slot: index), context.supported,
                   let fit = plan.textFits[index], valid(fit.frame) else {
                 throw LayoutError.cannotFit("The planned text placeholder is unavailable or unsupported.")
             }
@@ -428,7 +455,9 @@ public final class TemplateLayoutEngine {
         }
         if let table = plan.tableContent, let tableStyle {
             guard let frame = plan.objectFrame, valid(frame), let slot = plan.objectSlot,
-                  plan.layout.placeholders.first(where: { $0.index == slot.index })?.frame == slot.frame else {
+                  firstByIndex[slot.index]?.name == "p:sp",
+                  let firstSlot = layoutPlaceholders.first(where: { $0.index == slot.index }),
+                  !firstSlot.isFurniture, firstSlot.frame == slot.frame else {
                 throw LayoutError.cannotFit("The planned table slot is unavailable.")
             }
             let current = try measuredTable ?? table.planned(in: presentation, width: frame.width, font: tableStyle.bodyFont,
@@ -444,26 +473,43 @@ public final class TemplateLayoutEngine {
 
     func write(_ plan: TemplateSlidePlan, prepared: PreparedSlide) throws -> Slide {
         let slide = try presentation.slides.add(clonedFrom: plan.layout)
-        for (index, body) in prepared.bodies {
-            guard let shape = slide.placeholder(idx: index) else { continue }
-            shape.element.removeChildren(named: "p:txBody")
-            shape.element.appendElement(body)
-            if let fit = plan.textFits[index], fit.frame != plan.layout.placeholders.first(where: { $0.index == index })?.frame {
-                shape.frame = fit.frame
+        do {
+            for (index, body) in prepared.bodies {
+                guard let shape = slide.placeholder(idx: index), shape.element.name == "p:sp" else {
+                    throw LayoutError.cannotFit("The planned text placeholder is unavailable on the cloned slide.")
+                }
+                shape.element.removeChildren(named: "p:txBody")
+                if let extIndex = shape.element.children.firstIndex(where: {
+                    if case .element(let e) = $0 { return e.name == "p:extLst" }
+                    return false
+                }) {
+                    shape.element.children.insert(.element(body), at: extIndex)
+                } else {
+                    shape.element.appendElement(body)
+                }
+                if let fit = plan.textFits[index], fit.frame != plan.layout.placeholders.first(where: { $0.index == index })?.frame {
+                    shape.frame = fit.frame
+                }
             }
+            slide.part.markDirty()
+            if let table = plan.tableContent, let tableStyle = prepared.tableStyle,
+               let tableLayout = prepared.tableLayout, let frame = plan.objectFrame, let slot = plan.objectSlot {
+                let native = try slide.shapes.addTable(rows: table.rows.count, columns: tableLayout.columnWidths.count,
+                    frame: Rect(x: frame.x, y: frame.y, width: frame.width, height: tableLayout.totalHeight))
+                native.setLayoutContents(table.rows, font: tableStyle.bodyFont, size: 18 * objectScale)
+                try native.merge(table.merges)
+                try table.applyTextDirections(to: native)
+                native.columnWidths(tableLayout.columnWidths).rowHeights(tableLayout.rowHeights)
+                if let shape = slide.shapes.all.last { try slide.replacePlaceholder(index: slot.index, with: shape) }
+            }
+            return slide
+        } catch {
+            let addedIndex = presentation.slides.count - 1
+            if addedIndex >= 0, let added = try? presentation.slides[addedIndex], added.part.uri == slide.part.uri {
+                try? presentation.slides.remove(at: addedIndex)
+            }
+            throw error
         }
-        slide.part.markDirty()
-        if let table = plan.tableContent, let tableStyle = prepared.tableStyle,
-           let tableLayout = prepared.tableLayout, let frame = plan.objectFrame, let slot = plan.objectSlot {
-            let native = try slide.shapes.addTable(rows: table.rows.count, columns: tableLayout.columnWidths.count,
-                frame: Rect(x: frame.x, y: frame.y, width: frame.width, height: tableLayout.totalHeight))
-            native.setLayoutContents(table.rows, font: tableStyle.bodyFont, size: 18 * objectScale)
-            try native.merge(table.merges)
-            try table.applyTextDirections(to: native)
-            native.columnWidths(tableLayout.columnWidths).rowHeights(tableLayout.rowHeights)
-            if let shape = slide.shapes.all.last { try slide.replacePlaceholder(index: slot.index, with: shape) }
-        }
-        return slide
     }
 
     /// Height for a zero-inset, styled text block, including explicit newlines.
