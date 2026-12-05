@@ -206,7 +206,7 @@ public enum DeckInspector {
             fileName: url.lastPathComponent,
             byteCount: data.count,
             slideCount: deck.slides.count,
-            layoutCount: deck.layouts.count,
+            layoutCount: deck.allLayouts.count,
             masterCount: partCount(deck, "/ppt/slideMasters/"),
             mediaCount: partCount(deck, "/ppt/media/"),
             chartCount: partCount(deck, "/ppt/charts/"),

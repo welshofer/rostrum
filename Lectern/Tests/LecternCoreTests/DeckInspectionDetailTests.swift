@@ -240,4 +240,23 @@ import Rostrum
         #expect(deepNames.last == "d-leaf")
         #expect(deepNames.filter { $0.hasPrefix("d-") }.count == deepDepth + 1)
     }
+
+    @Test func countsLayoutsAcrossAllSlideMasters() throws {
+        let base = try Presentation()
+        let other = try Presentation()
+        other.theme.majorFont = "Courier New"
+        _ = try base.slides.importAll(from: other)
+
+        #expect(base.slideMasters.count == 2)
+        #expect(base.allLayouts.count > base.layouts.count)
+
+        let inspection = try withDeckFile(try base.serializedData(), named: "multi-master.pptx") {
+            try DeckInspector.inspect(deckAt: $0, renderPreviews: false)
+        }
+        let summedMasterLayouts = inspection.masters.reduce(0) { $0 + $1.layoutNames.count }
+        #expect(inspection.masterCount == 2)
+        #expect(inspection.masters.count == 2)
+        #expect(inspection.layoutCount == base.allLayouts.count)
+        #expect(inspection.layoutCount == summedMasterLayouts)
+    }
 }
