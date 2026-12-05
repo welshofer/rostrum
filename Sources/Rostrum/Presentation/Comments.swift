@@ -63,6 +63,10 @@ public final class Comment {
     @discardableResult
     public func addReply(_ text: String, author: String, initials: String? = nil) throws -> Comment {
         guard !isReply else { throw RostrumError.packageInvalid("replies to replies are not part of the format") }
+        let root = try part.dom()
+        guard ModernComments.namespacesInScope(at: cm, in: root) != nil else {
+            throw RostrumError.packageInvalid("comment has already been deleted")
+        }
         let authorId = try Slide.ensureAuthor(named: author, initials: initials, in: package)
         let reply = XML.Element(ModernComments.qualified("reply", like: cm), attributes: [
             ("id", ModernComments.guid()),
@@ -73,9 +77,13 @@ public final class Comment {
         body[attribute: "xmlns:p188"] = ModernComments.ns
         body[attribute: "xmlns:a"] = MinimalTemplate.nsA
         reply.appendElement(body)
-        // replyLst sits between pos and txBody (strict sequence).
+        // replyLst sits between pos and txBody/extLst (strict sequence).
         let replyLst = children("replyLst").first ?? cm.getOrAddChild(
-            ModernComments.qualified("replyLst", like: cm), beforeAnyOf: [children("txBody").first?.name ?? ModernComments.qualified("txBody", like: cm)])
+            ModernComments.qualified("replyLst", like: cm),
+            beforeAnyOf: [
+                children("txBody").first?.name ?? ModernComments.qualified("txBody", like: cm),
+                children("extLst").first?.name ?? ModernComments.qualified("extLst", like: cm),
+            ])
         replyLst.appendElement(reply)
         part.markDirty()
         return Comment(cm: reply, part: part, package: package, isReply: true)
@@ -161,12 +169,20 @@ extension Slide {
 
     /// Get-or-create the package-wide authors part; returns the author GUID.
     static func ensureAuthor(named name: String, initials: String?, in package: OPCPackage) throws -> String {
-        let uri = PackURI("/ppt/authors.xml")
         let authorsPart: Part
         let presentation = try package.mainDocumentPart()
-        if presentation.rels.first(ofType: ModernComments.authorsRelType) != nil {
-            authorsPart = try presentation.related(by: ModernComments.authorsRelType, in: package)
+        if let rel = presentation.rels.first(ofType: ModernComments.authorsRelType) {
+            guard !rel.isExternal else {
+                throw RostrumError.packageInvalid("modern comment authors relationship must be internal")
+            }
+            authorsPart = try package.part(at: PackURI.resolve(target: rel.target, relativeTo: presentation.uri.baseURI))
         } else {
+            var uri = PackURI("/ppt/authors.xml")
+            var n = 2
+            while (try? package.part(at: uri)) != nil {
+                uri = PackURI("/ppt/authors\(n).xml")
+                n += 1
+            }
             let root = XML.Element("p188:authorLst", attributes: [
                 ("xmlns:a", MinimalTemplate.nsA),
                 ("xmlns:r", MinimalTemplate.nsR),
@@ -176,7 +192,9 @@ extension Slide {
                 uri: uri, contentType: ModernComments.authorsContentType,
                 blob: XML.document(root))
             // Implicit relationship: rels entry only, nothing in the XML.
-            presentation.rels.add(type: ModernComments.authorsRelType, target: "authors.xml")
+            presentation.rels.add(
+                type: ModernComments.authorsRelType,
+                target: presentation.uri.relativeReference(to: uri))
         }
         let dom = try authorsPart.dom()
         if let existing = AnnotationAuthorImport.authorElements(dom).first(where: { $0[attribute: "name"] == name }),
@@ -197,12 +215,15 @@ extension Slide {
     private func existingCommentsPart() throws -> Part? {
         guard let rel = part.rels.items.first(where: { $0.type == ModernComments.commentsRelType })
         else { return nil }
+        guard !rel.isExternal else {
+            throw RostrumError.packageInvalid("modern comments relationship must be internal")
+        }
         return try package.part(at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI))
     }
 
     private func createCommentsPart() throws -> Part {
         var n = 1
-        while package.parts[PackURI("/ppt/comments/modernComment_\(n).xml")] != nil { n += 1 }
+        while (try? package.part(at: PackURI("/ppt/comments/modernComment_\(n).xml"))) != nil { n += 1 }
         let uri = PackURI("/ppt/comments/modernComment_\(n).xml")
 
         let root = XML.Element("p188:cmLst", attributes: [
@@ -238,9 +259,10 @@ extension Slide {
         }
         for entry in list.childElements {
             guard let rId = entry[attribute: "r:id"],
-                  let rel = presentation.rels.relationship(withId: rId) else { continue }
+                  let rel = presentation.rels.relationship(withId: rId),
+                  !rel.isExternal else { continue }
             let uri = PackURI.resolve(target: rel.target, relativeTo: presentation.uri.baseURI)
-            if uri == part.uri, let id = entry[attribute: "id"].flatMap({ Int($0) }) {
+            if (try? package.part(at: uri)) === part, let id = entry[attribute: "id"].flatMap({ Int($0) }) {
                 return id
             }
         }
