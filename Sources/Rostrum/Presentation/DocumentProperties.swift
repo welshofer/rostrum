@@ -121,7 +121,8 @@ public final class DocumentProperties {
         var elementName: String {
             switch self {
             case .text: return "vt:lpwstr"
-            case .number: return "vt:i4"
+            case .number(let n):
+                return (Int(Int32.min)...Int(Int32.max)).contains(n) ? "vt:i4" : "vt:i8"
             case .decimal: return "vt:r8"
             case .boolean: return "vt:bool"
             case .date: return "vt:filetime"
@@ -142,8 +143,13 @@ public final class DocumentProperties {
             let text = element.textContent
             switch element.name {
             case "vt:lpwstr", "vt:lpstr": self = .text(text)
-            case "vt:i4", "vt:int": self = Int(text).map(CustomValue.number) ?? .text(text)
-            case "vt:r8": self = Double(text).map(CustomValue.decimal) ?? .text(text)
+            case "vt:i4", "vt:int", "vt:i8": self = Int(text).map(CustomValue.number) ?? .text(text)
+            case "vt:r8":
+                if let value = Double(text), value.isFinite {
+                    self = .decimal(value)
+                } else {
+                    self = .text(text)
+                }
             case "vt:bool": self = .boolean(text == "true" || text == "1")
             case "vt:filetime": self = DocumentProperties.parseDate(text).map(CustomValue.date) ?? .text(text)
             default: self = .text(text)
@@ -171,6 +177,7 @@ public final class DocumentProperties {
     /// Set (or, with nil, remove) a custom property. Creates
     /// `docProps/custom.xml` and its relationship on first use.
     public func setCustomValue(_ value: CustomValue?, for name: String) {
+        if case .decimal(let d) = value, !d.isFinite { return }
         guard let part = customPart(creatingIfNeeded: value != nil),
               let root = try? part.dom() else { return }
 
@@ -179,6 +186,9 @@ public final class DocumentProperties {
             root.removeChild(existing)
         }
         if let value {
+            if root[attribute: "xmlns:vt"] == nil {
+                root[attribute: "xmlns:vt"] = Self.vtNamespace
+            }
             let property = XML.Element("property", attributes: [
                 ("fmtid", Self.customFormatID),
                 // pid is 1-based and starts at 2; ids must be unique and
@@ -203,6 +213,11 @@ public final class DocumentProperties {
     static let customURI = PackURI("/docProps/custom.xml")
     /// The format id Office writes for user-defined properties.
     private static let customFormatID = "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}"
+    private static let cpNamespace = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+    private static let dcNamespace = "http://purl.org/dc/elements/1.1/"
+    private static let dctermsNamespace = "http://purl.org/dc/terms/"
+    private static let xsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
+    private static let vtNamespace = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
 
     /// A stable child order for the core properties. ECMA-376 declares
     /// `CT_CoreProperties` with `xs:all`, so order is not *required* — but
@@ -217,18 +232,25 @@ public final class DocumentProperties {
     private func existingPart(relType: String, fallbackURI: PackURI) -> Part? {
         for rel in package.rels.all(ofType: relType) where !rel.isExternal {
             let uri = PackURI.resolve(target: rel.target, relativeTo: "/")
-            if let part = package.parts[uri] { return part }
+            if let part = try? package.part(at: uri) { return part }
         }
-        return package.parts[fallbackURI]
+        return try? package.part(at: fallbackURI)
     }
 
     private func ensurePackageRelationship(type: String, uri: PackURI) {
-        let alreadyLinked = package.rels.all(ofType: type).contains {
-            !$0.isExternal && PackURI.resolve(target: $0.target, relativeTo: "/") == uri
+        let targetPart = try? package.part(at: uri)
+        let targetLower = uri.value.lowercased()
+        let alreadyLinked = package.rels.all(ofType: type).contains { rel in
+            guard !rel.isExternal else { return false }
+            let resolved = PackURI.resolve(target: rel.target, relativeTo: "/")
+            if let targetPart, let resolvedPart = try? package.part(at: resolved) {
+                return resolvedPart === targetPart
+            }
+            return resolved.value.lowercased() == targetLower
         }
         for stale in package.rels.all(ofType: type) where !stale.isExternal {
             let resolved = PackURI.resolve(target: stale.target, relativeTo: "/")
-            if package.parts[resolved] == nil {
+            if (try? package.part(at: resolved)) == nil {
                 package.rels.remove(rId: stale.rId)
             }
         }
@@ -251,6 +273,18 @@ public final class DocumentProperties {
               let root = try? part.dom() else { return }
         root.removeChildren(named: name)
         if let value {
+            if name.hasPrefix("cp:"), root[attribute: "xmlns:cp"] == nil {
+                root[attribute: "xmlns:cp"] = Self.cpNamespace
+            }
+            if name.hasPrefix("dc:"), root[attribute: "xmlns:dc"] == nil {
+                root[attribute: "xmlns:dc"] = Self.dcNamespace
+            }
+            if name.hasPrefix("dcterms:") || isDate, root[attribute: "xmlns:dcterms"] == nil {
+                root[attribute: "xmlns:dcterms"] = Self.dctermsNamespace
+            }
+            if isDate, root[attribute: "xmlns:xsi"] == nil {
+                root[attribute: "xmlns:xsi"] = Self.xsiNamespace
+            }
             let successors = Array(Self.coreOrder.drop(while: { $0 != name }).dropFirst())
             let element = XML.Element(name)
             if isDate { element[attribute: "xsi:type"] = "dcterms:W3CDTF" }

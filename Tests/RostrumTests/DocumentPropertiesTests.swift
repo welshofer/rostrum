@@ -233,4 +233,58 @@ import Testing
         #expect(stale.package.rels.first(ofType: RelType.coreProperties)?.target == "docProps/core.xml")
         #expect(stale.documentProperties.title == "Recovered")
     }
+
+    @Test func handlesCaseCollidingDocPropsMissingNamespacesInt64AndNonFiniteDecimal() throws {
+        // 1. Third-party deck with capitalized /docProps/Core.xml (missing xmlns:dc/dcterms/xsi)
+        //    and /docProps/Custom.xml (missing xmlns:vt), without package rels.
+        let deck = try Presentation()
+        deck.package.removePart(at: PackURI("/docProps/core.xml"))
+        for rel in deck.package.rels.all(ofType: RelType.coreProperties) { deck.package.rels.remove(rId: rel.rId) }
+        deck.package.addPart(
+            uri: PackURI("/docProps/Core.xml"),
+            contentType: ContentType.opcCoreProperties,
+            blob: Data("""
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>
+                """.utf8)
+        )
+        deck.package.addPart(
+            uri: PackURI("/docProps/Custom.xml"),
+            contentType: ContentType.officeCustomProperties,
+            blob: Data("""
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"/>
+                """.utf8)
+        )
+
+        deck.documentProperties.title = "Quarterly"
+        deck.documentProperties.created = stamp
+        let bigInt = Int(Int32.max) + 42
+        deck.documentProperties.setCustomValue(.number(bigInt), for: "LargeID")
+        deck.documentProperties.setCustomValue(.decimal(.nan), for: "BadNaN")
+        deck.documentProperties.setCustomValue(.decimal(.infinity), for: "BadInf")
+
+        // Must reuse capitalized parts without creating M1.12 case-colliding lowercase duplicates.
+        #expect(deck.package.parts[PackURI("/docProps/core.xml")] == nil)
+        #expect(deck.package.parts[PackURI("/docProps/Core.xml")] != nil)
+        #expect(deck.package.parts[PackURI("/docProps/custom.xml")] == nil)
+        #expect(deck.package.parts[PackURI("/docProps/Custom.xml")] != nil)
+
+        // Large 64-bit Int must serialize as vt:i8 (not overflowing 32-bit vt:i4), and non-finite Doubles must not serialize as vt:r8.
+        let customRoot = try #require(try deck.package.parts[PackURI("/docProps/Custom.xml")]?.dom())
+        let largeProp = customRoot.children(named: "property").first { $0[attribute: "name"] == "LargeID" }
+        #expect(largeProp?.childElements.first?.name == "vt:i8")
+        #expect(customRoot.children(named: "property").first { $0[attribute: "name"] == "BadNaN" } == nil)
+        #expect(customRoot.children(named: "property").first { $0[attribute: "name"] == "BadInf" } == nil)
+
+        // Round-trip must re-parse cleanly (proving xmlns:dc/dcterms/xsi/vt were bound on the existing roots).
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        #expect(try reopened.validate().isEmpty)
+        #expect(reopened.documentProperties.title == "Quarterly")
+        #expect(reopened.documentProperties.created == stamp)
+        #expect(reopened.documentProperties.customValue("LargeID") == .number(bigInt))
+        #expect(reopened.documentProperties.customValue("BadNaN") == nil)
+        #expect(reopened.documentProperties.customValue("BadInf") == nil)
+    }
 }
