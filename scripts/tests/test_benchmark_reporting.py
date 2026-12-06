@@ -122,6 +122,57 @@ class BenchmarkReportingTests(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("Saved output differs across runs", bad.stderr)
 
+    def test_render_regression_handles_zero_baseline_median_and_hardening(self):
+        reg_source = (ROOT / "Tools/render-regression/main.swift").read_text()
+        prof_source = (ROOT / "Tools/render-profile/main.swift").read_text()
+        self.assertNotIn("/tmp/isolated-render", reg_source)
+        self.assertNotIn("Int(args[1])!", reg_source)
+        self.assertNotIn("Int(args[2])!", prof_source)
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            swift = folder / "swift"
+            swift.write_text(f"#!{sys.executable}\nprint('test compiler')\n")
+            swift.chmod(0o755)
+            for name in ("baseline", "candidate"):
+                driver = folder / name
+                driver.write_text(
+                    f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+                    "scenario, iters, prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3]\n"
+                    "Path(prefix + '.svg').write_text('<svg/>')\n"
+                    "Path(prefix + '-issues.json').write_text('[]')\n"
+                    "Path(prefix + '-inheritance.json').write_text('{}')\n"
+                    "print(json.dumps({'scenario': scenario, 'millisecondsIncludingWarmup': [0.0] * iters}))\n"
+                )
+                driver.chmod(0o755)
+            out = folder / "comparison.json"
+            work = folder / "work"
+            env = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ["PATH"])
+            subprocess.run(
+                [sys.executable, "-O", str(ROOT / "Tools/render-regression/run.py"),
+                 "--baseline", str(folder / "baseline"),
+                 "--candidate", str(folder / "candidate"),
+                 "--baseline-revision", "aaa", "--candidate-revision", "bbb",
+                 "--output", str(out), "--work-dir", str(work),
+                 "--iterations", "3", "--scenarios", "table-banded"],
+                cwd=ROOT, env=env, check=True, capture_output=True, text=True,
+            )
+            payload = json.loads(out.read_text())
+            entry = payload["scenarios"]["table-banded"]
+            self.assertIsNone(entry["candidateReductionPercent"])
+            self.assertTrue(entry["exactOutputs"])
+
+            bad_scenario = subprocess.run(
+                [sys.executable, "-O", str(ROOT / "Tools/render-regression/run.py"),
+                 "--baseline", str(folder / "baseline"),
+                 "--candidate", str(folder / "candidate"),
+                 "--baseline-revision", "aaa", "--candidate-revision", "bbb",
+                 "--output", str(out), "--work-dir", str(work),
+                 "--iterations", "3", "--scenarios", "file:"],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(bad_scenario.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
