@@ -99,4 +99,55 @@ struct LibraryLabTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: parent.path) == ["keep.txt"])
         #expect(try String(contentsOf: sentinel, encoding: .utf8) == "existing file")
     }
+
+    @Test func caseInsensitiveReservedNamesControlCharsAndMultiNotesReuse() throws {
+        // 1. Control characters / newlines in options.text must fail validation without creating files.
+        let invalidParent = FileManager.default.temporaryDirectory.appendingPathComponent("ControlLab-" + UUID().uuidString)
+        for badText in ["Line1\nLine2", "Carriage\rReturn", "Tab\tChar", "Null\u{0000}Byte", "Del\u{007F}Char"] {
+            #expect(throws: LibraryLabError.self) {
+                try LibraryLab.run(.shapes, options: .init(text: badText), in: invalidParent)
+            }
+            #expect(!FileManager.default.fileExists(atPath: invalidParent.path))
+        }
+
+        // 2. Case-insensitive reserved names and case-colliding duplicate extra files must be rejected.
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("ReservedLab-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        for badName in ["Report.json", "PREVIEWS", "Extracted", "SLIDES.PPTX", "SLIDES-BEFORE.PPTX", "bad\nname.txt"] {
+            #expect(throws: LibraryLabError.self) {
+                try LibraryLab.perform(.slides, options: .init(), in: parent) {
+                    let deck = try LibraryLabSupport.deck(title: "Before")
+                    return LibraryLabDraft(deck: deck, before: try deck.serializedData(), extraFiles: [badName: Data("x".utf8)])
+                }
+            }
+        }
+        #expect(throws: LibraryLabError.self) {
+            try LibraryLab.perform(.slides, options: .init(), in: parent) {
+                LibraryLabDraft(
+                    deck: try LibraryLabSupport.deck(title: "DupCase"),
+                    extraFiles: ["Note.txt": Data("a".utf8), "note.txt": Data("b".utf8)]
+                )
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: parent.path).isEmpty)
+
+        // 3. Multi-notes deck renders all notes previews with byte-for-byte parity against DeckInspector.inspectNotesPage.
+        let result = try LibraryLab.perform(.notes, options: .init(), in: parent) {
+            let deck = try LibraryLabSupport.deck(title: "MultiNotes")
+            try deck.slides[0].setNotes("First slide speaker note.")
+            let second = try deck.bulletSlide("Second", ["Point A"])
+            try second.setNotes("Second slide speaker note.")
+            let third = try deck.bulletSlide("Third", ["Point B"])
+            try third.setNotes("Third slide speaker note.")
+            return LibraryLabDraft(deck: deck)
+        }
+        #expect(result.passed)
+        let previewsDir = result.directory.appendingPathComponent("previews")
+        for slideNumber in 1...3 {
+            let rendered = try String(contentsOf: previewsDir.appendingPathComponent(String(format: "notes-%02d.svg", slideNumber)), encoding: .utf8)
+            let expected = try DeckInspector.inspectNotesPage(deckAt: result.afterURL, slideNumber: slideNumber)
+            #expect(rendered == expected.svg)
+        }
+    }
 }

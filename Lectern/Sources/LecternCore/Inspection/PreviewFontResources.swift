@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// An opt-in transport for the canonical font rules emitted by Rostrum's SVG
 /// renderer. The caller owns isolation and lifetime. Exported SVGs never change.
@@ -19,26 +24,71 @@ public final class PreviewFontResources {
     public static let defaultByteLimit = 32 * 1024 * 1024
     // Exact encoded bytes are the identity. Hash once per candidate rather than
     // rescanning a multi-megabyte String on every dictionary/LRU operation.
-    // A hash collision still requires complete byte equality.
+    // Lookup keys borrow the contiguous UTF-8 slice without copying; owned Data
+    // is materialized only on cache miss. A hash collision still requires
+    // complete byte equality.
     private struct Key: Hashable {
-        let bytes: Data
+        private enum Storage {
+            case owned(Data)
+            case borrowed(UnsafeRawBufferPointer)
+        }
+        private let storage: Storage
         let fingerprint: Int
-        init(_ source: UnsafeBufferPointer<UInt8>) {
+        let byteCount: Int
+
+        init(borrowed source: UnsafeBufferPointer<UInt8>) {
             let raw = UnsafeRawBufferPointer(source)
             var hasher = Hasher()
             hasher.combine(bytes: raw)
             fingerprint = hasher.finalize()
-            bytes = Data(raw)
+            byteCount = raw.count
+            storage = .borrowed(raw)
         }
-        func hash(into hasher: inout Hasher) { hasher.combine(fingerprint) }
+
+        private init(owned data: Data, fingerprint: Int) {
+            storage = .owned(data)
+            self.fingerprint = fingerprint
+            byteCount = data.count
+        }
+
+        func materialized() -> Key {
+            switch storage {
+            case .owned: return self
+            case .borrowed(let raw): return Key(owned: Data(raw), fingerprint: fingerprint)
+            }
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(fingerprint)
+            hasher.combine(byteCount)
+        }
+
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.fingerprint == rhs.fingerprint && lhs.bytes == rhs.bytes
+            guard lhs.fingerprint == rhs.fingerprint, lhs.byteCount == rhs.byteCount else { return false }
+            return lhs.withRawBytes { left in
+                rhs.withRawBytes { right in
+                    guard left.count == right.count else { return false }
+                    if left.isEmpty { return true }
+                    guard let leftBase = left.baseAddress, let rightBase = right.baseAddress else {
+                        return false
+                    }
+                    return memcmp(leftBase, rightBase, left.count) == 0
+                }
+            }
+        }
+
+        private func withRawBytes<R>(_ body: (UnsafeRawBufferPointer) -> R) -> R {
+            switch storage {
+            case .owned(let data): return data.withUnsafeBytes(body)
+            case .borrowed(let raw): return body(raw)
+            }
         }
     }
     private let cache: CostLimitedCache<Key, Resource>
     private let namespace = UUID().uuidString.lowercased()
     private var nextID: UInt64 = 0
     public private(set) var decodedResources = 0
+    private(set) var materializedKeyCount = 0
     public var retainedBytes: Int { cache.totalCost }
     public var retainedCount: Int { cache.count }
 
@@ -128,15 +178,15 @@ public final class PreviewFontResources {
                     guard let lastValue = base64Value(bytes[payloadEnd - (doublePadding ? 3 : 2)]),
                           lastValue & (doublePadding ? 15 : 3) == 0 else { continue }
                 }
-                let key = Key(UnsafeBufferPointer(rebasing: bytes[range]))
-                if let hit = active[key] {
+                let lookupKey = Key(borrowed: UnsafeBufferPointer(rebasing: bytes[range]))
+                if let hit = active[lookupKey] {
                     replacements.append((range, hit.url)); continue
                 }
                 guard active.count < cache.capacity else { continue }
                 let upperCost = range.count + encodedCount / 4 * 3
                 guard upperCost <= cache.costLimit - activeCost else { continue }
                 let resource: Resource
-                if let hit = cache.value(forKey: key) { resource = hit }
+                if let hit = cache.value(forKey: lookupKey) { resource = hit }
                 else {
                     let encoded = String(decoding: bytes[payloadStart..<payloadEnd], as: UTF8.self)
                     guard let data = Data(base64Encoded: encoded), !data.isEmpty else { continue }
@@ -145,11 +195,13 @@ public final class PreviewFontResources {
                     guard nextID < UInt64.max else { continue }
                     nextID += 1
                     resource = Resource(url: "\(Self.scheme)://\(namespace)/\(nextID)", mimeType: mime, data: data)
-                    cache.insert(resource, forKey: key, cost: range.count + data.count)
+                    let ownedKey = lookupKey.materialized()
+                    materializedKeyCount += 1
+                    cache.insert(resource, forKey: ownedKey, cost: range.count + data.count)
                     decodedResources += 1
                 }
                 activeCost += range.count + resource.data.count
-                active[key] = resource
+                active[lookupKey] = resource
                 replacements.append((range, resource.url))
             }
         }
