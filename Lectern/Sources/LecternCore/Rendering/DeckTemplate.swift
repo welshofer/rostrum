@@ -92,24 +92,70 @@ public struct DeckTemplate: Sendable {
             warnings.append("The template has \(deck.slideMasters.count) slide masters. The first master is selected by default; all masters are retained.")
         }
         self.warnings = warnings
-        self.data = data
-        // Exercise the same cleanup and layout allocation used for generation,
-        // now, so malformed annotations/sections fail before any paid request.
+        // Strip source slides and source-only payloads once up front, validate
+        // all master/layout/theme bindings before any paid request, and retain
+        // only the cleaned prepared bytes rather than raw source decks.
         try Self.prepare(deck)
+        try Self.validateTemplateRelationships(in: deck)
+        let preparedData = try deck.serializedData()
+        guard preparedData.count <= Self.maximumFileBytes else { throw DeckTemplateError.tooLarge }
+        self.data = preparedData
+        // Exercise slide allocation and template binding verification on the
+        // throwaway prepared deck so broken templates fail before generation.
         _ = try deck.slides.add()
+        try deck.validateTemplateBindings()
     }
 
     public func nativeTemplate() throws -> PowerPointTemplate {
-        let deck = try makePresentation()
+        let deck = try Presentation(data: data, limits: Self.limits)
         deck.documentKind = .template
         return try PowerPointTemplate(data: deck.serializedData(), name: name)
     }
 
     func makePresentation() throws -> Presentation {
         let deck = try Presentation(data: data, limits: Self.limits)
-        try Self.prepare(deck)
         _ = deck.registerEmbeddedFonts()
         return deck
+    }
+
+    private static func validateTemplateRelationships(in deck: Presentation) throws {
+        guard !deck.slideMasters.isEmpty, !deck.allLayouts.isEmpty else {
+            throw DeckTemplateError.invalid("The template needs a readable slide master, layout and theme.")
+        }
+        let masterURIs = Set(deck.slideMasters.map(\.part.uri))
+        for master in deck.slideMasters {
+            try Task.checkCancellation()
+            guard let theme = master.theme, deck.package.parts[theme.part.uri] != nil else {
+                throw DeckTemplateError.invalid("The template has a slide master with a missing theme.")
+            }
+            for layout in master.layouts {
+                guard let backMaster = layout.master, backMaster.part.uri == master.part.uri else {
+                    throw DeckTemplateError.invalid("The template has a slide layout with a broken master link.")
+                }
+            }
+        }
+        for layout in deck.allLayouts {
+            try Task.checkCancellation()
+            guard let master = layout.master, masterURIs.contains(master.part.uri), master.theme != nil,
+                  master.layouts.contains(where: { $0.part.uri == layout.part.uri }) else {
+                throw DeckTemplateError.invalid("The template has a slide layout with an incomplete master/theme chain.")
+            }
+        }
+        for rel in deck.package.rels.items where !rel.isExternal {
+            let target = PackURI.resolve(target: rel.target, relativeTo: "/")
+            guard deck.package.parts[target] != nil else {
+                throw DeckTemplateError.invalid("Template relationship targets missing part \(target).")
+            }
+        }
+        for part in deck.package.parts.values {
+            try Task.checkCancellation()
+            for rel in part.rels.items where !rel.isExternal {
+                let target = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
+                guard deck.package.parts[target] != nil else {
+                    throw DeckTemplateError.invalid("Template relationship targets missing part \(target).")
+                }
+            }
+        }
     }
 
     private static func prepare(_ deck: Presentation) throws {
