@@ -42,7 +42,7 @@ enum TableRendering {
             let rows = content.rows
             let title = original.title ?? ""
             let caption = [original.body?.kicker, original.body?.lead, original.body?.source]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+                .compactMap { $0 }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
             func plan(_ caption: String) throws -> TemplateTablePaginationPlan {
                 try PipelineTrace.measure("layout.tablePlan") {
                     try engine.planTablePages(title: title, table: content, caption: caption,
@@ -56,7 +56,11 @@ enum TableRendering {
                 guard !caption.isEmpty else { throw error }
                 // A row that cannot fit even with a short pointer must fail;
                 // never truncate or squeeze it into an accepted deck.
-                pagination = try plan("Full notes and sources follow.")
+                do {
+                    pagination = try plan("Full notes and sources follow.")
+                } catch is LayoutError {
+                    throw error
+                }
                 spilledCaption = caption
             }
             var ids: [String] = []

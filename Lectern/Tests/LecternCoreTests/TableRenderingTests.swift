@@ -263,4 +263,57 @@ import RostrumLayout
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
+
+    @Test func whitespaceOnlyCaptionsDoNotSpillAndPointerRetryPreservesOriginalError() async throws {
+        // 1. Whitespace-only caption components (even many blank lines) must collapse to empty
+        //    instead of triggering pointer spilling and an empty "Notes and sources" slide.
+        let presentation = try Presentation()
+        let engine = TemplateLayoutEngine(presentation: presentation)
+        let whitespaceDeck = DeckIR(meta: Meta(title: "Whitespace"), slides: [
+            IRSlide(id: "ws-table", layout: "table", title: "Evidence",
+                    body: Body(kicker: "   \t  ",
+                               table: IRTable(headers: ["ID", "Observation"], rows: [["R1", "Short fact"]]),
+                               lead: "\n  \n",
+                               source: String(repeating: "   \n", count: 80)))
+        ])
+        let prepared = try TableRendering.prepare(whitespaceDeck, engine: engine)
+        #expect(prepared.deck.slides.count == 1)
+        #expect(prepared.notes.isEmpty)
+        #expect(!prepared.warnings.contains { $0.contains("full notes and sources") })
+        #expect(prepared.groups["ws-table"]?.plan.caption == "")
+
+        // 2. If the pointer retry ("Full notes and sources follow.") also throws LayoutError,
+        //    the original table LayoutError must be rethrown rather than masked.
+        let oversizedRow = String(repeating: "Retain this word. ", count: 1500)
+        let errorDeck = DeckIR(meta: Meta(title: "PreserveError"), slides: [
+            IRSlide(id: "err-table", layout: "table", title: "Evidence",
+                    body: Body(table: IRTable(headers: ["Col"], rows: [[oversizedRow]]),
+                               source: "X"))
+        ])
+        let maskingEngine = TemplateLayoutEngine(presentation: presentation) { request in
+            if request.text.contains("Full notes and sources follow.") { return 10_000 }
+            return 14
+        }
+        do {
+            _ = try TableRendering.prepare(errorDeck, engine: maskingEngine)
+            Issue.record("Expected LayoutError for oversized table row")
+        } catch let error as LayoutError {
+            let description = String(describing: error)
+            #expect(description.contains("Unsupported or overflowing table cell at row 1, column 0"))
+            #expect(!description.contains("object and caption need more space"))
+        }
+
+        // 3. Cancellation during the pointer retry must propagate CancellationError (not original LayoutError).
+        let cancelledTask = Task {
+            let cancelEngine = TemplateLayoutEngine(presentation: try Presentation()) { request in
+                if request.text.contains("Full notes and sources follow.") {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return 14
+                }
+                return 14
+            }
+            _ = try TableRendering.prepare(errorDeck, engine: cancelEngine)
+        }
+        await #expect(throws: CancellationError.self) { try await cancelledTask.value }
+    }
 }

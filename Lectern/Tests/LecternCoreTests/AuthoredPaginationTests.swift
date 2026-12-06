@@ -103,4 +103,42 @@ import Rostrum
         let recoveredText = after.slides.flatMap { $0.shapes.all.compactMap { $0.textFrame?.text } }.joined(separator: "\n")
         #expect(facts.allSatisfy { recoveredText.contains($0) })
     }
+
+    @Test func twoColumnTailFallsBackWhenBulletsContinuationCannotFit() async throws {
+        let leftBullets = (1...5).map { "Left \($0)" }
+        let rightBullets = ["Right 1"]
+        let original = IRSlide(id: "a", sectionId: "s", layout: "twoColumn", title: "Evidence",
+            body: Body(left: .init(heading: "Long side heading", bullets: leftBullets),
+                       right: .init(heading: "Short side heading", bullets: rightBullets),
+                       source: "Citation"), notes: "Notes")
+        let deck = DeckIR(meta: Meta(title: "Fallback"), sections: [.init(id: "s", title: "Evidence", slideIds: ["a"])], slides: [original])
+        var usageLayouts: [String] = []
+        let result = try AuthoredPagination.prepare(deck, images: [:], usage: { slide, _ in
+            usageLayouts.append(slide.layout)
+            let count = max(slide.body?.left?.bullets.count ?? 0, slide.body?.right?.bullets.count ?? 0)
+            return count <= 2 ? Double(count) / 2.0 : nil
+        }, fits: { slide, _ in
+            if slide.kind == .bullets { return false }
+            return max(slide.body?.left?.bullets.count ?? 0, slide.body?.right?.bullets.count ?? 0) <= 2
+        })
+        #expect(result.deck.slides.count == 3)
+        #expect(result.deck.slides.allSatisfy { $0.kind == .twoColumn })
+        #expect(!usageLayouts.isEmpty && usageLayouts.allSatisfy { $0 == "twoColumn" })
+        #expect(result.deck.slides.flatMap { $0.body?.left?.bullets ?? [] } == leftBullets)
+        #expect(result.deck.slides.flatMap { $0.body?.right?.bullets ?? [] } == rightBullets)
+        #expect(result.deck.slides.allSatisfy { $0.body?.left?.heading == "Long side heading" && $0.body?.right?.heading == "Short side heading" })
+        #expect(result.deck.sections?[0].slideIds == result.deck.slides.map(\.id))
+
+        // Cancellation during continuation reflow must propagate instead of falling back.
+        let cancelled = Task {
+            try AuthoredPagination.prepare(deck, images: [:]) { slide, _ in
+                if slide.kind == .bullets {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    throw CancellationError()
+                }
+                return max(slide.body?.left?.bullets.count ?? 0, slide.body?.right?.bullets.count ?? 0) <= 2
+            }
+        }
+        await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+    }
 }

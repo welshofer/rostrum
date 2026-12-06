@@ -21,9 +21,9 @@ final class AuthoredProbeCache {
         encoder.outputFormatting = [.sortedKeys]
         return encoder
     }()
-    private var outcomes: [Key: Outcome] = [:]
-    private(set) var retainedBytes = 0
-    var count: Int { outcomes.count }
+    private let cache = CostLimitedCache<Key, Outcome>(capacity: 64, costLimit: 262_144)
+    var retainedBytes: Int { cache.totalCost }
+    var count: Int { cache.count }
 
     func evaluate(_ input: IRSlide, hasImage: Bool, needsUsage: Bool,
                   create: () throws -> Outcome) throws -> Outcome {
@@ -37,7 +37,7 @@ final class AuthoredProbeCache {
             return result
         }
         let key = Key(input: data, hasImage: hasImage)
-        if let cached = outcomes[key] {
+        if let cached = cache.value(forKey: key) {
             switch cached {
             case .rejected: return cached
             case .fits(let usage) where !needsUsage || usage != nil: return cached
@@ -46,20 +46,11 @@ final class AuthoredProbeCache {
         }
         let result = try create()
         try Task.checkCancellation()
-        let bytes = key.input.count + result.messageBytes
-        // Retain no slide/XML objects. Large bodies and excess entries use the
-        // ordinary path, so a large deck cannot grow this scratch space forever.
-        if key.input.count <= 65_536 {
-            if let previous = outcomes[key] {
-                let previousBytes = key.input.count + previous.messageBytes
-                if bytes <= 262_144 - (retainedBytes - previousBytes) {
-                    outcomes[key] = result
-                    retainedBytes += bytes - previousBytes
-                }
-            } else if outcomes.count < 64, bytes <= 262_144 - retainedBytes {
-                outcomes[key] = result
-                retainedBytes += bytes
-            }
+        // Retain no slide/XML objects. Large bodies bypass the cache, and older
+        // entries evict LRU within strict count and byte limits so later slides
+        // in a large deck still reuse pagination probes without growing unbounded.
+        if key.input.count <= 65_536, result.messageBytes <= 262_144 - key.input.count {
+            cache.insert(result, forKey: key, cost: key.input.count + result.messageBytes)
         }
         return result
     }
