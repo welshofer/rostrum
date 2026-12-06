@@ -245,11 +245,9 @@ import Rostrum
         //    before any paid LLM request.
         let brokenLayoutDeck = try source(slides: 0)
         let targetLayout = try #require(brokenLayoutDeck.layouts.dropFirst().first ?? brokenLayoutDeck.layouts.first)
-        if let masterRel = targetLayout.part.rels.first(ofType: RelType.slideMaster) {
-            targetLayout.part.rels.remove(rId: masterRel.rId)
-            targetLayout.part.rels.add(type: RelType.slideMaster, target: "../slideMasters/slideMaster99.xml")
-            targetLayout.part.markDirty()
-        }
+        let masterRel = try #require(targetLayout.part.rels.first(ofType: RelType.slideMaster))
+        targetLayout.part.rels.remove(rId: masterRel.rId)
+        targetLayout.part.rels.add(type: RelType.slideMaster, target: "../slideMasters/slideMaster99.xml")
         #expect(throws: DeckTemplateError.self) {
             _ = try DeckTemplate(data: brokenLayoutDeck.serializedData(), name: "dangling-layout.potx")
         }
@@ -261,15 +259,44 @@ import Rostrum
         _ = try brokenMasterDeck.slides.importAll(from: extra)
         #expect(brokenMasterDeck.slideMasters.count == 2)
         let secondMaster = brokenMasterDeck.slideMasters[1]
-        if let themeRel = secondMaster.part.rels.first(ofType: RelType.theme) {
-            let themeURI = PackURI.resolve(target: themeRel.target, relativeTo: secondMaster.part.uri.baseURI)
-            brokenMasterDeck.package.removePart(at: themeURI)
-        }
+        let themeRel = try #require(secondMaster.part.rels.first(ofType: RelType.theme))
+        let themeURI = PackURI.resolve(target: themeRel.target, relativeTo: secondMaster.part.uri.baseURI)
+        brokenMasterDeck.package.removePart(at: themeURI)
         #expect(throws: DeckTemplateError.self) {
             _ = try DeckTemplate(data: brokenMasterDeck.serializedData(), name: "dangling-theme.potx")
         }
 
-        // 3. Valid template strips source slides and large source-slide-only payloads once in init,
+        // 3. Layout back-link pointing to a different existing master must fail at DeckTemplate.init
+        //    (independently of missing-part detection).
+        let mismatchedMasterDeck = try source(slides: 0)
+        let extraForMismatch = try source(slides: 1)
+        extraForMismatch.theme.majorFont = "Courier New"
+        _ = try mismatchedMasterDeck.slides.importAll(from: extraForMismatch)
+        #expect(mismatchedMasterDeck.slideMasters.count == 2)
+        let firstMaster = mismatchedMasterDeck.slideMasters[0]
+        let otherMaster = mismatchedMasterDeck.slideMasters[1]
+        let firstMasterLayout = try #require(firstMaster.layouts.first)
+        let backRel = try #require(firstMasterLayout.part.rels.first(ofType: RelType.slideMaster))
+        firstMasterLayout.part.rels.remove(rId: backRel.rId)
+        firstMasterLayout.part.rels.add(
+            type: RelType.slideMaster,
+            target: firstMasterLayout.part.uri.relativeReference(to: otherMaster.part.uri)
+        )
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: mismatchedMasterDeck.serializedData(), name: "mismatched-master.potx")
+        }
+
+        // 4. Dangling r:id inside p:sldLayoutIdLst whose relationship was removed from .rels must fail.
+        let danglingIdDeck = try source(slides: 0)
+        let masterPart = try #require(danglingIdDeck.slideMasters.first?.part)
+        let layoutIdList = try #require(masterPart.dom().firstChild(named: "p:sldLayoutIdLst"))
+        layoutIdList.appendElement(XML.Element("p:sldLayoutId", attributes: [("id", "2147499999"), ("r:id", "rId999")]))
+        masterPart.markDirty()
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: danglingIdDeck.serializedData(), name: "dangling-layout-id.potx")
+        }
+
+        // 5. Valid template strips source slides and large source-slide-only payloads once in init,
         //    retaining only prepared stripped bytes rather than raw source bytes.
         let bulky = try source(slides: 2)
         let slide0 = try bulky.slides[0]
@@ -295,6 +322,7 @@ import Rostrum
         )
         #expect(retainedData.count < rawBytes.count / 2)
         let reopenedRetained = try Presentation(data: retainedData)
+        #expect(reopenedRetained.documentKind == .presentation)
         #expect(reopenedRetained.slides.count == 0)
         #expect(reopenedRetained.package.parts[attachmentURI] == nil)
 

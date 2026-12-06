@@ -119,27 +119,47 @@ public struct DeckTemplate: Sendable {
     }
 
     private static func validateTemplateRelationships(in deck: Presentation) throws {
-        guard !deck.slideMasters.isEmpty, !deck.allLayouts.isEmpty else {
+        let main = try deck.package.mainDocumentPart()
+        let masterEntries = try main.dom().firstChild(named: "p:sldMasterIdLst")?.children(named: "p:sldMasterId") ?? []
+        let masters = deck.slideMasters
+        guard !masters.isEmpty else {
             throw DeckTemplateError.invalid("The template needs a readable slide master, layout and theme.")
         }
-        let masterURIs = Set(deck.slideMasters.map(\.part.uri))
-        for master in deck.slideMasters {
+        let mainRels = Dictionary(main.rels.items.map { ($0.rId, $0) }, uniquingKeysWith: { first, _ in first })
+        for entry in masterEntries {
+            try Task.checkCancellation()
+            guard let rId = entry[attribute: "r:id"],
+                  let rel = mainRels[rId], !rel.isExternal, rel.type == RelType.slideMaster,
+                  deck.package.parts[PackURI.resolve(target: rel.target, relativeTo: main.uri.baseURI)] != nil else {
+                throw DeckTemplateError.invalid("The template has a slide master list entry with a missing or external relationship.")
+            }
+        }
+        var hasLayout = false
+        for master in masters {
             try Task.checkCancellation()
             guard let theme = master.theme, deck.package.parts[theme.part.uri] != nil else {
                 throw DeckTemplateError.invalid("The template has a slide master with a missing theme.")
             }
+            let masterRels = Dictionary(master.part.rels.items.map { ($0.rId, $0) }, uniquingKeysWith: { first, _ in first })
+            let layoutEntries = try master.part.dom().firstChild(named: "p:sldLayoutIdLst")?.children(named: "p:sldLayoutId") ?? []
+            for entry in layoutEntries {
+                try Task.checkCancellation()
+                guard let rId = entry[attribute: "r:id"],
+                      let rel = masterRels[rId], !rel.isExternal, rel.type == RelType.slideLayout,
+                      deck.package.parts[PackURI.resolve(target: rel.target, relativeTo: master.part.uri.baseURI)] != nil else {
+                    throw DeckTemplateError.invalid("The template has a slide layout list entry with a missing or external relationship.")
+                }
+            }
             for layout in master.layouts {
+                try Task.checkCancellation()
+                hasLayout = true
                 guard let backMaster = layout.master, backMaster.part.uri == master.part.uri else {
                     throw DeckTemplateError.invalid("The template has a slide layout with a broken master link.")
                 }
             }
         }
-        for layout in deck.allLayouts {
-            try Task.checkCancellation()
-            guard let master = layout.master, masterURIs.contains(master.part.uri), master.theme != nil,
-                  master.layouts.contains(where: { $0.part.uri == layout.part.uri }) else {
-                throw DeckTemplateError.invalid("The template has a slide layout with an incomplete master/theme chain.")
-            }
+        guard hasLayout else {
+            throw DeckTemplateError.invalid("The template needs a readable slide master, layout and theme.")
         }
         for rel in deck.package.rels.items where !rel.isExternal {
             let target = PackURI.resolve(target: rel.target, relativeTo: "/")
