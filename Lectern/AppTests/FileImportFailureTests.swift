@@ -51,14 +51,11 @@ import UniformTypeIdentifiers
         #expect(chosen == nil)
     }
 
-    @Test func templateImportAllowsBothPotxAndPptx() {
+    @Test func templateImportAllowsBothPotxAndPptx() throws {
         let types = ComposeImportKind.template.contentTypes
-        if let potx = UTType(filenameExtension: "potx") {
-            #expect(types.contains(potx))
-        }
-        if let pptx = UTType(filenameExtension: "pptx") {
-            #expect(types.contains(pptx))
-        }
-        #expect(!types.isEmpty)
+        let potx = try #require(UTType(filenameExtension: "potx"))
+        let pptx = try #require(UTType(filenameExtension: "pptx"))
+        #expect(types.contains(potx))
+        #expect(types.contains(pptx))
     }
 }

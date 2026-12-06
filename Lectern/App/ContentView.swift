@@ -99,7 +99,7 @@ struct ContentView: View {
             return true
         } isTargeted: { droppingDeck = app.phase != .generating && $0 }
         .overlay {
-            if droppingDeck {
+            if droppingDeck && app.phase != .generating {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(.tint, style: StrokeStyle(lineWidth: 2, dash: [7]))
                     .padding(10)
@@ -262,10 +262,12 @@ struct ContentView: View {
 /// both a real failure and a plain Cancel into "do nothing" — no message, no
 /// spinner, no explanation. This keeps the failure.
 ///
-/// A user's Cancel never arrives here as a `.failure`: SwiftUI dismisses it
-/// with no callback at all, so any `.failure` that does reach this point is a
-/// genuine problem — an unmounted volume, a refused sandbox bookmark, an iCloud
-/// file that isn't downloaded — and worth a word.
+/// A user's Cancel normally never arrives here as a `.failure` because SwiftUI
+/// dismisses it without invoking the callback, and `handle(_:onChosen:)` also
+/// defensively ignores `CocoaError(.userCancelled)` / `NSUserCancelledError`
+/// if a platform importer ever surfaces it. Any other `.failure` is a genuine
+/// problem — an unmounted volume, a refused sandbox bookmark, an iCloud file
+/// that isn't downloaded — and worth a word.
 ///
 /// Factored out of the three call sites' closures so that once-silent failure
 /// path is directly testable, without hosting the SwiftUI view that owns the
@@ -727,6 +729,7 @@ private struct DraftingTile: View {
 
 struct ResultView: View {
     @State private var showingRecovery = false
+    @State private var disclosureHeight: CGFloat?
     @Environment(AppState.self) private var app
     let result: DeckResult
     #if os(iOS)
@@ -846,8 +849,13 @@ struct ResultView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        disclosureHeight = newHeight
+                    }
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: disclosureHeight.map { min($0, 220) } ?? 220)
             }
             }
             .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
@@ -869,7 +877,7 @@ struct FailedView: View {
     @Environment(AppState.self) private var app
     @ScaledMetric(relativeTo: .largeTitle) private var failGlyph: CGFloat = 44
     let message: String
-    var onOpenSettings: () -> Void = {}
+    var onOpenSettings: @MainActor () -> Void = {}
 
     var body: some View {
         @Bindable var app = app
