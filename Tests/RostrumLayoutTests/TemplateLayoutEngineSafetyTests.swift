@@ -622,4 +622,118 @@ import Testing
         #expect(layout.fits)
         #expect(layout.columnWidths.allSatisfy { $0.rawValue >= 1 })
     }
+
+    @Test func composeTablePagesRejectsStaleFittedTitleScaleOrFrame() throws {
+        // 1. Mutating title font size so fitted `fontScale` changes (while raw layout `title.frame`
+        //    and table geometry stay identical) must be rejected by `composeTablePages`.
+        let scaleDeck = try Presentation()
+        let scaleLayout = try #require(scaleDeck.layout(type: "obj"))
+        let scaleTitle = try #require(
+            scaleLayout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first { shape in
+                    shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "type"] == "title"
+                }
+        )
+        let scaleTxBody = try #require(scaleTitle.firstChild(named: "p:txBody"))
+        func setTitleStyle(txBody: XML.Element, autofit: String, sz: String) {
+            txBody.removeChildren(named: "a:bodyPr")
+            txBody.children.insert(.element(XML.Element("a:bodyPr", children: [
+                .element(XML.Element(autofit)),
+            ])), at: 0)
+            txBody.removeChildren(named: "a:lstStyle")
+            txBody.children.insert(.element(XML.Element("a:lstStyle", children: [
+                .element(XML.Element("a:lvl1pPr", children: [
+                    .element(XML.Element("a:defRPr", attributes: [("sz", sz)])),
+                ])),
+            ])), at: 1)
+        }
+        setTitleStyle(txBody: scaleTxBody, autofit: "a:normAutofit", sz: "2000")
+        scaleLayout.part.markDirty()
+
+        let table = TemplateTableContent(rows: [["Metric", "Value"], ["Latency", "12ms"]])
+        let longTitle = "Quarterly Platform Reliability and Throughput Performance Summary Across Regions"
+        let scaleEngine = TemplateLayoutEngine(presentation: scaleDeck)
+        let scalePlan = try scaleEngine.planTablePages(
+            title: longTitle,
+            table: table,
+            layoutURI: scaleLayout.part.uri.value
+        )
+        let titleIdx = try #require(scalePlan.pages.first?.slide.title.index)
+        let beforeFit = try #require(scalePlan.pages.first?.slide.textFits[titleIdx])
+        #expect(beforeFit.fontScale == 1.0)
+
+        // Increase title size so normAutofit shrinks fontScale while raw title.frame stays identical.
+        setTitleStyle(txBody: scaleTxBody, autofit: "a:normAutofit", sz: "3600")
+        scaleLayout.part.markDirty()
+        let replannedScale = try scaleEngine.planTablePages(
+            title: longTitle,
+            table: table,
+            layoutURI: scaleLayout.part.uri.value
+        )
+        let afterFit = try #require(replannedScale.pages.first?.slide.textFits[titleIdx])
+        #expect(afterFit.fontScale < beforeFit.fontScale)
+        #expect(replannedScale.pages.first?.slide.title.frame == scalePlan.pages.first?.slide.title.frame)
+
+        let initialCount = scaleDeck.slides.count
+        do {
+            _ = try scaleEngine.composeTablePages(scalePlan)
+            Issue.record("Expected composeTablePages to reject stale title fontScale")
+        } catch let error as LayoutError {
+            #expect(error.description.contains("geometry changed"))
+        }
+        #expect(scaleDeck.slides.count == initialCount)
+
+        // 2. Mutating title font size without autofit so `titleFit` expands the fitted `frame`
+        //    into the wider content span (while raw layout `title.frame` and `fontScale` stay identical) must also fail.
+        let frameDeck = try Presentation()
+        let frameLayout = try #require(frameDeck.layout(type: "obj"))
+        let frameTitle = try #require(
+            frameLayout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first { shape in
+                    shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "type"] == "title"
+                }
+        )
+        let frameTxBody = try #require(frameTitle.firstChild(named: "p:txBody"))
+        frameTitle.firstChild(named: "p:spPr")?.removeChildren(named: "a:xfrm")
+        frameTitle.firstChild(named: "p:spPr")?.appendElement(XML.Element("a:xfrm", children: [
+            .element(XML.Element("a:off", attributes: [("x", String(EMU.points(40).rawValue)), ("y", String(EMU.points(20).rawValue))])),
+            .element(XML.Element("a:ext", attributes: [("cx", String(EMU.points(180).rawValue)), ("cy", String(EMU.points(42).rawValue))])),
+        ]))
+        setTitleStyle(txBody: frameTxBody, autofit: "a:noAutofit", sz: "1200")
+        frameLayout.part.markDirty()
+
+        let frameEngine = TemplateLayoutEngine(presentation: frameDeck)
+        let mediumTitle = String(repeating: "W ", count: 14)
+        let framePlan = try frameEngine.planTablePages(
+            title: mediumTitle,
+            table: table,
+            layoutURI: frameLayout.part.uri.value
+        )
+        let frameTitleIdx = try #require(framePlan.pages.first?.slide.title.index)
+        let beforeFrameFit = try #require(framePlan.pages.first?.slide.textFits[frameTitleIdx])
+        #expect(beforeFrameFit.frame.width == .points(180))
+        #expect(beforeFrameFit.fontScale == 1.0)
+
+        // Increase font size so narrow 180x42pt frame wraps to 2 lines (>42pt) and textFit vertically expands fitted frame.height at fontScale == 1.0.
+        setTitleStyle(txBody: frameTxBody, autofit: "a:noAutofit", sz: "2400")
+        frameLayout.part.markDirty()
+        let replannedFrame = try frameEngine.planTablePages(
+            title: mediumTitle,
+            table: table,
+            layoutURI: frameLayout.part.uri.value
+        )
+        let afterFrameFit = try #require(replannedFrame.pages.first?.slide.textFits[frameTitleIdx])
+        #expect(afterFrameFit.frame.height > beforeFrameFit.frame.height)
+        #expect(afterFrameFit.fontScale == beforeFrameFit.fontScale)
+        #expect(replannedFrame.pages.first?.slide.title.frame == framePlan.pages.first?.slide.title.frame)
+
+        let frameInitialCount = frameDeck.slides.count
+        do {
+            _ = try frameEngine.composeTablePages(framePlan)
+            Issue.record("Expected composeTablePages to reject stale expanded title frame")
+        } catch let error as LayoutError {
+            #expect(error.description.contains("geometry changed"))
+        }
+        #expect(frameDeck.slides.count == frameInitialCount)
+    }
 }
