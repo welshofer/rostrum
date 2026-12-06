@@ -339,6 +339,19 @@ import Rostrum
         #expect(multiReport.missing.count == 3)
         #expect(multiDeck.fonts.metrics(for: "DejaVu Sans", bold: false, italic: false) != nil)
 
+        // >32 invalid PostScript records before a valid ASCII PostScript name must not starve the valid name.
+        let invalidLeadingPS: [(Int, Int, Int, Int, Data)] = (0..<35).map { i in
+            let utf16 = Data("Invalid PS \(i)".utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+            return (3, 1, 0x0409 + i, 6, utf16)
+        }
+        let validTrailingPS = Data("TrailingValidPS".utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+        let strippedPS = try replacingNames(original, values: [6: "Invalid Base PS"])
+        let withInvalidPrefix = try appendingNameRecords(
+            strippedPS,
+            extra: invalidLeadingPS + [(3, 1, 0x0809, 6, validTrailingPS)]
+        )
+        #expect(InstalledFonts.postScriptNames(in: withInvalidPrefix, fontIndex: 0) == ["TrailingValidPS"])
+
         // 2. Non-Roman platform=1 (encodingID != 0, e.g. Japanese Shift-JIS encoding 1) records are skipped,
         //    while valid Mac Roman (platform=1, encodingID=0) records continue to decode.
         let withMacRecords = try appendingNameRecords(original, extra: [
@@ -350,7 +363,8 @@ import Rostrum
         #expect(filteredPS.contains("MacRomanValidPS"))
         #expect(!filteredPS.contains("ShiftJISFakePS"))
 
-        // 3. Unrelated rank-2 files in an Office directory must not burn session file limits or starve real matches.
+        // 3. Unrelated rank-2 files in an Office directory must not burn session file limits or starve real matches,
+        //    and hyphenated multi-word Office filenames (e.g. Aptos-Display.ttf) match cleanly without host font reliance.
         let officeDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: officeDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: officeDir) }
@@ -358,17 +372,26 @@ import Rostrum
         for i in 0..<10 {
             try unrelated.write(to: officeDir.appendingPathComponent(String(format: "%02d-unrelated.ttf", i)))
         }
-        try original.write(to: officeDir.appendingPathComponent("DejaVu Sans.ttf"))
+        let targetFamily = "Loop36 Office Display"
+        let targetData = try replacingNames(original, values: [1: targetFamily, 16: targetFamily])
+        try targetData.write(to: officeDir.appendingPathComponent("Loop36-Office-Display.ttf"))
         let officeDeck = try Presentation()
         let officeSession = InstalledFonts.Session(
             officeDirectories: [officeDir],
-            limits: InstalledFonts.Session.Limits(files: 2)
+            limits: InstalledFonts.Session.Limits(files: 1)
         )
-        let officeReport = officeSession.register(in: officeDeck, families: ["AAA Missing Family", "DejaVu Sans"])
-        #expect(officeDeck.fonts.metrics(for: "DejaVu Sans", bold: false, italic: false) != nil)
+        let officeReport = officeSession.register(in: officeDeck, families: ["AAA Missing Family", targetFamily])
+        #expect(officeDeck.fonts.data(for: FontFaceKey(family: targetFamily)) == targetData)
         #expect(officeReport.missing.count == 7)
 
-        // 4. A corrupt/unreadable face 0 in a .ttc collection does not abort parsing valid face 1.
+        // 4. A corrupt/unreadable face 0 in a .ttc collection does not abort parsing valid face 1,
+        //    and faceCount bounds truncated/zero/oversized TTC headers strictly.
+        #expect(InstalledFonts.faceCount(in: Data()) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66])) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF])) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 99] + Array(repeating: 0, count: 400))) == 64)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 10] + Array(repeating: 0, count: 8))) == 2)
         func u16(_ data: Data, _ p: Int) -> Int { Int(data[p]) << 8 | Int(data[p + 1]) }
         func u32(_ data: Data, _ p: Int) -> Int { u16(data, p) << 16 | u16(data, p + 2) }
         func put32(_ value: Int, at p: Int, in data: inout Data) {

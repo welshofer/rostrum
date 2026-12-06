@@ -117,7 +117,7 @@ enum InstalledFonts {
             lookupCount += 1
             if let candidates { return Array(candidates(face).prefix(128)) }
             var result = InstalledFonts.systemFile(for: face).map { [$0] } ?? []
-            let stem = face.family.lowercased().replacingOccurrences(of: " ", with: "")
+            let stem = InstalledFonts.normalizedStem(face.family)
             guard !stem.isEmpty else { return result }
             for directory in directories {
                 if listings[directory] == nil {
@@ -132,8 +132,7 @@ enum InstalledFonts {
                     listings[directory] = files.sorted { $0.path < $1.path }
                 }
                 let matched = listings[directory, default: []].compactMap { url -> (rank: Int, url: URL)? in
-                    let name = url.deletingPathExtension().lastPathComponent
-                        .lowercased().replacingOccurrences(of: " ", with: "")
+                    let name = InstalledFonts.normalizedStem(url.deletingPathExtension().lastPathComponent)
                     if name == stem { return (0, url) }
                     if name.hasPrefix(stem) { return (1, url) }
                     return nil
@@ -186,6 +185,10 @@ enum InstalledFonts {
         }
     }
 
+    private static func normalizedStem(_ value: String) -> String {
+        value.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+    }
+
     private static func systemFile(for face: FontFaceKey) -> Candidate? {
         #if canImport(CoreText)
         let base = CTFontCreateWithName(face.family as CFString, 12, nil)
@@ -224,14 +227,14 @@ enum InstalledFonts {
         // OpenType recommends a 127-character maximum; name ID 6 uses printable
         // ASCII except [](){}<>/%. Bound decoding before allocating each string.
         // https://learn.microsoft.com/en-us/typography/opentype/spec/name
-        names(in: data, fontIndex: fontIndex, nameID: 6).filter {
+        names(in: data, fontIndex: fontIndex, nameID: 6) {
             $0.utf8.count <= 127 && $0.utf8.allSatisfy { byte in
                 byte >= 33 && byte <= 126 && ![91, 93, 40, 41, 123, 125, 60, 62, 47, 37].contains(byte)
             }
         }
     }
 
-    private static func faceCount(in data: Data) -> Int {
+    static func faceCount(in data: Data) -> Int {
         guard data.starts(with: [0x74, 0x74, 0x63, 0x66]) else { return data.isEmpty ? 0 : 1 }
         guard data.count >= 12 else { return 0 }
         let base = data.startIndex + 8
@@ -239,10 +242,11 @@ enum InstalledFonts {
             | (UInt32(data[base + 1]) << 16)
             | (UInt32(data[base + 2]) << 8)
             | UInt32(data[base + 3])
-        return Int(min(count, 64))
+        return min(Int(min(count, 64)), (data.count - 12) / 4)
     }
 
-    private static func names(in data: Data, fontIndex: Int, nameID: Int) -> [String] {
+    private static func names(in data: Data, fontIndex: Int, nameID: Int,
+                              where include: (String) -> Bool = { _ in true }) -> [String] {
         let startOffset = data.startIndex
         func u16(_ p: Int) -> Int? {
             guard p >= 0, p <= data.count - 2 else { return nil }
@@ -281,7 +285,8 @@ enum InstalledFonts {
                 else { continue }
                 let begin = offset + storage + start
                 let slice = data[(startOffset + begin)..<(startOffset + begin + bytes)]
-                if let name = String(data: slice, encoding: encoding), !name.isEmpty, !names.contains(name) {
+                if let name = String(data: slice, encoding: encoding),
+                   !name.isEmpty, include(name), !names.contains(name) {
                     names.append(name)
                     if names.count == 32 { break }
                 }
