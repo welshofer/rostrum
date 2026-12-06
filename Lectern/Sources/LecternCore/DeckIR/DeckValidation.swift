@@ -49,7 +49,7 @@ public struct DeckValidator: Sendable {
         deck.slides = deck.slides.map { slide in
             var s = slide
             if case .unknown(let raw) = s.kind {
-                if s.body?.bullets != nil {
+                if !(s.body?.bullets ?? []).isEmpty {
                     warnings.append("slide \"\(s.id)\": unknown layout \"\(raw)\" downgraded to bullets")
                     s.layout = "bullets"
                 } else {
@@ -76,19 +76,19 @@ public struct DeckValidator: Sendable {
                     warnings.append("slide \"\(s.id)\": \(cells.count) quadrants is not a 2x2 — laid out as bands")
                     s.body?.items = cells.map { "\($0.heading) — \($0.detail)" }
                     s.layout = "bands"
-                } else if s.body?.bullets != nil {
+                } else if !(s.body?.bullets ?? []).isEmpty {
                     warnings.append("slide \"\(s.id)\": quadrant without four cells downgraded to bullets")
                     s.layout = "bullets"
                 }
             case .timeline where (s.body?.milestones ?? []).isEmpty:
-                if s.body?.bullets != nil {
+                if !(s.body?.bullets ?? []).isEmpty {
                     warnings.append("slide \"\(s.id)\": timeline without milestones downgraded to bullets")
                     s.layout = "bullets"
                 }
             case .table where (s.body?.table?.rows ?? []).isEmpty:
                 if let table = s.body?.table,
                    table.additionalHeaders != nil || table.merges != nil || table.textDirections != nil { break }
-                if s.body?.bullets != nil {
+                if !(s.body?.bullets ?? []).isEmpty {
                     warnings.append("slide \"\(s.id)\": table without rows downgraded to bullets")
                     s.layout = "bullets"
                 }
@@ -184,6 +184,23 @@ public struct DeckValidator: Sendable {
 
     /// Bullet-compatible content already on a slide, or nil when there is none.
     private static func bulletsFor(_ slide: IRSlide) -> [Bullet]? {
+        switch slide.kind {
+        case .diagram:
+            if let steps = slide.body?.diagram?.items, !steps.isEmpty { return steps.map { Bullet(text: $0) } }
+        case .quadrant:
+            if let cells = slide.body?.quadrants, !cells.isEmpty {
+                return cells.map { Bullet(text: "\($0.heading) — \($0.detail)") }
+            }
+        case .timeline:
+            if let marks = slide.body?.milestones, !marks.isEmpty {
+                return marks.map { Bullet(text: "\($0.label) — \($0.detail)") }
+            }
+        case .bands:
+            if let items = slide.body?.items, !items.isEmpty { return items.map { Bullet(text: $0) } }
+            if let bullets = slide.body?.bullets, !bullets.isEmpty { return bullets }
+        default:
+            break
+        }
         if let bullets = slide.body?.bullets, !bullets.isEmpty { return bullets }
         if let items = slide.body?.items, !items.isEmpty { return items.map { Bullet(text: $0) } }
         if let steps = slide.body?.diagram?.items, !steps.isEmpty { return steps.map { Bullet(text: $0) } }

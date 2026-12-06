@@ -1737,6 +1737,121 @@ import Rostrum
         #expect(rendered.droppedContent.contains { $0.contains("255") })
     }
 
+    @Test func emptyBulletsDoNotDowngradeAndThinRepeatsPrefersActiveLayoutContent() throws {
+        // 1. Empty `bullets: []` must NOT downgrade unknown, timeline, quadrant, or table slides
+        //    so RepairPrompt receives the true structural error instead of a broken bullets error.
+        let title = IRSlide(id: "s0", layout: "title", title: "Opener")
+        let emptyUnknown = DeckIR(meta: Meta(title: "Empty unknown"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "sankey", title: "Unknown", body: Body(bullets: [])),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyUnknown)
+            Issue.record("Expected unknown layout with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("unknown layout \"sankey\" with no bullets-compatible body") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        let emptyTimeline = DeckIR(meta: Meta(title: "Empty timeline"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "timeline", title: "Roadmap", body: Body(bullets: [], milestones: [])),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyTimeline)
+            Issue.record("Expected timeline with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("timeline requires body.milestones") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        let emptyQuadrant = DeckIR(meta: Meta(title: "Empty quadrant"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "quadrant", title: "Matrix",
+                    body: Body(bullets: [], quadrants: [IRQuadrant(heading: "Only one", detail: "detail")])),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyQuadrant)
+            Issue.record("Expected 1-cell quadrant with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("quadrant requires exactly four quadrants") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        let emptyTable = DeckIR(meta: Meta(title: "Empty table"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "table", title: "Data",
+                    body: Body(bullets: [], table: IRTable(headers: [], rows: []))),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyTable)
+            Issue.record("Expected empty table with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("table requires body.table.headers") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        // 2. thinRepeats must extract bullets from the slide's active layout field first,
+        //    never letting stale `body.bullets` / `body.items` clobber real structured content.
+        var diagramSlides = [title]
+        for i in 1...4 {
+            diagramSlides.append(IRSlide(
+                id: "d\(i)", layout: "diagram", title: "Flow \(i)",
+                body: Body(items: ["Stale item"],
+                           bullets: [Bullet(text: "Stale bullet")],
+                           diagram: IRDiagram(kind: "process", items: ["Step A\(i)", "Step B\(i)"]))
+            ))
+        }
+        let thinnedDiagrams = try DeckValidator().validate(DeckIR(meta: Meta(title: "Diagrams"), slides: diagramSlides))
+        let convertedDiagram = try #require(thinnedDiagrams.deck.slides.first { $0.id == "d4" })
+        #expect(convertedDiagram.layout == "bullets")
+        #expect(convertedDiagram.body?.bullets?.map(\.text) == ["Step A4", "Step B4"])
+
+        var quadrantSlides = [title]
+        for i in 1...4 {
+            quadrantSlides.append(IRSlide(
+                id: "q\(i)", layout: "quadrant", title: "Quad \(i)",
+                body: Body(bullets: [Bullet(text: "Stale quad bullet")],
+                           quadrants: [
+                               IRQuadrant(heading: "Q1", detail: "D1"),
+                               IRQuadrant(heading: "Q2", detail: "D2"),
+                               IRQuadrant(heading: "Q3", detail: "D3"),
+                               IRQuadrant(heading: "Q4", detail: "D4"),
+                           ])
+            ))
+        }
+        let thinnedQuads = try DeckValidator().validate(DeckIR(meta: Meta(title: "Quads"), slides: quadrantSlides))
+        let convertedQuad = try #require(thinnedQuads.deck.slides.first { $0.id == "q4" })
+        #expect(convertedQuad.layout == "bullets")
+        #expect(convertedQuad.body?.bullets?.map(\.text) == ["Q1 — D1", "Q2 — D2", "Q3 — D3", "Q4 — D4"])
+
+        var timelineSlides = [title]
+        for i in 1...4 {
+            timelineSlides.append(IRSlide(
+                id: "t\(i)", layout: "timeline", title: "Timeline \(i)",
+                body: Body(bullets: [Bullet(text: "Stale timeline bullet")],
+                           milestones: [IRMilestone(label: "M1", detail: "Start"), IRMilestone(label: "M2", detail: "Ship")])
+            ))
+        }
+        let thinnedTimelines = try DeckValidator().validate(DeckIR(meta: Meta(title: "Timelines"), slides: timelineSlides))
+        let convertedTimeline = try #require(thinnedTimelines.deck.slides.first { $0.id == "t4" })
+        #expect(convertedTimeline.layout == "bullets")
+        #expect(convertedTimeline.body?.bullets?.map(\.text) == ["M1 — Start", "M2 — Ship"])
+
+        var bandSlides = [title]
+        for i in 1...4 {
+            bandSlides.append(IRSlide(
+                id: "b\(i)", layout: "bands", title: "Bands \(i)",
+                body: Body(items: ["Band 1", "Band 2"],
+                           bullets: [Bullet(text: "Stale band bullet")])
+            ))
+        }
+        let thinnedBands = try DeckValidator().validate(DeckIR(meta: Meta(title: "Bands"), slides: bandSlides))
+        let convertedBand = try #require(thinnedBands.deck.slides.first { $0.id == "b4" })
+        #expect(convertedBand.layout == "bullets")
+        #expect(convertedBand.body?.bullets?.map(\.text) == ["Band 1", "Band 2"])
+    }
+
 }
 
 /// Thread-safe event recorder for the async pipeline.
