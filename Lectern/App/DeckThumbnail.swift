@@ -90,8 +90,10 @@ final class DeckThumbnailStore {
     /// its cap.
     var cacheCount: Int { images.count }
 
-    static func key(url: URL, version: Date, width: CGFloat) -> String {
-        "\(url.path)|\(version.timeIntervalSince1970)|\(Int(width))"
+    static func key(url: URL, version: Date, width: CGFloat, scale: CGFloat = 1) -> String {
+        let pixelWidth = width.isFinite ? Int(width) : 0
+        let scaleHundredths = scale.isFinite && scale > 0 ? Int((scale * 100).rounded()) : 100
+        return "\(url.path)|\(version.timeIntervalSince1970)|\(pixelWidth)|\(scaleHundredths)"
     }
 
     func thumbnail(url: URL, key: String, width: CGFloat, scale: CGFloat) async -> Image? {
@@ -164,17 +166,20 @@ struct DeckThumbnail: View {
     var width: CGFloat = 320
 
     @Environment(\.displayScale) private var displayScale
-    @State private var loaded: Image?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loaded: (key: String, image: Image)?
+    @State private var failedKey: String?
 
     private var key: String {
-        DeckThumbnailStore.key(url: url, version: version, width: width)
+        DeckThumbnailStore.key(url: url, version: version, width: width, scale: displayScale)
     }
 
     /// The cache is read synchronously in `body`: a warm grid draws on the
     /// first frame rather than after a hop through the concurrency runtime, so
     /// returning to the library does no work at all.
     private var image: Image? {
-        loaded ?? DeckThumbnailStore.shared.cached(key)
+        if let loaded, loaded.key == key { return loaded.image }
+        return DeckThumbnailStore.shared.cached(key)
     }
 
     var body: some View {
@@ -182,7 +187,7 @@ struct DeckThumbnail: View {
             if let image {
                 image.resizable().aspectRatio(contentMode: .fill)
             } else {
-                DeckPlacard(title: fallbackTitle, muted: true)
+                DeckPlacard(title: fallbackTitle, muted: failedKey != key)
             }
         }
         // The generated image is whatever shape the slide is; the card decides
@@ -190,12 +195,24 @@ struct DeckThumbnail: View {
         // corners and over the card beside it.
         .clipped()
         .task(id: key) {
+            let requestKey = key
             // Already had it: no request, no decode, and nothing to animate.
-            guard DeckThumbnailStore.shared.cached(key) == nil else { return }
-            let image = await DeckThumbnailStore.shared.thumbnail(
-                url: url, key: key, width: width, scale: displayScale)
+            guard DeckThumbnailStore.shared.cached(requestKey) == nil else {
+                if failedKey == requestKey { failedKey = nil }
+                return
+            }
+            let fetched = await DeckThumbnailStore.shared.thumbnail(
+                url: url, key: requestKey, width: width, scale: displayScale)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) { loaded = image }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                if let fetched {
+                    loaded = (requestKey, fetched)
+                    if failedKey == requestKey { failedKey = nil }
+                } else {
+                    if loaded?.key == requestKey { loaded = nil }
+                    failedKey = requestKey
+                }
+            }
         }
     }
 }
@@ -207,10 +224,17 @@ struct DeckPlacard: View {
     /// True while the thumbnail is still being fetched, so the placard reads as
     /// "loading" rather than as the final answer.
     var muted = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var surfaceColors: [Color] {
+        colorScheme == .dark
+            ? [Color(white: 0.22), Color(white: 0.16)]
+            : [Color(white: 0.97), Color(white: 0.90)]
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            LinearGradient(colors: [Color(white: 0.97), Color(white: 0.90)],
+            LinearGradient(colors: surfaceColors,
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if !muted {
                 Text(title)

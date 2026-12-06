@@ -115,6 +115,20 @@ import Testing
         #expect(store.cached(key) != nil)
     }
 
+    @MainActor
+    @Test func thumbnailStoreKeyDistinguishesDisplayScale() {
+        let url = URL(fileURLWithPath: "/decks/hello.pptx")
+        let version = Date(timeIntervalSince1970: 42)
+        let defaultScale = DeckThumbnailStore.key(url: url, version: version, width: 320)
+        let scale1x = DeckThumbnailStore.key(url: url, version: version, width: 320, scale: 1)
+        let scale2x = DeckThumbnailStore.key(url: url, version: version, width: 320, scale: 2)
+        let scale3x = DeckThumbnailStore.key(url: url, version: version, width: 320, scale: 3)
+
+        #expect(defaultScale == scale1x)
+        #expect(scale1x != scale2x)
+        #expect(scale2x != scale3x)
+    }
+
     // MARK: - SlideRasterizer (macOS only — the rasteriser does not exist on iOS)
 
     #if os(macOS)
