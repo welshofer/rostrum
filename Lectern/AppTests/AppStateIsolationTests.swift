@@ -59,9 +59,39 @@ import LecternCore
         #expect(right.app.library.map(\.url.standardizedFileURL) == [rightURL.standardizedFileURL])
     }
 
+    @Test func navigationAndInspectionAreIgnoredWhileGenerating() async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let app = context.app
+        let probe = InvocationProbe()
+        app.phase = .generating
+
+        app.goHome()
+        #expect(app.phase == .generating)
+
+        app.startCreate()
+        #expect(app.phase == .generating)
+
+        app.chooseDeckToInspect()
+        #expect(!app.isChoosingDeckToInspect)
+
+        let task = app.inspect(deckAt: context.libraryDirectory.appendingPathComponent("blocked.pptx")) { _, _ in
+            await probe.mark()
+            throw CancellationError()
+        }
+        await task.value
+        #expect(app.phase == .generating)
+        #expect(await !probe.called)
+    }
+
     private func snapshot(_ defaults: UserDefaults, keys: [String]) -> NSDictionary {
         var values: [String: Any] = [:]
         for key in keys { values[key] = defaults.object(forKey: key) ?? NSNull() }
         return values as NSDictionary
     }
+}
+
+private actor InvocationProbe {
+    private(set) var called = false
+    func mark() { called = true }
 }

@@ -788,12 +788,19 @@ final class AppState {
                 // them unconditionally is what dropped a live generation off
                 // the screen.
                 guard self.runs.isCurrent(run) else { return }
+                self.runs.abandon()
+                self.task = nil
                 self.phase = .result(result)
+                self.refreshLibrary()
             } catch is CancellationError {
                 guard self.runs.isCurrent(run) else { return }
+                self.runs.abandon()
+                self.task = nil
                 self.phase = .compose
             } catch {
                 guard self.runs.isCurrent(run) else { return }
+                self.runs.abandon()
+                self.task = nil
                 self.lastFailure = error as? LecternError
                 self.phase = .failed(Self.describe(error))
             }
@@ -809,6 +816,7 @@ final class AppState {
 
     /// Back to the first screen — the fork between the app's two errands.
     func goHome() {
+        guard phase != .generating else { return }
         cancelInspection()
         stage = ""; drafted = 0; total = 0; lastFailure = nil
         inspection = nil
@@ -818,6 +826,7 @@ final class AppState {
 
     /// Into the compose form, keeping whatever is already typed in it.
     func startCreate() {
+        guard phase != .generating else { return }
         cancelInspection()
         stage = ""; drafted = 0; total = 0; lastFailure = nil
         phase = .compose
@@ -854,7 +863,10 @@ final class AppState {
     private var exportTail: Task<Void, Never>?
     private var exportRuns = RunGate()
 
-    func chooseDeckToInspect() { isChoosingDeckToInspect = true }
+    func chooseDeckToInspect() {
+        guard phase != .generating else { return }
+        isChoosingDeckToInspect = true
+    }
 
     func clearExportReport() {
         exportRuns.abandon()
@@ -887,6 +899,7 @@ final class AppState {
             URL, @escaping @Sendable (DeckInspector.Event) async -> Void
         ) async throws -> DeckInspection
     ) -> Task<Void, Never> {
+        guard phase != .generating else { return Task {} }
         let run = inspectionRuns.begin()
         inspectTask?.cancel()
         inspection = nil
