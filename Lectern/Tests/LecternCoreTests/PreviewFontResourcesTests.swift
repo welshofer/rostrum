@@ -133,4 +133,38 @@ import Testing
         #expect(Data(restore(refreshed).utf8) == Data(source.utf8))
         #expect(store.retainedBytes <= 400_000)
     }
+
+    @Test func cacheHitsDoNotMaterializeKeysAndPreserveExactByteEquality() {
+        let store = PreviewFontResources(capacity: 4, byteLimit: 1_000_000)
+        let basePayload = Data(repeating: 0x5A, count: 65_536)
+        var modifiedPayload = basePayload
+        modifiedPayload[basePayload.count - 1] = 0x5B
+
+        // Repeated faces within one slide and across multiple slides materialize keys only on miss.
+        let slideA = svg(rule(basePayload, face: 1) + rule(basePayload, face: 2, bold: true))
+        let first = store.prepare(svg: slideA)
+        #expect(store.decodedResources == 1)
+        #expect(store.materializedKeyCount == 1)
+
+        for _ in 0..<5 {
+            let hit = store.prepare(svg: slideA)
+            #expect(hit.svg == first.svg)
+            #expect(hit.resources.map(\.url) == first.resources.map(\.url))
+        }
+        #expect(store.decodedResources == 1)
+        #expect(store.materializedKeyCount == 1)
+
+        // Distinct same-length payload never collides with cached payload, then hits zero-copy.
+        let slideB = svg(rule(modifiedPayload, face: 1))
+        let second = store.prepare(svg: slideB)
+        #expect(second.resources.first?.url != first.resources.first?.url)
+        #expect(second.resources.first?.data == modifiedPayload)
+        #expect(store.decodedResources == 2)
+        #expect(store.materializedKeyCount == 2)
+
+        let secondHit = store.prepare(svg: slideB)
+        #expect(secondHit.svg == second.svg)
+        #expect(store.materializedKeyCount == 2)
+        #expect(Data(restore(secondHit).utf8) == Data(slideB.utf8))
+    }
 }
