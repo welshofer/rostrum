@@ -71,6 +71,16 @@ final class SlideRasterizer {
     func cached(_ key: CacheKey) -> Image? {
         PipelineTrace.measure("thumbnail.cacheLookup") { cache.value(forKey: key) }
     }
+
+    /// Synchronous warm-path lookup matching `image(for:pixelWidth:)` so a
+    /// `SlideTile` draws an already-rendered slide on frame 0 without flashing
+    /// blank while `.task` hops through the concurrency runtime.
+    func cached(for content: PreviewContent, pixelWidth: CGFloat = 640) -> Image? {
+        guard let size = PipelineTrace.measure("thumbnail.geometry", {
+            SlidePreviewGeometry(svg: content.svg)?.snapshotSize(pixelWidth: pixelWidth)
+        }) else { return nil }
+        return cached(CacheKey(content: content, width: Int(size.width), height: Int(size.height)))
+    }
     var cacheCount: Int { cache.count }
     var cacheCostBytes: Int { cache.totalCost }
     var cacheByteLimit: Int { cache.costLimit }
@@ -340,7 +350,10 @@ final class SnapshotHost: NSObject, WKNavigationDelegate {
         let markup: String
         if let fontResources {
             let prepared = PipelineTrace.measure("thumbnail.fontResources") { fontResources.prepare(svg: svg) }
-            fontHandler?.resources = Dictionary(uniqueKeysWithValues: prepared.resources.map { ($0.url, $0) })
+            fontHandler?.resources = Dictionary(
+                prepared.resources.map { ($0.url, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
             markup = prepared.svg
         } else { markup = svg }
         sourceSVGBytes += svg.utf8.count
@@ -367,6 +380,17 @@ final class SnapshotHost: NSObject, WKNavigationDelegate {
         fontResources = nil
         window.orderOut(nil)
         window.close()
+    }
+
+    /// `loadHTMLString(_, baseURL: nil)` loads as `about:blank`; that initial
+    /// load is the only navigation an off-screen snapshot host is permitted.
+    nonisolated static func allowsNavigation(to url: URL?) -> Bool {
+        url == nil || url?.absoluteString == "about:blank"
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(Self.allowsNavigation(to: navigationAction.request.url) ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -491,7 +515,12 @@ struct SlideTile: View {
     let content: PreviewContent
 
     #if os(macOS)
-    @State private var image: Image?
+    @State private var loaded: (content: PreviewContent, image: Image)?
+
+    private var image: Image? {
+        if let loaded, loaded.content == content { return loaded.image }
+        return SlideRasterizer.shared.cached(for: content)
+    }
 
     var body: some View {
         ZStack {
@@ -502,10 +531,14 @@ struct SlideTile: View {
             }
         }
         .task(id: content) {
-            image = nil
-            let rendered = await SlideRasterizer.shared.image(for: content)
+            let requestContent = content
+            if let warm = SlideRasterizer.shared.cached(for: requestContent) {
+                loaded = (content: requestContent, image: warm)
+                return
+            }
+            let rendered = await SlideRasterizer.shared.image(for: requestContent)
             guard !Task.isCancelled else { return }
-            image = rendered
+            loaded = rendered.map { (content: requestContent, image: $0) }
         }
     }
     #else
