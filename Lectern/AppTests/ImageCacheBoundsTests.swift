@@ -162,6 +162,7 @@ import Testing
 
     @MainActor
     @Test func styleThumbnailStoreCachedReturnsSynchronouslyAndKeyTracksMaxPixel() {
+        #expect(StyleThumbnailStore.defaultCapacity == 180)
         let store = StyleThumbnailStore(capacity: 4)
         let url = URL(fileURLWithPath: "/styles/minimal.jpg")
         let key640 = StyleThumbnailStore.key(url: url, maxPixel: 640)
@@ -170,6 +171,16 @@ import Testing
         store.remember(Image(systemName: "photo"), forKey: key640)
         #expect(store.cached(key640) != nil)
         #expect(store.cached(key320) == nil)
+    }
+
+    @MainActor
+    @Test func styleThumbnailStoreReturnsNilWithoutCachingMissingFile() async {
+        let store = StyleThumbnailStore(capacity: 2)
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lectern-missing-style-\(UUID().uuidString).jpg")
+        let image = await store.thumbnail(url: missing, maxPixel: 640)
+        #expect(image == nil)
+        #expect(store.cacheCount == 0)
     }
 
     // MARK: - SlideRasterizer (macOS only — the rasteriser does not exist on iOS)

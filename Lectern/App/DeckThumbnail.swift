@@ -91,9 +91,9 @@ final class DeckThumbnailStore {
     var cacheCount: Int { images.count }
 
     static func key(url: URL, version: Date, width: CGFloat, scale: CGFloat = 1) -> String {
-        let pixelWidth = width.isFinite ? Int(width) : 0
+        let pointWidth = width.isFinite ? Int(width) : 0
         let scaleHundredths = scale.isFinite && scale > 0 ? Int((scale * 100).rounded()) : 100
-        return "\(url.path)|\(version.timeIntervalSince1970)|\(pixelWidth)|\(scaleHundredths)"
+        return "\(url.path)|\(version.timeIntervalSince1970)|\(pointWidth)|\(scaleHundredths)"
     }
 
     func thumbnail(url: URL, key: String, width: CGFloat, scale: CGFloat) async -> Image? {
@@ -198,7 +198,7 @@ struct DeckThumbnail: View {
             let requestKey = key
             // Already had it: no request, no decode, and nothing to animate.
             guard DeckThumbnailStore.shared.cached(requestKey) == nil else {
-                if failedKey == requestKey { failedKey = nil }
+                failedKey = nil
                 return
             }
             let fetched = await DeckThumbnailStore.shared.thumbnail(
@@ -206,10 +206,10 @@ struct DeckThumbnail: View {
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                 if let fetched {
-                    loaded = (requestKey, fetched)
-                    if failedKey == requestKey { failedKey = nil }
+                    loaded = (key: requestKey, image: fetched)
+                    failedKey = nil
                 } else {
-                    if loaded?.key == requestKey { loaded = nil }
+                    loaded = nil
                     failedKey = requestKey
                 }
             }

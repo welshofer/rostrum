@@ -85,6 +85,7 @@ final class StyleThumbnailStore {
     }
 
     func thumbnail(url: URL, maxPixel: CGFloat) async -> Image? {
+        guard !Task.isCancelled else { return nil }
         let key = Self.key(url: url, maxPixel: maxPixel)
         if let hit = cached(key) { return hit }
         if let running = inFlight[key] { return await running.value }
@@ -149,7 +150,7 @@ struct ThumbImage: View {
         let fetched = await StyleThumbnailStore.shared.thumbnail(url: url, maxPixel: maxPixel)
         guard !Task.isCancelled else { return }
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-            loaded = fetched.map { (requestKey, $0) }
+            loaded = fetched.map { (key: requestKey, image: $0) }
         }
     }
 }

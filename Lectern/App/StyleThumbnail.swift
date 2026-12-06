@@ -26,6 +26,10 @@ struct StyleCard: View {
     var onFavorite: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
+    #if os(macOS)
+    @FocusState private var favoriteFocused: Bool
+    @AccessibilityFocusState private var favoriteAccessibilityFocused: Bool
+    #endif
 
     private var cardAccessibilityLabel: String {
         style.badge.isEmpty ? style.name : "\(style.name), \(style.badge)"
@@ -34,6 +38,12 @@ struct StyleCard: View {
     private var favoriteActionLabel: String {
         isFavorite ? "Remove \(style.name) from favorites" : "Favorite \(style.name)"
     }
+
+    #if os(macOS)
+    private var favoriteHelpText: String {
+        isFavorite ? "Remove from favorites" : "Add to favorites"
+    }
+    #endif
 
     var body: some View {
         Button(action: onSelect) {
@@ -80,16 +90,22 @@ struct StyleCard: View {
                     .foregroundStyle(isFavorite ? .pink : .white)
                     .padding(7)
                     .background(.ultraThinMaterial, in: .circle)
+                    .contentShape(.circle)
+                    #if os(macOS)
+                    // Hover-reveal is a pointer affordance, applied inside the
+                    // label so the Button itself stays in the accessibility tree
+                    // and reveals when reached by keyboard or VoiceOver focus.
+                    .opacity(isFavorite || hovering || favoriteFocused || favoriteAccessibilityFocused ? 1 : 0)
+                    #endif
             }
             .buttonStyle(.plain)
             .accessibilityLabel(favoriteActionLabel)
-            .help(favoriteActionLabel)
-            .padding(18)
             #if os(macOS)
-            // Hover-reveal is a pointer affordance; on touch the heart must
-            // always be visible or favoriting is unreachable.
-            .opacity(isFavorite || hovering ? 1 : 0)
+            .help(favoriteHelpText)
+            .focused($favoriteFocused)
+            .accessibilityFocused($favoriteAccessibilityFocused)
             #endif
+            .padding(18)
         }
         .shadow(color: .black.opacity(hovering ? 0.16 : 0), radius: 12, y: 6)
         .scaleEffect(hovering && !reduceMotion ? 1.015 : 1)
