@@ -736,4 +736,88 @@ import Testing
         }
         #expect(frameDeck.slides.count == frameInitialCount)
     }
+
+    @Test func layoutPlanningPreservesDeterministicRankingAndTablePaginationAcrossManyLayouts() throws {
+        // Clone multiple "obj" layouts with varying content widths (narrow, equal-width tie, wide)
+        // on the first master to verify Schwartzian precomputation and single-layout planTablePages
+        // preserve exact ranking, area tie-breaking, package-offset order, and table pagination selection.
+        let deck = try Presentation()
+        let baseObj = try #require(deck.layout(type: "obj"))
+        let master = try #require(deck.slideMasters.first)
+        let masterDOM = try master.part.dom()
+        let sldLayoutIdLst = try #require(masterDOM.firstChild(named: "p:sldLayoutIdLst"))
+        let existingIds = sldLayoutIdLst.children(named: "p:sldLayoutId").compactMap { $0[attribute: "id"].flatMap(UInt32.init) }
+        var nextLayoutId = (existingIds.max() ?? 2_147_483_648) + 1
+        var nextLayoutNum = deck.allLayouts.count + 1
+
+        func addObjVariant(name: String, bodyWidthPt: Double, bodyHeightPt: Double) throws -> String {
+            let uri = PackURI("/ppt/slideLayouts/slideLayout\(nextLayoutNum).xml")
+            nextLayoutNum += 1
+            let copy = try baseObj.part.dom().deepCopy()
+            copy.firstChild(named: "p:cSld")?[attribute: "name"] = name
+            if let objShape = copy.firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first(where: {
+                    $0.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "idx"] == "1"
+                }) {
+                objShape.firstChild(named: "p:spPr")?.removeChildren(named: "a:xfrm")
+                objShape.firstChild(named: "p:spPr")?.appendElement(XML.Element("a:xfrm", children: [
+                    .element(XML.Element("a:off", attributes: [("x", String(EMU.points(40).rawValue)), ("y", String(EMU.points(120).rawValue))])),
+                    .element(XML.Element("a:ext", attributes: [
+                        ("cx", String(EMU.points(bodyWidthPt).rawValue)),
+                        ("cy", String(EMU.points(bodyHeightPt).rawValue)),
+                    ])),
+                ]))
+            }
+            let part = deck.package.addPart(uri: uri, contentType: ContentType.slideLayout, blob: Data(copy.serialized().utf8))
+            part.rels.add(type: RelType.slideMaster, target: uri.relativeReference(to: master.part.uri))
+            let rId = master.part.rels.add(type: RelType.slideLayout, target: master.part.uri.relativeReference(to: uri))
+            sldLayoutIdLst.appendElement(XML.Element("p:sldLayoutId", attributes: [("id", String(nextLayoutId)), ("r:id", rId)]))
+            nextLayoutId += 1
+            master.part.markDirty()
+            return uri.value
+        }
+
+        // Add narrow layouts, two equal-largest-area layouts (to test package-offset tie-break), and filler layouts.
+        _ = try addObjVariant(name: "Narrow Obj A", bodyWidthPt: 300, bodyHeightPt: 250)
+        _ = try addObjVariant(name: "Narrow Obj B", bodyWidthPt: 400, bodyHeightPt: 300)
+        let firstWidestURI = try addObjVariant(name: "Widest Obj First", bodyWidthPt: 880, bodyHeightPt: 390)
+        let secondWidestURI = try addObjVariant(name: "Widest Obj Second", bodyWidthPt: 880, bodyHeightPt: 390)
+        for i in 0..<12 {
+            _ = try addObjVariant(name: "Medium Obj \(i)", bodyWidthPt: 500 + Double(i * 5), bodyHeightPt: 320)
+        }
+        #expect(deck.allLayouts.count >= 18)
+
+        let engine = TemplateLayoutEngine(presentation: deck)
+        // Equal-rank, equal-largest-area tie breaks deterministically by earlier package offset.
+        let bestPlan = try engine.plan(
+            title: "Deterministic Ranking",
+            columns: [[LayoutParagraph("Clear concise content")]],
+            preferredTypes: ["obj"]
+        )
+        #expect(bestPlan.layout.part.uri.value == firstWidestURI)
+
+        // variant: 1 deterministically picks the second equal-largest-area layout.
+        let secondPlan = try engine.plan(
+            title: "Deterministic Ranking",
+            columns: [[LayoutParagraph("Clear concise content")]],
+            preferredTypes: ["obj"],
+            variant: 1
+        )
+        #expect(secondPlan.layout.part.uri.value == secondWidestURI)
+
+        // planTablePages across all 18+ layouts picks the widest layout (fewest pages / lowest penalty)
+        // and produces identical results to planning that single layout directly.
+        let rows = [["Item", "Description"]] + (1...14).map { ["Row \($0)", "Measured table detail \($0)"] }
+        let table = TemplateTableContent(rows: rows, columnSizing: .measured())
+        let multiLayoutTablePlan = try engine.planTablePages(title: "Paginated Table", table: table, preferredTypes: ["obj"])
+        let directTablePlan = try engine.planTablePages(
+            title: "Paginated Table",
+            table: table,
+            preferredTypes: ["obj"],
+            layoutURI: firstWidestURI
+        )
+        #expect(multiLayoutTablePlan.pages.first?.slide.layout.part.uri.value == firstWidestURI)
+        #expect(multiLayoutTablePlan.pages.count == directTablePlan.pages.count)
+        #expect(multiLayoutTablePlan.pages.map(\.bodyRows) == directTablePlan.pages.map(\.bodyRows))
+    }
 }

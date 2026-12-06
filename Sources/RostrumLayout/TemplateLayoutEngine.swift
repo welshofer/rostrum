@@ -135,6 +135,24 @@ public final class TemplateLayoutEngine {
                      table: TemplateTableContent? = nil,
                      validateObject: ((Rect, DeckStyle) throws -> Void)? = nil) throws -> TemplateSlidePlan {
         try Task.checkCancellation()
+        let selectedLayouts = presentation.allLayouts.filter {
+            (masterURI == nil || $0.master?.part.uri.value == masterURI)
+                && (layoutURI == nil || $0.part.uri.value == layoutURI)
+        }
+        return try planLayouts(selectedLayouts, title: title, columns: columns, preferredTypes: preferredTypes,
+            object: object, picture: picture, objectCaption: objectCaption,
+            minimumObjectHeight: minimumObjectHeight, measureObjectHeight: measureObjectHeight,
+            imageAspect: imageAspect, variant: variant, table: table, validateObject: validateObject)
+    }
+
+    func planLayouts(_ selectedLayouts: [SlideLayout], title: String, columns: [[LayoutParagraph]], preferredTypes: [String],
+                     object: String? = nil, picture: Bool = false, objectCaption: String = "",
+                     minimumObjectHeight: Double = 144,
+                     measureObjectHeight: ((Double, DeckStyle) -> Double)? = nil,
+                     imageAspect: Double? = nil, variant: Int = 0,
+                     table: TemplateTableContent? = nil,
+                     validateObject: ((Rect, DeckStyle) throws -> Void)? = nil) throws -> TemplateSlidePlan {
+        try Task.checkCancellation()
         guard table == nil || object == "tbl" else { throw LayoutError.cannotFit("Table content requires a table object slot.") }
         guard minimumObjectHeight.isFinite, minimumObjectHeight >= 0 else {
             throw LayoutError.cannotFit("Minimum object height must be finite and non-negative.")
@@ -144,32 +162,46 @@ public final class TemplateLayoutEngine {
         textContexts.removeAll(keepingCapacity: true)
         defer { textContexts.removeAll(keepingCapacity: true) }
         var failures: [String] = []
-        var candidates: [TemplateSlidePlan] = []
+        var candidates: [(plan: TemplateSlidePlan, rank: Int)] = []
         struct TableKey: Hashable { let width: EMU; let font: Data; let theme: PackURI; let availableHeight: EMU? }
         var tablePlans: [TableKey: TableLayoutPlan] = [:]
         var remainingTableCells = 8192
-        func usableSlots(_ layout: SlideLayout) -> [TemplatePlaceholder] {
+        func usableSlots(_ layout: SlideLayout, placeholders: [TemplatePlaceholder]) -> [TemplatePlaceholder] {
             var seen: Set<Int> = []
             let firstByIndex = firstPlaceholderElements(in: layout)
-            return layout.placeholders.filter { slot in
+            return placeholders.filter { slot in
                 guard seen.insert(slot.index).inserted else { return false }
                 guard !slot.isFurniture else { return false }
                 return firstByIndex[slot.index]?.name == "p:sp"
             }
         }
-        func combinedCover(_ layout: SlideLayout) -> TemplatePlaceholder? {
-            let text = usableSlots(layout).filter { ["title", "ctrTitle", "body", "obj", "subTitle"].contains($0.type) }
+        func combinedCover(_ layout: SlideLayout, usable: [TemplatePlaceholder]) -> TemplatePlaceholder? {
+            let text = usable.filter { ["title", "ctrTitle", "body", "obj", "subTitle"].contains($0.type) }
             guard text.count == 1, let slot = text.first, slot.type == "body" else { return nil }
             let title = layout.textDefaults(for: slot.index).paragraph.firstChild(named: "a:defRPr")?[attribute: "sz"].flatMap(Double.init) ?? 0
             let subtitle = layout.textDefaults(for: slot.index, level: 1).paragraph.firstChild(named: "a:defRPr")?[attribute: "sz"].flatMap(Double.init) ?? title
             return title >= 3600 && subtitle < title ? slot : nil
         }
-        func rank(_ layout: SlideLayout) -> Int {
+        struct PreparedLayout {
+            let offset: Int
+            let layout: SlideLayout
+            let usable: [TemplatePlaceholder]
+            let cover: TemplatePlaceholder?
+            let rank: Int
+            let area: Double
+        }
+        let required = columns.count + (object == nil ? 0 : 1)
+        var preparedLayouts: [PreparedLayout] = []
+        preparedLayouts.reserveCapacity(selectedLayouts.count)
+        for (offset, layout) in selectedLayouts.enumerated() {
+            try Task.checkCancellation()
             let slots = layout.placeholders
+            let usable = usableSlots(layout, placeholders: slots)
+            let cover = combinedCover(layout, usable: usable)
             let bodyCount = slots.filter { ["body", "obj"].contains($0.type) }.count
             let hasPicture = slots.contains { $0.type == "pic" }
             let inferred: String
-            if combinedCover(layout) != nil || (bodyCount == 0 && slots.contains(where: { $0.type == "subTitle" })) { inferred = "title" }
+            if cover != nil || (bodyCount == 0 && slots.contains(where: { $0.type == "subTitle" })) { inferred = "title" }
             else if bodyCount == 0 { inferred = "secHead" }
             else if bodyCount >= 2 { inferred = "twoObj" }
             else if hasPicture { inferred = "picTx" }
@@ -180,28 +212,26 @@ public final class TemplateLayoutEngine {
             // leaves a column unused. Small heading slots do not count as bodies.
             let objects = slots.filter { $0.type == "obj" }
             let count = objects.isEmpty ? bodyCount : objects.count
-            let required = columns.count + (object == nil ? 0 : 1)
-            return typeRank * 10 + (picture == hasPicture ? 0 : 100)
+            let layoutRank = typeRank * 10 + (picture == hasPicture ? 0 : 100)
                 + max(0, count - required) * 40
-        }
-        let layouts = presentation.allLayouts.enumerated().filter {
-            (masterURI == nil || $0.element.master?.part.uri.value == masterURI) && (layoutURI == nil || $0.element.part.uri.value == layoutURI)
-        }.sorted { a, b in
-            let ar = rank(a.element), br = rank(b.element)
-            if ar != br { return ar < br }
             // Templates often ship narrow and full-width variants of the same
             // layout type. Use their available content area, not package order.
-            func area(_ layout: SlideLayout) -> Double {
-                layout.placeholders.filter { ["obj", "body", "tbl", "chart"].contains($0.type) }
-                    .compactMap(\.frame).reduce(0) { $0 + $1.width.points * $1.height.points }
-            }
-            let aa = area(a.element), ba = area(b.element)
-            return aa == ba ? a.offset < b.offset : aa > ba
+            let contentArea = slots.filter { ["obj", "body", "tbl", "chart"].contains($0.type) }
+                .compactMap(\.frame).reduce(0) { $0 + $1.width.points * $1.height.points }
+            preparedLayouts.append(PreparedLayout(offset: offset, layout: layout, usable: usable,
+                cover: cover, rank: layoutRank, area: contentArea))
         }
-        for (_, layout) in layouts {
+        if preparedLayouts.count > 1 {
+            preparedLayouts.sort { a, b in
+                if a.rank != b.rank { return a.rank < b.rank }
+                return a.area == b.area ? a.offset < b.offset : a.area > b.area
+            }
+        }
+        for prepared in preparedLayouts {
             try Task.checkCancellation()
-            let slots = usableSlots(layout)
-            let cover = preferredTypes.first == "title" ? combinedCover(layout) : nil
+            let layout = prepared.layout
+            let slots = prepared.usable
+            let cover = preferredTypes.first == "title" ? prepared.cover : nil
             guard let titleSlot = slots.first(where: \.isTitle) ?? cover, let titleFrame = titleSlot.frame else { continue }
             if cover != nil {
                 guard columns.count <= 1, object == nil, valid(titleFrame) else { continue }
@@ -213,8 +243,8 @@ public final class TemplateLayoutEngine {
                 guard let fit = textFit(paragraphs, in: titleFrame, layout: layout, slot: titleSlot.index) else {
                     failures.append("\(layout.name): cover text exceeds its placeholder"); continue
                 }
-                candidates.append(TemplateSlidePlan(layout: layout, title: titleSlot, textSlots: [], objectSlot: nil,
-                    pictureSlot: coverPic, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]))
+                candidates.append((TemplateSlidePlan(layout: layout, title: titleSlot, textSlots: [], objectSlot: nil,
+                    pictureSlot: coverPic, objectFrame: nil, captionFrame: nil, combinesTitleAndBody: true, textFits: [titleSlot.index: fit]), prepared.rank))
                 continue
             }
             let distinctSlots = slots.filter { !$0.isTitle && $0.index != titleSlot.index }
@@ -341,12 +371,12 @@ public final class TemplateLayoutEngine {
             var candidate = TemplateSlidePlan(layout: layout, title: titleSlot, textSlots: Array(texts.prefix(columns.count)),
                                      objectSlot: objectSlot, pictureSlot: pictureSlot, objectFrame: objectFrame, captionFrame: captionFrame, combinesTitleAndBody: false, textFits: textFits)
             candidate.tableLayout = tableLayout; candidate.tableContent = table
-            candidates.append(candidate)
+            candidates.append((candidate, prepared.rank))
         }
         for i in candidates.indices {
             try Task.checkCancellation()
-            let candidate = candidates[i]
-            var penalty = Double(rank(candidate.layout)) * 10
+            let candidate = candidates[i].plan
+            var penalty = Double(candidates[i].rank) * 10
             var reasons: [String] = []
             // Custom templates can label a large callout as subTitle and its
             // small explanatory line as title. Prefer a layout whose visual
@@ -385,11 +415,11 @@ public final class TemplateLayoutEngine {
                 }
             }
             reasons.append("Compared semantic match, readable text, content area and balance")
-            candidates[i].score = CompositionScore(penalty: penalty, reasons: reasons)
+            candidates[i].plan.score = CompositionScore(penalty: penalty, reasons: reasons)
         }
         let ranked = candidates.enumerated().sorted {
-            $0.element.score.penalty == $1.element.score.penalty ? $0.offset < $1.offset : $0.element.score.penalty < $1.element.score.penalty
-        }.map(\.element)
+            $0.element.plan.score.penalty == $1.element.plan.score.penalty ? $0.offset < $1.offset : $0.element.plan.score.penalty < $1.element.plan.score.penalty
+        }.map(\.element.plan)
         if !ranked.isEmpty { return ranked[max(0, variant) % ranked.count] }
         let detail = failures.prefix(4).joined(separator: "; ")
         throw LayoutError.cannotFit("No template layout can fit ‘\(title)’. " + (detail.isEmpty

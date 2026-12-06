@@ -45,9 +45,8 @@ extension TemplateLayoutEngine {
                 && (layoutURI == nil || layout.part.uri.value == layoutURI) {
             try Task.checkCancellation()
             do {
-                let base = try plan(title: title, columns: [], preferredTypes: preferredTypes,
-                    object: "tbl", objectCaption: caption, minimumObjectHeight: 0,
-                    layoutURI: layout.part.uri.value)
+                let base = try planLayouts([layout], title: title, columns: [], preferredTypes: preferredTypes,
+                    object: "tbl", objectCaption: caption, minimumObjectHeight: 0)
                 guard let frame = base.objectFrame else { continue }
                 let style = objectStyle(layout: layout, slot: base.objectSlot?.index)
                 let theme = layout.master?.theme ?? presentation.theme
