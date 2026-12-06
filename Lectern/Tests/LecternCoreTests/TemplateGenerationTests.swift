@@ -266,8 +266,8 @@ import Rostrum
             _ = try DeckTemplate(data: brokenMasterDeck.serializedData(), name: "dangling-theme.potx")
         }
 
-        // 3. Layout back-link pointing to a different existing master must fail at DeckTemplate.init
-        //    (independently of missing-part detection).
+        // 3. Layout back-link on a secondary master pointing to a different existing master must fail
+        //    at DeckTemplate.init (independently of missing-part detection and first-layout slide probe).
         let mismatchedMasterDeck = try source(slides: 0)
         let extraForMismatch = try source(slides: 1)
         extraForMismatch.theme.majorFont = "Courier New"
@@ -275,18 +275,18 @@ import Rostrum
         #expect(mismatchedMasterDeck.slideMasters.count == 2)
         let firstMaster = mismatchedMasterDeck.slideMasters[0]
         let otherMaster = mismatchedMasterDeck.slideMasters[1]
-        let firstMasterLayout = try #require(firstMaster.layouts.first)
-        let backRel = try #require(firstMasterLayout.part.rels.first(ofType: RelType.slideMaster))
-        firstMasterLayout.part.rels.remove(rId: backRel.rId)
-        firstMasterLayout.part.rels.add(
+        let secondaryLayout = try #require(otherMaster.layouts.first)
+        let backRel = try #require(secondaryLayout.part.rels.first(ofType: RelType.slideMaster))
+        secondaryLayout.part.rels.remove(rId: backRel.rId)
+        secondaryLayout.part.rels.add(
             type: RelType.slideMaster,
-            target: firstMasterLayout.part.uri.relativeReference(to: otherMaster.part.uri)
+            target: secondaryLayout.part.uri.relativeReference(to: firstMaster.part.uri)
         )
         #expect(throws: DeckTemplateError.self) {
             _ = try DeckTemplate(data: mismatchedMasterDeck.serializedData(), name: "mismatched-master.potx")
         }
 
-        // 4. Dangling r:id inside p:sldLayoutIdLst whose relationship was removed from .rels must fail.
+        // 4. Dangling r:id inside p:sldLayoutIdLst or p:sldMasterIdLst whose relationship was removed must fail.
         let danglingIdDeck = try source(slides: 0)
         let masterPart = try #require(danglingIdDeck.slideMasters.first?.part)
         let layoutIdList = try #require(masterPart.dom().firstChild(named: "p:sldLayoutIdLst"))
@@ -294,6 +294,15 @@ import Rostrum
         masterPart.markDirty()
         #expect(throws: DeckTemplateError.self) {
             _ = try DeckTemplate(data: danglingIdDeck.serializedData(), name: "dangling-layout-id.potx")
+        }
+
+        let danglingMasterIdDeck = try source(slides: 0)
+        let mainPart = try danglingMasterIdDeck.package.mainDocumentPart()
+        let masterIdList = try #require(mainPart.dom().firstChild(named: "p:sldMasterIdLst"))
+        masterIdList.appendElement(XML.Element("p:sldMasterId", attributes: [("id", "2147499998"), ("r:id", "rId998")]))
+        mainPart.markDirty()
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: danglingMasterIdDeck.serializedData(), name: "dangling-master-id.potx")
         }
 
         // 5. Valid template strips source slides and large source-slide-only payloads once in init,
