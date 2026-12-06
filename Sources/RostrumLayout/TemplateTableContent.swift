@@ -58,14 +58,31 @@ public struct TemplateTableContent: Sendable {
             let total = lengths.reduce(0, +)
             weights = lengths.map { 0.5 / Double(count) + 0.5 * $0 / total }
         }
+        guard width.rawValue >= count else {
+            throw LayoutError.cannotFit("Table width is too narrow for \(count) columns.")
+        }
         let total = weights.reduce(0, +)
-        // Cumulative boundaries preserve the exact requested width after rounding.
-        var offset = EMU.zero, cumulative = 0.0
+        // Reserve 1 EMU per column so extreme positive weights never round a column
+        // to zero, then distribute the remaining EMUs with cumulative rounding so
+        // the exact requested width is preserved.
+        let distributable = width.rawValue - count
+        var offset = 0, cumulative = 0.0
         return weights.enumerated().map { index, weight in
             cumulative += weight
-            let end = index == count - 1 ? width : width * (cumulative / total)
+            let end: Int
+            if index == count - 1 || distributable == 0 {
+                end = distributable
+            } else {
+                let ratio = min(1.0, max(0.0, cumulative / total))
+                let scaled = (Double(distributable) * ratio).rounded()
+                if !scaled.isFinite || scaled >= Double(distributable) {
+                    end = distributable
+                } else {
+                    end = min(distributable, max(offset, Int(scaled)))
+                }
+            }
             defer { offset = end }
-            return end - offset
+            return EMU(1 + (end - offset))
         }
     }
 

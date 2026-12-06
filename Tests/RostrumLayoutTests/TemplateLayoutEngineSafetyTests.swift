@@ -570,4 +570,56 @@ import Testing
         }
         await #expect(throws: CancellationError.self) { try await midPaginateTask.value }
     }
+
+    @Test func tableWidthsEnforceOneEMUFloorForExtremeWeights() throws {
+        let twoColExtreme = TemplateTableContent(
+            rows: [["A", "B"], ["1", "2"]],
+            columnWeights: [1.0, 1e12],
+            columnSizing: .measured()
+        )
+        let eightInches = EMU.inches(8)
+        let widthsA = try twoColExtreme.widths(for: eightInches)
+        #expect(widthsA.count == 2)
+        #expect(widthsA.allSatisfy { $0.rawValue >= 1 })
+        #expect(widthsA.reduce(.zero, +) == eightInches)
+
+        let reversedExtreme = TemplateTableContent(
+            rows: [["A", "B"], ["1", "2"]],
+            columnWeights: [1e12, 1.0],
+            columnSizing: .measured()
+        )
+        let widthsB = try reversedExtreme.widths(for: eightInches)
+        #expect(widthsB.count == 2)
+        #expect(widthsB.allSatisfy { $0.rawValue >= 1 })
+        #expect(widthsB.reduce(.zero, +) == eightInches)
+
+        let threeColExtreme = TemplateTableContent(
+            rows: [["A", "B", "C"], ["1", "2", "3"]],
+            columnWeights: [1.0, 1e12, 1.0],
+            columnSizing: .measured()
+        )
+        let widthsC = try threeColExtreme.widths(for: eightInches)
+        #expect(widthsC.count == 3)
+        #expect(widthsC.allSatisfy { $0.rawValue >= 1 })
+        #expect(widthsC.reduce(.zero, +) == eightInches)
+
+        // Exact boundary: 2 EMU across 2 columns gives [1 EMU, 1 EMU]; narrower throws LayoutError.
+        #expect(try twoColExtreme.widths(for: EMU(2)) == [EMU(1), EMU(1)])
+        #expect(throws: LayoutError.self) { _ = try twoColExtreme.widths(for: EMU(1)) }
+        #expect(throws: LayoutError.self) { _ = try twoColExtreme.widths(for: .zero) }
+
+        // Feasible .measured() planning must succeed even starting from extreme positive weights.
+        let deck = try Presentation()
+        let engine = TemplateLayoutEngine(presentation: deck)
+        let plan = try engine.plan(
+            title: "Extreme Weights",
+            columns: [],
+            preferredTypes: ["obj"],
+            object: "tbl",
+            table: twoColExtreme
+        )
+        let layout = try #require(plan.tableLayout)
+        #expect(layout.fits)
+        #expect(layout.columnWidths.allSatisfy { $0.rawValue >= 1 })
+    }
 }
