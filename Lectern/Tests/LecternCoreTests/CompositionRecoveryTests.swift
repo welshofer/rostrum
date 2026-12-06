@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Testing
 import Rostrum
 import RostrumLayout
@@ -182,37 +187,80 @@ import RostrumLayout
             _ = try bogusMasterSnapshot.template()
         }
 
-        // 2. load(_:) rejects non-file URLs, directories, FIFOs (without blocking), and oversized files.
+        // 2. load(_:) rejects non-file URLs, directories, FIFOs (without blocking), leaf symlinks,
+        //    and oversized files with specific CocoaError codes.
+        func expectCocoaError(_ code: CocoaError.Code, _ operation: () throws -> Void) {
+            do {
+                try operation()
+                Issue.record("Expected CocoaError.\(code)")
+            } catch let error as CocoaError {
+                #expect(error.code == code)
+            } catch {
+                Issue.record("Expected CocoaError.\(code), got \(error)")
+            }
+        }
         let httpURL = try #require(URL(string: "https://example.com/render-session.json"))
-        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(httpURL) }
-        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(root) }
+        expectCocoaError(.fileReadUnsupportedScheme) { _ = try RenderSnapshot.load(httpURL) }
+        expectCocoaError(.fileReadCorruptFile) { _ = try RenderSnapshot.load(root) }
         #if !os(iOS)
         let fifoURL = root.appendingPathComponent("snapshot.fifo")
         #expect(mkfifo(fifoURL.path, 0o600) == 0)
-        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(fifoURL) }
+        expectCocoaError(.fileReadCorruptFile) { _ = try RenderSnapshot.load(fifoURL) }
         #endif
 
         // 3. save(in:) writes atomically with 0o600 permissions, leaves no .tmp files,
-        //    respects bounded load size limits, and surfaces real NSPOSIXErrorDomain errors on open failure.
+        //    enforces exact bounded load size limits, rejects leaf symlinks, and surfaces
+        //    real NSPOSIXErrorDomain errors on open failure (even when running as root).
         let savedURL = try nilMasterSnapshot.save(in: root)
         let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
             .filter { $0 != "snapshot.fifo" }
         #expect(entries == [savedURL.lastPathComponent])
-        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(savedURL, maximumBytes: 64) }
+        let exactSize = try Data(contentsOf: savedURL).count
+        expectCocoaError(.fileReadTooLarge) { _ = try RenderSnapshot.load(savedURL, maximumBytes: 0) }
+        expectCocoaError(.fileReadTooLarge) { _ = try RenderSnapshot.load(savedURL, maximumBytes: 64) }
+        expectCocoaError(.fileReadTooLarge) { _ = try RenderSnapshot.load(savedURL, maximumBytes: exactSize - 1) }
+        let loadedAtBoundary = try RenderSnapshot.load(savedURL, maximumBytes: exactSize)
+        #expect(loadedAtBoundary.deck == deck)
         let loaded = try RenderSnapshot.load(savedURL)
         #expect(loaded.deck == deck)
+        let symlinkURL = root.appendingPathComponent("snapshot-link.json")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: savedURL)
+        expectCocoaError(.fileReadCorruptFile) { _ = try RenderSnapshot.load(symlinkURL) }
+
         #if !os(iOS)
         #expect((try FileManager.default.attributesOfItem(atPath: savedURL.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-        let readOnlyDir = root.appendingPathComponent("readonly", isDirectory: true)
-        try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: readOnlyDir.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: readOnlyDir.path) }
+
+        // Root-safe POSIX open failure: directory path stays under PATH_MAX while the
+        // appended .render-session-<UUID>.tmp filename exceeds PATH_MAX -> ENAMETOOLONG.
+        var longDir = root.resolvingSymlinksInPath()
+        let targetLength = Int(PATH_MAX) - 30
+        while longDir.path.utf8.count < targetLength {
+            let remaining = targetLength - longDir.path.utf8.count - 1
+            guard remaining > 0 else { break }
+            let segmentLength = min(remaining, 120)
+            longDir = longDir.appendingPathComponent(String(repeating: "d", count: segmentLength), isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: longDir, withIntermediateDirectories: true)
         do {
-            _ = try nilMasterSnapshot.save(in: readOnlyDir)
-            Issue.record("Expected POSIX error saving into read-only directory")
+            _ = try nilMasterSnapshot.save(in: longDir)
+            Issue.record("Expected ENAMETOOLONG saving into near-PATH_MAX directory")
         } catch let error as NSError {
             #expect(error.domain == NSPOSIXErrorDomain)
-            #expect(error.code == Int(EACCES))
+            #expect(error.code == Int(ENAMETOOLONG))
+        }
+
+        if geteuid() != 0 {
+            let readOnlyDir = root.appendingPathComponent("readonly", isDirectory: true)
+            try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: readOnlyDir.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: readOnlyDir.path) }
+            do {
+                _ = try nilMasterSnapshot.save(in: readOnlyDir)
+                Issue.record("Expected EACCES saving into read-only directory")
+            } catch let error as NSError {
+                #expect(error.domain == NSPOSIXErrorDomain)
+                #expect(error.code == Int(EACCES))
+            }
         }
         #endif
     }
