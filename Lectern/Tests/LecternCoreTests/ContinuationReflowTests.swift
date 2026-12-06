@@ -190,4 +190,40 @@ import RostrumLayout
         #expect((paragraphs.last?.count ?? 0) > 1)
         #expect(result.schemaIssues.isEmpty && result.droppedContent.isEmpty)
     }
+
+    @Test func sourceIgnoresFooterBelowBandAndStepsDownCaptionSize() throws {
+        // 1. Running furniture at/below `bottom` must not falsely zero out the free band above it.
+        let deck = try Presentation()
+        let slide = try deck.closingSlide("Workflow", callToAction: "Keep the evidence connected.")
+        let bottom = deck.bounds.maxY - .inches(0.55) - .points(6)
+        let footerFrame = Rect(x: deck.style.margin, y: bottom + .points(4),
+                               width: deck.bounds.width - deck.style.margin * 2, height: .points(18))
+        _ = try slide.shapes.addText("Running footer text", in: footerFrame, role: .caption, style: deck.style)
+        let longText = String(repeating: "Reference edition and original evidence; ", count: 7)
+        let fitter = AuthoredLayoutEngine(presentation: deck)
+        let source = try AuthoredSourcePlacement.add(longText, to: slide, in: deck, fitter: fitter)
+        #expect(source.textFrame?.text == longText)
+        #expect(source.frame.maxY <= bottom)
+        #expect(source.frame.maxY < footerFrame.minY)
+
+        // 2. When preferred caption size (10-14pt) cannot fit in a tight band, step down cleanly to >= 8pt.
+        let tightDeck = try Presentation()
+        let preferred = min(14.0, max(10.0, tightDeck.style.type(.caption).sizePt))
+        let tightSlide = try tightDeck.closingSlide("Workflow")
+        let tightBottom = tightDeck.bounds.maxY - .inches(0.55) - .points(6)
+        // Reserve down to 30pt above bottom (38pt - 8pt gap = 30pt band height, >= 24pt floor).
+        let reservedAbove = Rect(x: tightDeck.style.margin, y: tightDeck.style.margin,
+                                 width: tightDeck.bounds.width - tightDeck.style.margin * 2,
+                                 height: tightBottom - tightDeck.style.margin - .points(38))
+        let denseCitation = String(repeating: "Detailed archival dataset and methodological footnote; ", count: 6)
+        let tightFitter = AuthoredLayoutEngine(presentation: tightDeck)
+        let fitted = try AuthoredSourcePlacement.add(denseCitation, to: tightSlide, in: tightDeck,
+                                                     fitter: tightFitter, reserved: [reservedAbove])
+        #expect(fitted.textFrame?.text == denseCitation)
+        #expect(fitted.frame.maxY <= tightBottom)
+        #expect(fitted.frame.minY >= reservedAbove.maxY + .points(8))
+        let sizes = fitted.textFrame?.paragraphs.flatMap(\.runs).compactMap(\.fontSize) ?? []
+        #expect(!sizes.isEmpty)
+        #expect(sizes.allSatisfy { $0 >= 8 && $0 < preferred })
+    }
 }

@@ -135,4 +135,45 @@ import RostrumLayout
         #expect(try reopened.slides[reopened.slides.count - 1].part.blob == saved.slides[saved.slides.count - 1].part.blob)
         #expect(try RenderContentCheck.inspect(recovered.url, expected: input).issues.isEmpty)
     }
+
+    @Test func panelBuildRemovesEmptyGhostBodyAndRollsBackOnFailure() throws {
+        let refDeck = try Presentation()
+        let refSlide = try refDeck.bulletSlide("Evidence", [])
+        let refBodyFrame = try #require(refSlide.shapes.all.last.flatMap { refSlide.effectiveFrame(of: $0) })
+
+        let deck = try Presentation()
+        let shortSlide = IRSlide(id: "short-cards", layout: "cards", title: "Evidence", body: Body(panels: [
+            .init(heading: "First", detail: "Concise observation."),
+            .init(heading: "Second", detail: "Supporting observation.")
+        ]))
+        let built = try PanelRendering.build(shortSlide, in: deck)
+        // The temporary empty body textbox from bulletSlide must not remain behind the panels.
+        let spTree = try #require(built.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree"))
+        let emptyTextBoxes = spTree.children(named: "p:sp").filter { sp in
+            let isTextBox = sp.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:cNvSpPr")?[attribute: "txBox"] == "1"
+            let hasText = (sp.firstChild(named: "p:txBody")?.children(named: "a:p") ?? []).contains { p in
+                p.children(named: "a:r").contains { !($0.firstChild(named: "a:t")?.textContent.isEmpty ?? true) }
+            }
+            return isTextBox && !hasText
+        }
+        #expect(emptyTextBoxes.isEmpty)
+        // Only PanelLayout's own non-textbox boundary rectangle occupies the content region,
+        // not a second ghost bullet body textbox underneath it.
+        let regionSizedShapes = built.shapes.all.filter { shape in
+            built.effectiveFrame(of: shape) == refBodyFrame && (shape.textFrame?.text.isEmpty ?? true)
+        }
+        #expect(regionSizedShapes.count == 1)
+        let builtText = built.shapes.all.compactMap { $0.textFrame?.text }.joined(separator: "\n")
+        #expect(builtText.contains("First") && builtText.contains("Concise observation.") && builtText.contains("Second"))
+
+        // Failed PanelRendering.build must roll back the newly added slide and its part.
+        let crowded = try fixture().slides[0]
+        let beforeCount = deck.slides.count
+        let beforeParts = Set(deck.package.parts.keys)
+        #expect(throws: LayoutError.self) {
+            _ = try PanelRendering.build(crowded, in: deck)
+        }
+        #expect(deck.slides.count == beforeCount)
+        #expect(Set(deck.package.parts.keys) == beforeParts)
+    }
 }
