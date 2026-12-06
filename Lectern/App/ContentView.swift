@@ -91,12 +91,13 @@ struct ContentView: View {
         // moved out from under it once already when the home screen was
         // replaced by the library.
         .dropDestination(for: URL.self) { urls, _ in
-            guard let deck = urls.first(where: {
-                Self.deckExtensions.contains($0.pathExtension.lowercased())
-            }) else { return false }
+            guard app.phase != .generating,
+                  let deck = urls.first(where: {
+                      Self.deckExtensions.contains($0.pathExtension.lowercased())
+                  }) else { return false }
             app.inspect(deckAt: deck)
             return true
-        } isTargeted: { droppingDeck = $0 }
+        } isTargeted: { droppingDeck = app.phase != .generating && $0 }
         .overlay {
             if droppingDeck {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -212,13 +213,15 @@ struct ContentView: View {
         // Anything that is not the library is a task you finish and come back
         // from, so it gets a way back rather than a dead end.
         if app.phase != .home {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    app.goHome()
-                } label: {
-                    Label("Library", systemImage: "chevron.backward")
+            if app.phase != .generating {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        app.goHome()
+                    } label: {
+                        Label("Library", systemImage: "chevron.backward")
+                    }
+                    .help("Back to your decks")
                 }
-                .help("Back to your decks")
             }
         } else if section != .lab {
             ToolbarItem {
@@ -483,7 +486,6 @@ struct ComposeView: View {
         }
         .safeAreaInset(edge: .bottom) { generateBar }
         .sheet(isPresented: $showStyles) { StylePickerSheet().environment(app) }
-        .sheet(isPresented: $app.isShowingLibrary) { DeckLibrarySheet().environment(app) }
         // Multiple fileImporter modifiers on this view compete for the same
         // presentation host. Use one host and retain its purpose through dismiss.
         .fileImporter(isPresented: $importing, allowedContentTypes: importKind.contentTypes) { result in
