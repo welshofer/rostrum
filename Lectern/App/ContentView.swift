@@ -107,7 +107,7 @@ struct ContentView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.15), value: droppingDeck)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: droppingDeck)
         // Attached above the phase switch, not inside a phase: the menu bar
         // starts this flow too, and a picker owned by a view that isn't on
         // screen never opens.
@@ -386,8 +386,11 @@ struct ComposeView: View {
             VStack(spacing: 16) {
                 if let notice = app.migrationNotice {
                     HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        Text(notice).font(.callout)
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            Text(notice).font(.callout)
+                        }
+                        .accessibilityElement(children: .combine)
                         Spacer()
                         Button { app.dismissMigrationNotice() } label: {
                             Image(systemName: "xmark")
@@ -398,7 +401,6 @@ struct ComposeView: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 12, style: .continuous))
-                    .accessibilityElement(children: .combine)
                 }
                 Card(title: "PROMPT", systemImage: "text.alignleft") {
                     TextEditor(text: $app.prompt)
@@ -601,6 +603,7 @@ struct ComposeView: View {
 
 struct GeneratingView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 20) {
             // The deck assembling itself, rather than a spinner over an empty
@@ -616,23 +619,25 @@ struct GeneratingView: View {
             }
 
             VStack(spacing: 10) {
-                Text(app.stage).font(.title3.weight(.semibold)).contentTransition(.opacity)
-                if app.total > 0 {
-                    ProgressView(value: Double(app.drafted), total: Double(app.total))
-                        .frame(maxWidth: 280)
-                    Text("\(app.drafted) of \(app.total) \(app.progressNoun)")
-                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
+                VStack(spacing: 10) {
+                    Text(app.stage).font(.title3.weight(.semibold)).contentTransition(.opacity)
+                    if app.total > 0 {
+                        ProgressView(value: Double(app.drafted), total: Double(app.total))
+                            .frame(maxWidth: 280)
+                        Text("\(app.drafted) of \(app.total) \(app.progressNoun)")
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(app.total > 0
+                                    ? "\(app.stage). \(app.drafted) of \(app.total) \(app.progressNoun)."
+                                    : app.stage)
                 Button("Cancel", role: .cancel) { app.cancel() }.buttonStyle(.glass)
             }
             .padding(.bottom, 28)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(app.total > 0
-                                ? "\(app.stage). \(app.drafted) of \(app.total) \(app.progressNoun)."
-                                : app.stage)
         }
-        .animation(.smooth(duration: 0.3), value: app.drafted)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: app.drafted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
