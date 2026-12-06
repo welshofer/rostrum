@@ -116,9 +116,9 @@ let arr = ChartData(categories: ["Q1", "Q2", "Q3", "Q4"],
 try deck.titleSlide("Q3 Business Review", subtitle: "Northwind", kicker: "FY26")
 try deck.bulletSlide("Highlights", ["ARR $18.4M", "Retention 91%", "NPS 47"], kicker: "Results")
 try deck.chartSlide("Revenue", .line, arr, options: ChartOptions(legend: .bottom))
+try deck.slides.remove(at: 0)   // drop the blank starter slide
 try deck.setSections([("Cover", 0), ("The Quarter", 1)])
 try deck.footer("Confidential").showSlideNumbers()
-try deck.slides.remove(at: 0)   // drop the blank starter slide
 try deck.save(to: URL(filePath: "review.pptx"))
 ```
 <!-- /snippet:designAuthoring -->

@@ -40,9 +40,9 @@ func designAuthoring() throws {
     try deck.titleSlide("Q3 Business Review", subtitle: "Northwind", kicker: "FY26")
     try deck.bulletSlide("Highlights", ["ARR $18.4M", "Retention 91%", "NPS 47"], kicker: "Results")
     try deck.chartSlide("Revenue", .line, arr, options: ChartOptions(legend: .bottom))
+    try deck.slides.remove(at: 0)   // drop the blank starter slide
     try deck.setSections([("Cover", 0), ("The Quarter", 1)])
     try deck.footer("Confidential").showSlideNumbers()
-    try deck.slides.remove(at: 0)   // drop the blank starter slide
     try deck.save(to: outDir.appending(path: "review.pptx"))
 }
 
@@ -52,6 +52,14 @@ try designAuthoring()
 // Reopen both to prove they are structurally valid, not just written.
 for name in ["hello.pptx", "review.pptx"] {
     let url = outDir.appending(path: name)
-    _ = try Presentation(contentsOf: url)
+    let reopened = try Presentation(contentsOf: url)
+    if name == "review.pptx" {
+        let sections = Array(reopened.sections)
+        precondition(
+            sections.map(\.name) == ["Cover", "The Quarter"]
+                && sections.map(\.slideIndices) == [[0], [1, 2]],
+            "Unexpected review.pptx sections: \(sections.map { ($0.name, $0.slideIndices) })"
+        )
+    }
     print("wrote and reopened \(url.path)")
 }
