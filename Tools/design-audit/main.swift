@@ -1,5 +1,10 @@
 import Foundation
 import Rostrum
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // Audit every bundled style for the pairings the builders actually draw.
 // Auto-contrasted pairings (textColor(on:)) are included as a regression net;
@@ -14,6 +19,10 @@ guard CommandLine.arguments.count >= 2 else {
 let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let files = (try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))
     .filter { $0.pathExtension == "md" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+guard !files.isEmpty else {
+    FileHandle.standardError.write(Data("design-audit: no .md style files found in \(root.path)\n".utf8))
+    exit(1)
+}
 
 struct Finding { let style: String; let pairing: String; let ratio: Double; let fg: String; let bg: String }
 var findings: [Finding] = []
@@ -77,9 +86,13 @@ if !latent.isEmpty {
           + byPairing.map { "\($0.key.replacingOccurrences(of: "latent: ", with: "")) x\($0.value.count)" }
               .sorted().joined(separator: ", ") + "\n")
 }
-for (pairing, group) in Dictionary(grouping: findings, by: \.pairing).sorted(by: { $0.value.count > $1.value.count }) {
+for (pairing, group) in Dictionary(grouping: findings, by: \.pairing).sorted(by: {
+    $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.key < $1.key
+}) {
     print("\(pairing): \(group.count) styles")
-    for f in group.sorted(by: { $0.ratio < $1.ratio }).prefix(3) {
+    for f in group.sorted(by: {
+        $0.ratio != $1.ratio ? $0.ratio < $1.ratio : ($0.style != $1.style ? $0.style < $1.style : $0.pairing < $1.pairing)
+    }).prefix(3) {
         print(String(format: "    %-14@ %.2f:1  #%@ on #%@", f.style as NSString, f.ratio, f.fg, f.bg))
     }
 }

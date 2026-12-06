@@ -7,6 +7,11 @@
 // Usage: swift run rostrum-gen Tools/tables/oxml-schema.json [output.swift]
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 func die(_ message: String) -> Never {
     FileHandle.standardError.write(Data("rostrum-gen: FATAL: \(message)\n".utf8))
@@ -109,7 +114,16 @@ func quoted(_ s: String) -> String {
         switch ch {
         case "\"": out += "\\\""
         case "\\": out += "\\\\"
-        default: out.unicodeScalars.append(ch)
+        case "\n": out += "\\n"
+        case "\r": out += "\\r"
+        case "\t": out += "\\t"
+        case "\0": out += "\\0"
+        default:
+            if ch.value < 0x20 || ch.value == 0x7F {
+                out += "\\u{\(String(ch.value, radix: 16, uppercase: true))}"
+            } else {
+                out.unicodeScalars.append(ch)
+            }
         }
     }
     return out + "\""

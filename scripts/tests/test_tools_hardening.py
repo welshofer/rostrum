@@ -102,5 +102,32 @@ class CompareExportsHardeningTests(unittest.TestCase):
             self.assertFalse(untouched_out.exists())
 
 
+class ExtractSchemaHardeningTests(unittest.TestCase):
+    def test_effective_decls_respects_python_mro_left_over_right_and_diamond(self):
+        schema = load_module("extract_schema", "Tools/extract-schema.py")
+        classes = {
+            "Common": {"bases": [], "decls": {"x": {"val": "common"}, "c": {"val": "common"}}},
+            "Left": {"bases": ["Common"], "decls": {"x": {"val": "left"}, "l": {"val": "left"}}},
+            "Right": {"bases": ["Common"], "decls": {"x": {"val": "right"}, "r": {"val": "right"}}},
+            "Child": {"bases": ["Left", "Right"], "decls": {"own": {"val": "child"}}},
+        }
+        decls = schema.effective_decls("Child", classes)
+        self.assertEqual(decls["x"]["val"], "left")
+        self.assertEqual(decls["c"]["val"], "common")
+        self.assertEqual(decls["l"]["val"], "left")
+        self.assertEqual(decls["r"]["val"], "right")
+        self.assertEqual(decls["own"]["val"], "child")
+
+    def test_effective_decls_rejects_inheritance_cycle_cleanly(self):
+        schema = load_module("extract_schema", "Tools/extract-schema.py")
+        classes = {
+            "A": {"bases": ["B"], "decls": {}},
+            "B": {"bases": ["A"], "decls": {}},
+        }
+        with self.assertRaises(SystemExit) as exited:
+            schema.effective_decls("A", classes)
+        self.assertIn("inheritance cycle", str(exited.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
