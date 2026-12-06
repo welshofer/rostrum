@@ -1791,6 +1791,19 @@ import Rostrum
             #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
         }
 
+        let headerOnlyTable = DeckIR(meta: Meta(title: "Header-only table"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "table", title: "Data",
+                    body: Body(bullets: [], table: IRTable(headers: ["Col"], rows: []))),
+        ])
+        do {
+            _ = try DeckValidator().validate(headerOnlyTable)
+            Issue.record("Expected header-only table with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("table requires headers and at least one body row") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
         // 2. thinRepeats must extract bullets from the slide's active layout field first,
         //    never letting stale `body.bullets` / `body.items` clobber real structured content.
         var diagramSlides = [title]
@@ -1850,6 +1863,22 @@ import Rostrum
         let convertedBand = try #require(thinnedBands.deck.slides.first { $0.id == "b4" })
         #expect(convertedBand.layout == "bullets")
         #expect(convertedBand.body?.bullets?.map(\.text) == ["Band 1", "Band 2"])
+
+        var emptyItemBandSlides = [title]
+        for i in 1...4 {
+            emptyItemBandSlides.append(IRSlide(
+                id: "eb\(i)", layout: "bands", title: "Empty-items Band \(i)",
+                body: Body(items: [],
+                           bullets: [Bullet(text: "Real bullet \(i)", subBullets: ["kept detail"])])
+            ))
+        }
+        let thinnedEmptyItemBands = try DeckValidator().validate(
+            DeckIR(meta: Meta(title: "Empty-items Bands"), slides: emptyItemBandSlides)
+        )
+        let convertedEmptyItemBand = try #require(thinnedEmptyItemBands.deck.slides.first { $0.id == "eb4" })
+        #expect(convertedEmptyItemBand.layout == "bullets")
+        #expect(convertedEmptyItemBand.body?.bullets?.first?.text == "Real bullet 4")
+        #expect(convertedEmptyItemBand.body?.bullets?.first?.subBullets == ["kept detail"])
     }
 
     @Test func priceTableClampsNegativeInputsAndNegativeCosts() throws {
@@ -1863,6 +1892,14 @@ import Rostrum
             model: "claude-sonnet-5",
             usage: Usage(inputTokens: -500_000, outputTokens: 1_000_000)
         ) == Decimal(15))
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: 1_000_000, outputTokens: -500_000)
+        ) == Decimal(3))
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: Int.min, outputTokens: Int.min)
+        ) == Decimal(0))
 
         // Negative groundingChars / promptChars clamp to 0 individually so pre-flight
         // estimates never go negative or subtract from the other non-negative input.
@@ -1882,6 +1919,24 @@ import Rostrum
             model: "claude-sonnet-5", slideCount: 1, groundingChars: -100_000, promptChars: 40_000, qualityPass: false
         ))
         #expect(negativeGroundingWithPrompt == promptOnly)
+
+        let groundingOnly = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 40_000, promptChars: 0, qualityPass: false
+        ))
+        let positiveGroundingWithNegativePrompt = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 40_000, promptChars: -100_000, qualityPass: false
+        ))
+        #expect(positiveGroundingWithNegativePrompt == groundingOnly)
+
+        // Extreme Int.max inputs with qualityPass: true never trap with integer overflow.
+        let hugeChars = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: .max, promptChars: .max, qualityPass: true
+        ))
+        #expect(hugeChars > 0)
+        let hugeAll = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: .max, groundingChars: .max, promptChars: .max, qualityPass: true
+        ))
+        #expect(hugeAll > hugeChars)
 
         // Formatting clamps negative and NaN costs to "$0.00" while keeping positive formatting intact.
         #expect(PriceTable.formatted(Decimal(-5)) == "$0.00")

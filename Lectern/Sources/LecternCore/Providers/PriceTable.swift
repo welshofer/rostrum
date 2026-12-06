@@ -47,8 +47,9 @@ public enum PriceTable {
         guard let p = price(for: model) else { return nil }
         let safeGrounding = max(0, groundingChars)
         let safePrompt = max(0, promptChars)
-        let draftInput = 700 + (safeGrounding / 4) + (safePrompt / 4) + ((safeGrounding % 4 + safePrompt % 4) / 4)
-        let deckOutput = max(1, slideCount) * 180
+        let charTokens = (safeGrounding / 4) + (safePrompt / 4) + ((safeGrounding % 4 + safePrompt % 4) / 4)
+        let draftInput = Decimal(700) + Decimal(charTokens)
+        let deckOutput = Decimal(max(1, slideCount)) * 180
         var inputTokens = draftInput
         var outputTokens = deckOutput
         if qualityPass {
@@ -57,8 +58,8 @@ public enum PriceTable {
             inputTokens += draftInput + deckOutput
             outputTokens += deckOutput
         }
-        let input = Decimal(inputTokens) * p.inputPerMTok
-        let output = Decimal(outputTokens) * p.outputPerMTok
+        let input = inputTokens * p.inputPerMTok
+        let output = outputTokens * p.outputPerMTok
         return (input + output) / 1_000_000
     }
 
