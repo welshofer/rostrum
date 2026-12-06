@@ -274,4 +274,55 @@ private enum Fixture {
 
         _ = try deck.serializedData()
     }
+
+    @Test func picturePartsAvoidM112CollisionsAndExtremeCoverCropNeverBecomesDegenerate() throws {
+        // 1. Uppercase /ppt/media/Image1.png and /ppt/media/Image1.svg must not suffer M1.12 case collisions.
+        let deck = try Presentation()
+        deck.package.addPart(
+            uri: PackURI("/ppt/media/Image1.png"),
+            contentType: ContentType.png,
+            blob: Data("existing-upper-png".utf8)
+        )
+        deck.package.addPart(
+            uri: PackURI("/ppt/media/Image1.svg"),
+            contentType: ContentType.svg,
+            blob: Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>".utf8)
+        )
+        _ = try deck.slides[0].shapes.addPicture(
+            Fixture.png,
+            frame: Rect(x: .zero, y: .zero, width: .inches(2), height: .inches(2))
+        )
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"><rect width=\"24\" height=\"24\"/></svg>".utf8)
+        _ = try deck.slides[0].shapes.addSVGPicture(
+            svg,
+            frame: Rect(x: .inches(2), y: .zero, width: .inches(2), height: .inches(2))
+        )
+        let mediaURIs = deck.package.parts.keys.filter { $0.value.lowercased().hasPrefix("/ppt/media/image") }
+        #expect(Set(mediaURIs.map { $0.value.lowercased() }).count == mediaURIs.count, "M1.12 case collision in /ppt/media/image*")
+        #expect(try Presentation(data: try deck.serializedData()).validate().isEmpty)
+
+        // 2. Extreme aspect ratios under fit: .fill must never emit degenerate l+r >= 100000 or t+b >= 100000.
+        let cropDeck = try Presentation()
+        let widePic = try cropDeck.slides[0].shapes.addPicture(
+            Fixture.png,
+            frame: Rect(x: .zero, y: .zero, width: EMU(10_000_000), height: EMU(100)),
+            fit: .fill
+        )
+        let wideRect = try #require(widePic.element.firstChild(named: "p:blipFill")?.firstChild(named: "a:srcRect"))
+        let t = try #require(wideRect[attribute: "t"].flatMap(Int.init))
+        let b = try #require(wideRect[attribute: "b"].flatMap(Int.init))
+        #expect(t + b < 100_000, "top+bottom cover crop must remain < 100000, got \(t)+\(b)")
+        #expect(PictureCrop.read(wideRect).valid)
+
+        let tallPic = try cropDeck.slides[0].shapes.addPicture(
+            Fixture.png,
+            frame: Rect(x: .zero, y: .zero, width: EMU(100), height: EMU(10_000_000)),
+            fit: .fill
+        )
+        let tallRect = try #require(tallPic.element.firstChild(named: "p:blipFill")?.firstChild(named: "a:srcRect"))
+        let l = try #require(tallRect[attribute: "l"].flatMap(Int.init))
+        let r = try #require(tallRect[attribute: "r"].flatMap(Int.init))
+        #expect(l + r < 100_000, "left+right cover crop must remain < 100000, got \(l)+\(r)")
+        #expect(PictureCrop.read(tallRect).valid)
+    }
 }

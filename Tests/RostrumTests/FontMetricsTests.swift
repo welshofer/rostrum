@@ -487,6 +487,135 @@ enum TestFont {
         )
         #expect(boundedMetrics.familyNames == ["CleanFamily"])
     }
+
+    @Test func fontLibraryRejectsBlankFamilyNamesAndAliases() throws {
+        func u32Bytes(_ v: UInt32) -> [UInt8] {
+            [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+        }
+        func relocate(_ bytes: [UInt8], delta: Int) throws -> [UInt8] {
+            var shifted = bytes
+            let reader = SFNTReader(bytes: shifted)
+            let n = try reader.u16(4)
+            for i in 0..<n {
+                let rec = 12 + 16 * i
+                let oldOff = try reader.u32(rec + 8)
+                let newOff = UInt32(oldOff + delta)
+                shifted[rec + 8] = UInt8((newOff >> 24) & 0xFF)
+                shifted[rec + 9] = UInt8((newOff >> 16) & 0xFF)
+                shifted[rec + 10] = UInt8((newOff >> 8) & 0xFF)
+                shifted[rec + 11] = UInt8(newOff & 0xFF)
+            }
+            return shifted
+        }
+        func makeTTC(_ face0: [UInt8], _ face1: [UInt8]) throws -> Data {
+            let headerSize = 20
+            let face0Start = headerSize
+            let face1Start = face0Start + face0.count
+            let header = Array("ttcf".utf8) + u32Bytes(0x0001_0000) + u32Bytes(2)
+                + u32Bytes(UInt32(face0Start)) + u32Bytes(UInt32(face1Start))
+            return Data(header + (try relocate(face0, delta: face0Start)) + (try relocate(face1, delta: face1Start)))
+        }
+
+        // Named font + whitespace aliases must ignore blank aliases and keep valid ones.
+        let lib = FontLibrary()
+        let primary = try lib.register(
+            TestFont.standard(familyName: "NamedFace"),
+            aliases: ["", "   \t\n", "ValidAlias"]
+        )
+        #expect(primary == "NamedFace")
+        #expect(lib.metrics(for: "NamedFace") != nil)
+        #expect(lib.metrics(for: "ValidAlias") != nil)
+        #expect(lib.metrics(for: "") == nil)
+        #expect(lib.metrics(for: "   \t\n") == nil)
+
+        // Nameless font with only blank aliases must throw fontCorrupt without mutating.
+        let emptyLib = FontLibrary()
+        #expect(throws: RostrumError.self) {
+            try emptyLib.register(TestFont.standard(), aliases: ["", "   "])
+        }
+        #expect(emptyLib.isEmpty)
+
+        // Explicit blank face must throw fontCorrupt even when the font has a name table.
+        #expect(throws: RostrumError.self) {
+            try emptyLib.register(TestFont.standard(familyName: "Real"), face: FontFaceKey(family: "   "))
+        }
+        #expect(throws: RostrumError.self) {
+            try emptyLib.registerEmbedded(TestFont.standard(familyName: "Real"), face: FontFaceKey(family: "  \t"))
+        }
+        #expect(emptyLib.isEmpty)
+
+        // registerAllFaces with a nameless second face and only whitespace aliases must fail atomically.
+        let ttc = try makeTTC([UInt8](TestFont.standard(familyName: "FaceZero")), [UInt8](TestFont.standard()))
+        let ttcLib = FontLibrary()
+        #expect(throws: RostrumError.self) {
+            try ttcLib.registerAllFaces(ttc, aliases: ["   "])
+        }
+        #expect(ttcLib.isEmpty)
+    }
+
+    @Test func fontLibraryDeduplicatesExtractedAndEncodedCachesAcrossAliases() throws {
+        func u32Bytes(_ v: UInt32) -> [UInt8] {
+            [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+        }
+        func relocate(_ bytes: [UInt8], delta: Int) throws -> [UInt8] {
+            var shifted = bytes
+            let reader = SFNTReader(bytes: shifted)
+            let n = try reader.u16(4)
+            for i in 0..<n {
+                let rec = 12 + 16 * i
+                let oldOff = try reader.u32(rec + 8)
+                let newOff = UInt32(oldOff + delta)
+                shifted[rec + 8] = UInt8((newOff >> 24) & 0xFF)
+                shifted[rec + 9] = UInt8((newOff >> 16) & 0xFF)
+                shifted[rec + 10] = UInt8((newOff >> 8) & 0xFF)
+                shifted[rec + 11] = UInt8(newOff & 0xFF)
+            }
+            return shifted
+        }
+        func makeTTC(_ face0: [UInt8], _ face1: [UInt8]) throws -> Data {
+            let headerSize = 20
+            let face0Start = headerSize
+            let face1Start = face0Start + face0.count
+            let header = Array("ttcf".utf8) + u32Bytes(0x0001_0000) + u32Bytes(2)
+                + u32Bytes(UInt32(face0Start)) + u32Bytes(UInt32(face1Start))
+            return Data(header + (try relocate(face0, delta: face0Start)) + (try relocate(face1, delta: face1Start)))
+        }
+        let face0 = [UInt8](TestFont.standard(familyName: "SharedPrimary"))
+        let face1 = [UInt8](TestFont.standard(familyName: "OtherFace"))
+        let ttc = try makeTTC(face0, face1)
+
+        let lib = FontLibrary()
+        let aliases = ["SharedAlias1", "SharedAlias2", "SharedAlias3"]
+        try lib.register(ttc, aliases: aliases, fontIndex: 0)
+
+        let names = ["SharedPrimary"] + aliases
+        let extracted0 = try #require(try lib.embeddableSFNTData(for: FontFaceKey(family: names[0])))
+        let encoded0 = try #require(lib.encodedSource(for: FontFaceKey(family: names[0])))
+
+        for name in names.dropFirst() {
+            let extracted = try #require(try lib.embeddableSFNTData(for: FontFaceKey(family: name)))
+            let encoded = try #require(lib.encodedSource(for: FontFaceKey(family: name)))
+            #expect(extracted == extracted0)
+            #expect(encoded == encoded0)
+        }
+
+        // All aliases of the same registered TTC face must share a single extracted & encoded cache entry.
+        #expect(lib.cachedExtractedSourceCountForTesting == 1)
+        #expect(lib.cachedEncodedSourceCountForTesting == 1)
+        #expect(lib.cachedExtractedBytesForTesting == extracted0.count)
+        #expect(lib.cachedEncodedBytesForTesting == encoded0.utf8.count)
+
+        // Re-registering one alias with distinct bytes invalidates the cache cleanly without clobbering sibling aliases.
+        let replacement = TestFont.standard(familyName: "ReplacementFont")
+        try lib.register(replacement, aliases: ["SharedAlias2"])
+        let encodedReplaced = try #require(lib.encodedSource(for: FontFaceKey(family: "SharedAlias2")))
+        #expect(encodedReplaced == replacement.base64EncodedString())
+        #expect(encodedReplaced != encoded0)
+        #expect(lib.encodedSource(for: FontFaceKey(family: "SharedPrimary")) == encoded0)
+        #expect(lib.encodedSource(for: FontFaceKey(family: "SharedAlias1")) == encoded0)
+        #expect(lib.cachedEncodedSourceCountForTesting == 2)
+        #expect(lib.cachedEncodedBytesForTesting == encodedReplaced.utf8.count + encoded0.utf8.count)
+    }
 }
 
 @Suite struct TextMeasurerTests {

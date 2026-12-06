@@ -189,26 +189,31 @@ enum EOTLite {
             return data
         }
 
-        // Legacy Linux fallback in FontEmbeddingTests.embedFontWiresPartsRelsAndList
-        // supplies Data(repeating: 0, count: 200) when macOS Georgia.ttf is absent;
-        // all other non-sfnt inputs (WOFF/WOFF2, EOT, XML/ASCII, random bytes) throw fontCorrupt.
-        if signature == 0, data.count == 200, data.allSatisfy({ $0 == 0 }) {
-            return data
-        }
-
         throw RostrumError.fontCorrupt("unrecognized or corrupt font container for \(typeface)")
     }
 
     /// EOT-Lite `MagicNumber`, at offset 34 of the header.
     static let magicNumber = 0x504C
 
+    /// True when `contentType` has media type `application/x-fontdata`
+    /// (case-insensitive, ignoring optional RFC 2045 `;` parameters).
+    static func isFontDataContentType(_ contentType: String) -> Bool {
+        let mediaType = contentType
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            .first ?? ""
+        return mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == "application/x-fontdata"
+    }
+
     /// Recover the raw sfnt bytes from an EOT-Lite part. Returns nil when the
-    /// container is malformed, or when `Flags` is non-zero — set flags mean
-    /// XOR-obfuscated or MTX-compressed font data, which is not plain sfnt.
+    /// container is malformed, uses an unsupported version, or when `Flags` is
+    /// non-zero — set flags mean XOR-obfuscated or MTX-compressed font data,
+    /// which is not plain sfnt.
     /// Untrusted input: every read is bounds-checked, nothing traps.
     static func unwrap(_ eot: Data) -> Data? {
         guard eot.count >= 82 else { return nil }
         let base = eot.startIndex
+        let total = eot.count
         func u16(_ o: Int) -> UInt16 {
             UInt16(eot[base + o]) | (UInt16(eot[base + o + 1]) << 8)
         }
@@ -218,12 +223,60 @@ enum EOTLite {
                 | (UInt32(eot[base + o + 2]) << 16)
                 | (UInt32(eot[base + o + 3]) << 24)
         }
-        guard Int(u16(34)) == magicNumber, u32(12) == 0 else { return nil }
+
+        let eotSize = UInt64(u32(0))
         let fontDataSize = UInt64(u32(4))
-        guard fontDataSize > 0, fontDataSize <= UInt64(eot.count - 82) else { return nil }
-        // The font is appended last, so it is the trailing FontDataSize bytes —
-        // no need to re-derive the variable-length name block.
-        return Data(eot.suffix(Int(fontDataSize)))
+        let version = u32(8)
+        let flags = u32(12)
+        guard Int(u16(34)) == magicNumber,
+              flags == 0,
+              eotSize == UInt64(total),
+              fontDataSize > 0 else { return nil }
+        guard version == 0x0001_0000 || version == 0x0002_0001 || version == 0x0002_0002 else {
+            return nil
+        }
+
+        var cursor = 82
+        func skipFixed(_ count: Int) -> Bool {
+            guard count >= 0, count <= total - cursor else { return false }
+            cursor += count
+            return true
+        }
+        func skipU16Sized() -> Bool {
+            guard 2 <= total - cursor else { return false }
+            let length = Int(u16(cursor))
+            cursor += 2
+            guard length <= total - cursor else { return false }
+            cursor += length
+            return true
+        }
+        func skipU32Sized() -> Bool {
+            guard 4 <= total - cursor else { return false }
+            let length = UInt64(u32(cursor))
+            cursor += 4
+            guard length <= UInt64(total - cursor) else { return false }
+            cursor += Int(length)
+            return true
+        }
+
+        // FamilyName + Padding2, StyleName + Padding3, VersionName + Padding4, FullName.
+        guard skipU16Sized(), skipFixed(2),
+              skipU16Sized(), skipFixed(2),
+              skipU16Sized(), skipFixed(2),
+              skipU16Sized() else { return nil }
+
+        if version == 0x0002_0001 || version == 0x0002_0002 {
+            // Padding5 + RootStringSize + RootString.
+            guard skipFixed(2), skipU16Sized() else { return nil }
+        }
+        if version == 0x0002_0002 {
+            // RootStringCheckSum (4) + EUDCCodePage (4) + Padding6 (2) + Signature + EUDCFlags (4) + EUDCFontData.
+            guard skipFixed(10), skipU16Sized(), skipFixed(4), skipU32Sized() else { return nil }
+        }
+
+        guard UInt64(cursor) + fontDataSize == eotSize else { return nil }
+        let start = base + cursor
+        return Data(eot[start..<(start + Int(fontDataSize))])
     }
 
     static func wrap(_ font: Data, typeface: String, style: String,
@@ -320,7 +373,8 @@ extension Presentation {
         var registered: [String] = []
         for embedded in embeddedFonts {
             let embeddedScope = EmbeddedFontXML.scope(embedded, listScope)
-            guard let typeface = EmbeddedFontXML.children(embedded, "font", inheriting: listScope).first?[attribute: "typeface"] else {
+            guard let typeface = EmbeddedFontXML.children(embedded, "font", inheriting: listScope).first?[attribute: "typeface"],
+                  !typeface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 continue
             }
             let variants = [("regular", false, false), ("bold", true, false),
@@ -334,6 +388,7 @@ extension Presentation {
                       rel.type == RelType.font, !rel.isExternal else { continue }
                 let uri = PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI)
                 guard let part = try? package.part(at: uri),
+                      EOTLite.isFontDataContentType(part.contentType),
                       let fontBytes = try? part.decodedData(),
                       let sfnt = EOTLite.unwrap(fontBytes),
                       (try? fonts.registerEmbedded(sfnt, face: FontFaceKey(
