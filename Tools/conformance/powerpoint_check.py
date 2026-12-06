@@ -49,11 +49,10 @@ return "WAIT"
 end run'''
 
 CLOSE = '''on run argv
-set wanted to item 1 of argv
 set targetPath to item 2 of argv
 tell application "Microsoft PowerPoint"
     repeat with p in presentations
-        if ((name of p is wanted) or (name of p is wanted & ".pptx")) and ((full name of p as text) is targetPath) then
+        if ((name of p is item 1 of argv) or (name of p is (item 1 of argv) & ".pptx")) and ((full name of p as text) is targetPath) then
             if not saved of p then return "UNSAVED-COPY"
             close p saving no
             return "CLOSED"

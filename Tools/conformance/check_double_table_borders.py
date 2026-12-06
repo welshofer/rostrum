@@ -95,7 +95,10 @@ def main():
         parser.error('source hash mismatch')
     rows = []
     if args.pdf:
-        import fitz
+        try:
+            import fitz
+        except ImportError as exc:
+            parser.error(f'requires PyMuPDF1.27.2.3 ({exc})')
         if fitz.VersionBind != '1.27.2.3':
             parser.error('requires PyMuPDF1.27.2.3')
         pdf = args.fixture_directory / 'powerpoint-16.113.3.pdf'
@@ -142,11 +145,11 @@ def main():
                     actual.append((x, y - half, u, y + half))
                 rows.append(evaluate_band_bounds(n, expected, actual))
     else:
-        from PIL import Image, ImageChops
-        import resvg_py
         try:
             verify_png_oracle_versions()
-        except ValueError as exc:
+            from PIL import Image, ImageChops
+            import resvg_py
+        except (ValueError, ImportError) as exc:
             parser.error(str(exc))
         archive = args.fixture_directory / (style_name + '-png.zip' if args.styles else 'powerpoint-16.113.3-png.zip')
         if hashlib.sha256(archive.read_bytes()).hexdigest() != manifest['referenceZipSHA256']:

@@ -105,7 +105,9 @@ def main():
         oracle = pptx.Presentation(path)
         notes_size = oracle._element.find('{http://schemas.openxmlformats.org/presentationml/2006/main}notesSz')
         require(notes_size is not None, f'{path}: missing p:notesSz')
-        expected_size = [int(notes_size.get('cx')), int(notes_size.get('cy'))]
+        cx, cy = notes_size.get('cx'), notes_size.get('cy')
+        require(cx is not None and cy is not None, f'{path}: p:notesSz missing cx/cy')
+        expected_size = [int(cx), int(cy)]
         records = []
         for index, slide in enumerate(oracle.slides):
             if not slide.has_notes_slide:

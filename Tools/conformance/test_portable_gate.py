@@ -1,5 +1,6 @@
 """Negative controls for the mandatory portable gate."""
 import importlib.metadata
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -103,10 +104,22 @@ class PortableGateTests(unittest.TestCase):
         composited = borders.composite_rgb_over_white(transparent)
         self.assertEqual(composited.getpixel((0, 0)), (255, 255, 255))
 
-        # 5. Missing package metadata is caught cleanly instead of raising PackageNotFoundError.
+        # 5. Missing package metadata is caught cleanly instead of raising PackageNotFoundError or ModuleNotFoundError.
         with patch.object(borders, 'metadata_version', side_effect=importlib.metadata.PackageNotFoundError('resvg-py')):
             with self.assertRaises(ValueError):
                 borders.verify_png_oracle_versions()
+            with tempfile.TemporaryDirectory() as directory:
+                out_path = Path(directory) / 'out.json'
+                with patch('sys.argv', [
+                    'check_double_table_borders.py',
+                    directory,
+                    str(ROOT / 'Tests/RostrumTests/Fixtures/DoubleTableBorders'),
+                    '--output', str(out_path),
+                ]), patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                    with self.assertRaises(SystemExit) as exited:
+                        borders.main()
+                    self.assertEqual(exited.exception.code, 2)
+                    self.assertIn('requires resvg-py0.5.0 and Pillow12.3.0', stderr.getvalue())
 
 
 if __name__ == '__main__':

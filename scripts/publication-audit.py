@@ -103,7 +103,7 @@ def audit(root: Path, include_untracked: bool) -> dict:
                     if member.file_size > MAX_MEMBER_BYTES:
                         limitations.append({"path": member_name, "reason": "archive member exceeds 32 MiB"})
                         continue
-                    if budget[0] <= 0:
+                    if budget[0] < 0:
                         limitations.append({"path": name, "reason": "archive exceeds 128 MiB uncompressed limit"})
                         break
                     chunks = []

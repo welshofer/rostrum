@@ -80,6 +80,7 @@ class PublicationAuditTests(unittest.TestCase):
             archive.writestr("tools/helper.py", f'KEY = "{token}"\n')
             archive.writestr("id_rsa", key_header)
             archive.writestr("logo.png", b"\x89PNG\r\n\x1a\n" + token.encode())
+            archive.writestr("opaque_blob", b"\x00\x01\x02" + token.encode())
         self.git("add", "bundle.zip")
         report = AUDIT.audit(self.root, False)
         paths = {entry["path"] for entry in report["findings"]}

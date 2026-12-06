@@ -116,11 +116,54 @@ class AcceptanceTests(unittest.TestCase):
             open_call = next(c for c in calls if c[0][0] == 'open')
             self.assertEqual(open_call[0][-1], str(expected_own))
             self.assertEqual(open_call[1].get('timeout'), 15)
+            probe_calls = [c for c in calls if c[0][0] == 'osascript' and c[0][2] == pp.PROBE and c[0][3] == expected_own.stem]
+            self.assertEqual(len(probe_calls), 3)
+            self.assertEqual(probe_calls[0][0][4], str(expected_own))
+            self.assertEqual(probe_calls[0][0][5], expected_own.as_uri())
+            close_calls = [c for c in calls if c[0][0] == 'osascript' and c[0][2] == pp.CLOSE]
+            self.assertEqual(len(close_calls), 1)
+            self.assertEqual(close_calls[0][0][3], expected_own.stem)
+            self.assertEqual(close_calls[0][0][4], str(expected_own))
+            self.assertEqual(pp.classify('REJECTED-DIALOG'), 2)
+            self.assertIn('name of p is item 1 of argv', pp.CLOSE)
             self.assertIn('full name of p as text', pp.PROBE)
             self.assertIn('saved of p', pp.PROBE)
             self.assertIn('AXDocument', pp.PROBE)
             self.assertIn('full name of p as text', pp.CLOSE)
             self.assertIn('saved of p', pp.CLOSE)
+
+            # Failure paths: UNSAVED-COPY on close and open timeout retain copy cleanly.
+            fail_dir = root / 'real-office-fail'
+            fail_dir.mkdir()
+            unsaved_replies = iter(['WAIT', 'OPEN', 'OPEN', 'OPEN', 'UNSAVED-COPY'])
+            def run_unsaved(args, **kwargs):
+                if args[0] == 'open':
+                    return subprocess.CompletedProcess(args, 0, '')
+                return subprocess.CompletedProcess(args, 0, next(unsaved_replies))
+            with patch.object(pp.sys, 'platform', 'darwin'), \
+                 patch.object(pp.Path, 'exists', return_value=True), \
+                 patch.object(pp.tempfile, 'mkdtemp', return_value=str(fail_dir)), \
+                 patch.object(pp.subprocess, 'run', side_effect=run_unsaved), \
+                 patch.object(pp.time, 'sleep', return_value=None):
+                unsaved = pp.check(source, timeout=10)
+            self.assertEqual(unsaved['status'], 'UNSAVED-COPY')
+            self.assertEqual(unsaved['exitCode'], 4)
+            self.assertEqual(unsaved['retainedCopy'], str((fail_dir / (fail_dir.name + '.pptx')).resolve()))
+
+            timeout_dir = root / 'real-office-timeout'
+            timeout_dir.mkdir()
+            def run_timeout(args, **kwargs):
+                if args[0] == 'open':
+                    raise subprocess.TimeoutExpired(args, 15)
+                return subprocess.CompletedProcess(args, 0, 'WAIT')
+            with patch.object(pp.sys, 'platform', 'darwin'), \
+                 patch.object(pp.Path, 'exists', return_value=True), \
+                 patch.object(pp.tempfile, 'mkdtemp', return_value=str(timeout_dir)), \
+                 patch.object(pp.subprocess, 'run', side_effect=run_timeout):
+                timed_out = pp.check(source, timeout=10)
+            self.assertEqual(timed_out['status'], 'ERROR')
+            self.assertEqual(timed_out['exitCode'], 4)
+            self.assertEqual(timed_out['retainedCopy'], str((timeout_dir / (timeout_dir.name + '.pptx')).resolve()))
 
 
 if __name__ == '__main__':
