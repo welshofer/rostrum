@@ -68,19 +68,25 @@ enum AuthoredPagination {
                          right: $0 < rightPieces.count ? rightPieces[$0] : nil)
                 }
                 var partitions = try MeasuredPaginator.pages(pairs) { try fits(candidate($0), false) }
+                var useContinuation = false
                 if let tail = partitions.indices.dropFirst().first(where: { index in
                     partitions[index].allSatisfy { $0.left == nil } || partitions[index].allSatisfy { $0.right == nil }
                 }) {
                     let remaining = partitions[tail...].flatMap { $0 }
-                    let reflowed = try MeasuredPaginator.pages(remaining) {
-                        try fits(candidate($0, continuation: true), false)
+                    do {
+                        let reflowed = try MeasuredPaginator.pages(remaining) {
+                            try fits(candidate($0, continuation: true), false)
+                        }
+                        partitions.replaceSubrange(tail..., with: reflowed)
+                        useContinuation = true
+                    } catch is LayoutError {
+                        // Keep the already-validated two-column partitions when single-column conversion cannot fit.
                     }
-                    partitions.replaceSubrange(tail..., with: reflowed)
                 }
                 try balanceTail(&partitions, usage: usage.map { measure in
-                    { values, index in try measure(candidate(values, continuation: index > 0), false) }
+                    { values, index in try measure(candidate(values, continuation: useContinuation && index > 0), false) }
                 })
-                pages = partitions.enumerated().map { candidate($0.element, continuation: $0.offset > 0) }
+                pages = partitions.enumerated().map { candidate($0.element, continuation: useContinuation && $0.offset > 0) }
             } else {
                 if original.kind == .agenda { lines += original.body?.items ?? [] }
                 else {
