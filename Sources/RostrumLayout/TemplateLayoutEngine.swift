@@ -634,12 +634,11 @@ public final class TemplateLayoutEngine {
                 let size = context.size(paragraph, objectScale: objectScale)
                 authoredMinimum = authoredMinimum.map { min($0, size) } ?? size
             }
-            let measuredMinimum: Double? = original.layout.lines.lazy
+            let minimum = authoredMinimum ?? original.layout.lines.lazy
                 .flatMap(\.spans)
                 .map(\.run.fontSize)
                 .min()
-                .map { $0 / (Double(scale) / 100000) }
-            let minimum = authoredMinimum ?? measuredMinimum ?? 18
+                .map { $0 / (Double(scale) / 100000) } ?? 18
             let readable = context.isTitle ? 18.0 : 12.0
             let lower = min(scale, max(60000, Int(ceil(readable / max(1, minimum) * 100000))))
             let preparation = RichTextLayout.Preparation()

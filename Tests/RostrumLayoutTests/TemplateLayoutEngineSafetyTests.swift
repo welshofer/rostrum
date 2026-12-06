@@ -436,15 +436,24 @@ import Testing
         ]))
         truncLayout.part.markDirty()
 
-        // At 100% (24pt), level-0 wraps past 64 lines so the trailing 14pt level-1 paragraph
-        // is omitted from `original.layout.lines`. At ~60-70% scale it fits within 1000pt (<64 lines)
-        // but shrinks level-1 below 12pt, whereas at >= 85.7% (12/14) it still exceeds 1000pt.
-        let leadWords = String(repeating: "M ", count: 580)
+        // At 100% (24pt), level-0 wraps to 66 lines (>65 maxLines) so the trailing 14pt level-1
+        // paragraph is truncated from `original.layout.lines`. At ~60% scale all 660 words + footnote
+        // fit within 1000pt (<64 lines), but shrink level-1 below 12pt, whereas at >= 85.7% (12/14)
+        // it still exceeds 1000pt. Without the 14pt level-1 paragraph, 24pt alone scales down and fits.
+        let leadWords = String(repeating: "M ", count: 660)
+        let truncEngine = TemplateLayoutEngine(presentation: truncDeck)
+        let level0OnlyPlan = try truncEngine.plan(
+            title: "Truncated Level Floor Control",
+            columns: [[LayoutParagraph(leadWords, level: 0)]],
+            preferredTypes: ["obj"],
+            layoutURI: truncLayout.part.uri.value
+        )
+        let level0Fit = try #require(level0OnlyPlan.textFits[1])
+        #expect(level0Fit.fontScale < 0.85)
         let truncParagraphs = [
             LayoutParagraph(leadWords, level: 0),
             LayoutParagraph("Footnote detail", level: 1),
         ]
-        let truncEngine = TemplateLayoutEngine(presentation: truncDeck)
         #expect(throws: LayoutError.self) {
             _ = try truncEngine.plan(
                 title: "Truncated Level Floor",
@@ -510,19 +519,40 @@ import Testing
         }
         await #expect(throws: CancellationError.self) { try await tableTask.value }
 
-        // 5. Mid-search cancellation inside TableColumnOptimizer propagates CancellationError cleanly
-        //    rather than being caught by TemplateLayoutEngine.plan or planTablePages.
-        let midPlanTask = Task<Void, Error> {
-            let d = try Presentation()
-            let e = TemplateLayoutEngine(presentation: d)
-            let rows = [["Header A", "Header B", "Header C"]] + (1...8).map {
-                ["Item \($0)", "Medium description text \($0) that triggers width transfers", "Short \($0)"]
+        // 5. Mid-plan cancellation during titleFit enters `table.planned(...)` (exercising
+        //    TableColumnOptimizer.plan / TableLayoutEngine.plan and `TemplateLayoutEngine.plan`'s
+        //    `catch is CancellationError` block) and propagates CancellationError cleanly.
+        for sizing in [TableColumnSizing.measured(), .estimated] {
+            let midPlanTask = Task<Bool, Error> {
+                let d = try Presentation()
+                let objLayout = try #require(d.layout(type: "obj"))
+                var measuredTitle = false
+                let e = TemplateLayoutEngine(presentation: d, measure: { _ in
+                    measuredTitle = true
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return 10
+                })
+                let rows = [["Header A", "Header B", "Header C"]] + (1...8).map {
+                    ["Item \($0)", "Medium description text \($0) that triggers width transfers", "Short \($0)"]
+                }
+                let table = TemplateTableContent(rows: rows, columnSizing: sizing)
+                do {
+                    _ = try e.plan(
+                        title: "Measured table",
+                        columns: [],
+                        preferredTypes: ["obj"],
+                        object: "tbl",
+                        layoutURI: objLayout.part.uri.value,
+                        table: table
+                    )
+                    return false
+                } catch is CancellationError {
+                    return measuredTitle
+                }
             }
-            let table = TemplateTableContent(rows: rows, columnSizing: .measured())
-            withUnsafeCurrentTask { $0?.cancel() }
-            _ = try e.plan(title: "Measured table", columns: [], preferredTypes: ["obj"], object: "tbl", table: table)
+            let enteredPlanBeforeCancelling = try await midPlanTask.value
+            #expect(enteredPlanBeforeCancelling)
         }
-        await #expect(throws: CancellationError.self) { try await midPlanTask.value }
 
         // 6. Mid-operation cancellation triggered inside planTablePages's per-layout `do/catch`
         //    must rethrow CancellationError instead of swallowing it into `failures`.
