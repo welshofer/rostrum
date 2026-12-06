@@ -362,14 +362,24 @@ def extract_classes(oxml_dir: Path) -> dict[str, dict]:
     return classes
 
 
-def effective_decls(name: str, classes: dict[str, dict]) -> dict[str, dict]:
-    """Inheritance-flattened declarations: own decls override base decls."""
-    merged: dict[str, dict] = {}
-    for base in classes[name]["bases"]:
-        if base in classes:
-            merged.update(effective_decls(base, classes))
-    merged.update(classes[name]["decls"])
-    return merged
+def effective_decls(
+    name: str, classes: dict[str, dict], visiting: set[str] | None = None
+) -> dict[str, dict]:
+    """Inheritance-flattened declarations: own decls override earlier bases, which override later bases."""
+    if visiting is None:
+        visiting = set()
+    if name in visiting:
+        fail(f"inheritance cycle involving class {name}")
+    visiting.add(name)
+    try:
+        merged: dict[str, dict] = {}
+        for base in reversed(classes[name]["bases"]):
+            if base in classes:
+                merged.update(effective_decls(base, classes, visiting))
+        merged.update(classes[name]["decls"])
+        return merged
+    finally:
+        visiting.remove(name)
 
 
 def extract_registrations(init_path: Path, classes: dict[str, dict]) -> dict[str, str]:
