@@ -18,13 +18,17 @@ enum PDFGrounding {
 
     /// Returns `nil` for an image-only / unreadable PDF (no extractable text).
     static func extract(from url: URL) async -> Source? {
-        await Task.detached(priority: .userInitiated) { () -> Source? in
+        guard !Task.isCancelled else { return nil }
+        let worker = Task.detached(priority: .userInitiated) { () -> Source? in
+            guard !Task.isCancelled else { return nil }
             guard let doc = PDFDocument(url: url) else { return nil }
             var text = ""
             for i in 0..<doc.pageCount {
+                guard !Task.isCancelled else { return nil }
                 if let page = doc.page(at: i), let s = page.string { text += s + "\n" }
                 if text.count > maxChars { break }
             }
+            guard !Task.isCancelled else { return nil }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             let truncated = trimmed.count > maxChars
@@ -32,6 +36,11 @@ enum PDFGrounding {
                           text: String(trimmed.prefix(maxChars)),
                           pageCount: doc.pageCount,
                           truncated: truncated)
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 }
