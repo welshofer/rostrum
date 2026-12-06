@@ -16,12 +16,20 @@ struct Sample: Codable {
     var slideCount = 0
     var checksum = 0
 }
+func failUsage(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("rostrum-bench: \(message)\n".utf8))
+    exit(2)
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 let scenario = args.first ?? "slides-10"
 // Output identity helper, outside the timed scenario path. Compile this same
 // driver against each release object to compare every slide and ordered issue
 // array, including renders after direct DOM edits in the unit-test suite.
-if scenario == "proof", args.count == 3 {
+if scenario == "proof" {
+    guard args.count == 3, !args[1].isEmpty, !args[2].isEmpty else {
+        failUsage("usage: rostrum-bench proof <input.pptx> <output-directory>")
+    }
     let deck = try Presentation(contentsOf: URL(fileURLWithPath: args[1]))
     if let paths = ProcessInfo.processInfo.environment["ROSTRUM_PROFILE_FONTS"] {
         for path in paths.split(separator: "|") {
@@ -65,12 +73,20 @@ func processCPUTime() -> Double {
 }
 let frame = Rect(x: .inches(1), y: .inches(1), width: .inches(10), height: .inches(5))
 let deck: Presentation
-if scenario == "file", args.count > 1 {
+if scenario == "file" {
+    guard args.count == 2, !args[1].isEmpty else {
+        failUsage("usage: rostrum-bench file <input.pptx>")
+    }
     deck = try measure("open") { try Presentation(contentsOf: URL(fileURLWithPath: args[1])) }
 } else {
+    guard args.count <= 1 else {
+        failUsage("unexpected extra arguments for scenario '\(scenario)'")
+    }
     deck = try Presentation()
     if scenario.hasPrefix("slides-") {
-        let count = Int(scenario.dropFirst(7)) ?? 10
+        guard let count = Int(scenario.dropFirst(7)), count > 0 else {
+            failUsage("invalid slide count in scenario '\(scenario)'; expected positive integer (e.g. slides-10)")
+        }
         try measure("construct") {
             for i in 0..<count {
                 let slide = i == 0 ? try deck.slides[0] : try deck.slides.add()
@@ -85,21 +101,24 @@ if scenario == "file", args.count > 1 {
         text.text = String(repeating: "office AV typed text café. ", count: 100)
         for run in text.paragraphs[0].runs { run.fontName = "Arial"; run.fontSize = 24 }
     } else if scenario.hasPrefix("table-") || scenario.hasPrefix("shaped-table-") {
-        let size = scenario.dropFirst(scenario.hasPrefix("shaped-") ? 13 : 6).split(separator: "x").compactMap { Int($0) }
-        guard size.count == 2 else { fatalError("table-ROWSxCOLS required") }
-        let table = try deck.slides[0].shapes.addTable(rows: size[0], columns: size[1], frame: frame)
-        measure("table-populate") { _ = table.setContents((0..<size[0]).map { r in (0..<size[1]).map { "R\(r) C\($0)" } }) }
+        let spec = scenario.dropFirst(scenario.hasPrefix("shaped-") ? 13 : 6)
+        let parts = spec.split(separator: "x", omittingEmptySubsequences: false)
+        guard parts.count == 2, let rows = Int(parts[0]), let cols = Int(parts[1]), rows > 0, cols > 0 else {
+            failUsage("invalid table scenario '\(scenario)'; expected table-ROWSxCOLS with positive integers")
+        }
+        let table = try deck.slides[0].shapes.addTable(rows: rows, columns: cols, frame: frame)
+        measure("table-populate") { _ = table.setContents((0..<rows).map { r in (0..<cols).map { "R\(r) C\($0)" } }) }
         measure("table-style") { _ = table.styleBanded(style: deck.style).cellPadding(.points(4)) }
         if scenario.hasPrefix("shaped-") {
-            for r in 0..<size[0] {
-                for c in 0..<size[1] {
+            for r in 0..<rows {
+                for c in 0..<cols {
                     let text = try table.cell(r, c).textFrame
                     text.text = "R\(r) C\(c) office AV text"
                     for run in text.paragraphs[0].runs { run.fontName = "Arial" }
                 }
             }
         }
-    } else if scenario.hasPrefix("images-") {
+    } else if scenario == "images-repeated" || scenario == "images-unique" {
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
         let slide = try deck.slides[0]
         try measure("image-insert") {
@@ -113,6 +132,8 @@ if scenario == "file", args.count > 1 {
         }
         let other = try Presentation()
         try measure("image-import") { _ = try other.slides.importAll(from: deck) }
+    } else {
+        failUsage("unknown scenario '\(scenario)'")
     }
 }
 let bytes = try measure("initial-save") { try deck.serializedData() }

@@ -17,7 +17,8 @@ p.add_argument('--paired-binary',type=Path,help='Baseline binary for alternating
 p.add_argument('--paired-revision',help='Declared revision of the paired baseline binary')
 p.add_argument('--scenarios',nargs='+',help='Explicit scenarios, including file:/absolute/input.pptx')
 a = p.parse_args()
-assert a.runs >= 2 and a.warmups >= 0
+if a.runs < 2 or a.warmups < 0:
+    p.error('--runs must be >= 2 and --warmups must be >= 0')
 if not a.binary:
     subprocess.run(['swift','build','-c','release','--product','rostrum-bench'],cwd=ROOT,check=True,stdout=sys.stderr)
     bindir = subprocess.check_output(['swift','build','-c','release','--show-bin-path'],cwd=ROOT,text=True).strip()
@@ -60,11 +61,11 @@ if a.paired_binary:
         samples = {v:[] for v in binaries}
         output_hash = None
         with tempfile.TemporaryDirectory(prefix='rostrum-paired-') as temp:
-            output = Path(temp)/'output.pptx'
-            env = dict(os.environ,ROSTRUM_BENCH_OUTPUT=str(output))
             for iteration in range(a.warmups+a.runs):
                 order = ['baseline','candidate'] if iteration % 2 == 0 else ['candidate','baseline']
                 for variant in order:
+                    output = Path(temp)/f'output-{iteration}-{variant}.pptx'
+                    env = dict(os.environ,ROSTRUM_BENCH_OUTPUT=str(output))
                     args=[str(binaries[variant])]+(['file',scenario[5:]] if scenario.startswith('file:') else [scenario])
                     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
                         proc=subprocess.Popen(args,stdout=stdout,stderr=stderr,env=env,cwd=ROOT)
@@ -72,9 +73,12 @@ if a.paired_binary:
                         proc.returncode=os.waitstatus_to_exitcode(status)
                         stdout.seek(0); stderr.seek(0)
                         if proc.returncode: raise RuntimeError(stderr.read().decode())
+                        if not output.is_file():
+                            raise RuntimeError(f'Benchmark did not write output: {scenario}, {variant}, pair {iteration}')
                         sample=json.loads(stdout.read())
                         sample['peakRSSBytes']=usage.ru_maxrss*(1 if sys.platform=='darwin' else 1024)
                         sample['outputSHA256']=hashlib.sha256(output.read_bytes()).hexdigest()
+                        output.unlink(missing_ok=True)
                         if output_hash is None: output_hash=sample['outputSHA256']
                         if sample['outputSHA256'] != output_hash:
                             raise RuntimeError(f'Paired saved output differs: {scenario}, {variant}, pair {iteration}')
@@ -97,10 +101,12 @@ if a.paired_binary:
 # smaller cases behind the maximum of earlier scenarios.
 for scenario in scenarios:
     samples=[]
+    output_hash = None
     with tempfile.TemporaryDirectory(prefix='rostrum-bench-') as temp:
-        output = Path(temp)/'output.pptx'
-        env=dict(os.environ,ROSTRUM_BENCH_OUTPUT=str(output))
+        last_output = None
         for iteration in range(a.warmups+a.runs):
+            output = Path(temp)/f'output-{iteration}.pptx'
+            env=dict(os.environ,ROSTRUM_BENCH_OUTPUT=str(output))
             args=[str(a.binary)]+(['file',scenario[5:]] if scenario.startswith('file:') else [scenario])
             with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
                 proc=subprocess.Popen(args,stdout=stdout,stderr=stderr,env=env,cwd=ROOT)
@@ -108,13 +114,21 @@ for scenario in scenarios:
                 proc.returncode=os.waitstatus_to_exitcode(status)
                 stdout.seek(0); stderr.seek(0)
                 if proc.returncode: raise RuntimeError(stderr.read().decode())
+                if not output.is_file():
+                    raise RuntimeError(f'Benchmark did not write output: {scenario}, iteration {iteration}')
                 sample=json.loads(stdout.read())
                 sample['peakRSSBytes']=usage.ru_maxrss*(1 if sys.platform=='darwin' else 1024)
                 sample['outputSHA256']=hashlib.sha256(output.read_bytes()).hexdigest()
+                if output_hash is None: output_hash=sample['outputSHA256']
+                if sample['outputSHA256'] != output_hash:
+                    raise RuntimeError(f'Saved output differs across runs: {scenario}, iteration {iteration}')
+                if last_output is not None:
+                    last_output.unlink(missing_ok=True)
+                last_output = output
                 if iteration>=a.warmups: samples.append(sample)
         # Independently reopen and traverse every table cell in the output.
         from pptx import Presentation
-        check=Presentation(output)
+        check=Presentation(last_output)
         for slide in check.slides:
             for shape in slide.shapes:
                 if shape.has_table:

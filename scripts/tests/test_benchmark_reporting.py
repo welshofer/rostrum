@@ -54,6 +54,74 @@ class BenchmarkReportingTests(unittest.TestCase):
         self.assertNotIn("cpuPhases", result)
         self.assertEqual(result["samples"]["candidate"][0]["cpuPhases"]["render"], 5)
 
+    def test_invalid_runs_or_warmups_fail_under_python_O(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "report.json"
+            for extra in (["--runs", "1"], ["--warmups", "-1"]):
+                result = subprocess.run(
+                    [sys.executable, "-O", str(ROOT / "Tools/rostrum-bench/run.py"),
+                     "--output", str(out), *extra],
+                    cwd=ROOT, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("--runs must be >= 2", result.stderr)
+
+    def test_unique_output_paths_and_single_mode_determinism(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            swift = folder / "swift"
+            swift.write_text(f"#!{sys.executable}\nprint('test compiler')\n")
+            swift.chmod(0o755)
+            pptx_stub = folder / "pptx.py"
+            pptx_stub.write_text("class Presentation:\n    def __init__(self, path):\n        self.slides = []\n")
+
+            log_path = folder / "paths.log"
+            binary = folder / "bench-ok"
+            binary.write_text(
+                f"#!{sys.executable}\nimport json, os\nfrom pathlib import Path\n"
+                f"out = os.environ['ROSTRUM_BENCH_OUTPUT']\n"
+                f"with open({str(log_path)!r}, 'a') as f: f.write(out + '\\n')\n"
+                "Path(out).write_bytes(b'deterministic-bytes')\n"
+                "print(json.dumps({'phases': {'render': 10}, 'scenario': 'control'}))\n"
+            )
+            binary.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=str(folder) + os.pathsep + os.environ["PATH"],
+                PYTHONPATH=str(folder) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+            )
+            report_path = folder / "single.json"
+            subprocess.run(
+                [sys.executable, "-O", str(ROOT / "Tools/rostrum-bench/run.py"),
+                 "--binary", str(binary), "--runs", "2", "--warmups", "1",
+                 "--scenarios", "control", "--output", str(report_path)],
+                cwd=ROOT, env=env, check=True, capture_output=True, text=True,
+            )
+            seen = log_path.read_text().splitlines()
+            self.assertEqual(len(seen), 3)
+            self.assertEqual(len(set(seen)), 3)
+
+            # Non-deterministic output in single-binary mode must fail loudly.
+            counter = folder / "count.txt"
+            flaky = folder / "bench-flaky"
+            flaky.write_text(
+                f"#!{sys.executable}\nimport json, os\nfrom pathlib import Path\n"
+                f"c = Path({str(counter)!r})\n"
+                "n = int(c.read_text()) + 1 if c.exists() else 1\n"
+                "c.write_text(str(n))\n"
+                "Path(os.environ['ROSTRUM_BENCH_OUTPUT']).write_bytes(f'run-{n}'.encode())\n"
+                "print(json.dumps({'phases': {'render': 10}, 'scenario': 'control'}))\n"
+            )
+            flaky.chmod(0o755)
+            bad = subprocess.run(
+                [sys.executable, "-O", str(ROOT / "Tools/rostrum-bench/run.py"),
+                 "--binary", str(flaky), "--runs", "2", "--warmups", "0",
+                 "--scenarios", "control", "--output", str(folder / "flaky.json")],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Saved output differs across runs", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
