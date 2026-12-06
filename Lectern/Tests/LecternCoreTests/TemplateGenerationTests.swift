@@ -239,6 +239,115 @@ import Rostrum
         try handle.close()
         #expect(throws: DeckTemplateError.self) { try DeckTemplate.load(contentsOf: file) }
     }
+
+    @Test func templateRejectsDanglingBindingsAndRetainsPreparedStrippedBytes() throws {
+        // 1. Dangling layout -> master relationship on a secondary layout must fail at DeckTemplate.init,
+        //    before any paid LLM request.
+        let brokenLayoutDeck = try source(slides: 0)
+        let targetLayout = try #require(brokenLayoutDeck.layouts.dropFirst().first ?? brokenLayoutDeck.layouts.first)
+        let masterRel = try #require(targetLayout.part.rels.first(ofType: RelType.slideMaster))
+        targetLayout.part.rels.remove(rId: masterRel.rId)
+        targetLayout.part.rels.add(type: RelType.slideMaster, target: "../slideMasters/slideMaster99.xml")
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: brokenLayoutDeck.serializedData(), name: "dangling-layout.potx")
+        }
+
+        // 2. Dangling secondary master -> theme relationship must fail at DeckTemplate.init.
+        let brokenMasterDeck = try source(slides: 0)
+        let extra = try source(slides: 1)
+        extra.theme.majorFont = "Courier New"
+        _ = try brokenMasterDeck.slides.importAll(from: extra)
+        #expect(brokenMasterDeck.slideMasters.count == 2)
+        let secondMaster = brokenMasterDeck.slideMasters[1]
+        let themeRel = try #require(secondMaster.part.rels.first(ofType: RelType.theme))
+        let themeURI = PackURI.resolve(target: themeRel.target, relativeTo: secondMaster.part.uri.baseURI)
+        brokenMasterDeck.package.removePart(at: themeURI)
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: brokenMasterDeck.serializedData(), name: "dangling-theme.potx")
+        }
+
+        // 3. Layout back-link on a secondary master pointing to a different existing master must fail
+        //    at DeckTemplate.init (independently of missing-part detection and first-layout slide probe).
+        let mismatchedMasterDeck = try source(slides: 0)
+        let extraForMismatch = try source(slides: 1)
+        extraForMismatch.theme.majorFont = "Courier New"
+        _ = try mismatchedMasterDeck.slides.importAll(from: extraForMismatch)
+        #expect(mismatchedMasterDeck.slideMasters.count == 2)
+        let firstMaster = mismatchedMasterDeck.slideMasters[0]
+        let otherMaster = mismatchedMasterDeck.slideMasters[1]
+        let secondaryLayout = try #require(otherMaster.layouts.first)
+        let backRel = try #require(secondaryLayout.part.rels.first(ofType: RelType.slideMaster))
+        secondaryLayout.part.rels.remove(rId: backRel.rId)
+        secondaryLayout.part.rels.add(
+            type: RelType.slideMaster,
+            target: secondaryLayout.part.uri.relativeReference(to: firstMaster.part.uri)
+        )
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: mismatchedMasterDeck.serializedData(), name: "mismatched-master.potx")
+        }
+
+        // 4. Dangling r:id inside p:sldLayoutIdLst or p:sldMasterIdLst whose relationship was removed must fail.
+        let danglingIdDeck = try source(slides: 0)
+        let masterPart = try #require(danglingIdDeck.slideMasters.first?.part)
+        let layoutIdList = try #require(masterPart.dom().firstChild(named: "p:sldLayoutIdLst"))
+        layoutIdList.appendElement(XML.Element("p:sldLayoutId", attributes: [("id", "2147499999"), ("r:id", "rId999")]))
+        masterPart.markDirty()
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: danglingIdDeck.serializedData(), name: "dangling-layout-id.potx")
+        }
+
+        let danglingMasterIdDeck = try source(slides: 0)
+        let mainPart = try danglingMasterIdDeck.package.mainDocumentPart()
+        let masterIdList = try #require(mainPart.dom().firstChild(named: "p:sldMasterIdLst"))
+        masterIdList.appendElement(XML.Element("p:sldMasterId", attributes: [("id", "2147499998"), ("r:id", "rId998")]))
+        mainPart.markDirty()
+        #expect(throws: DeckTemplateError.self) {
+            _ = try DeckTemplate(data: danglingMasterIdDeck.serializedData(), name: "dangling-master-id.potx")
+        }
+
+        // 5. Valid template strips source slides and large source-slide-only payloads once in init,
+        //    retaining only prepared stripped bytes rather than raw source bytes.
+        let bulky = try source(slides: 2)
+        let slide0 = try bulky.slides[0]
+        var incompressible = Data(count: 256 * 1024)
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        for i in incompressible.indices {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            incompressible[i] = UInt8(truncatingIfNeeded: state >> 56)
+        }
+        let attachmentURI = PackURI("/ppt/embeddings/bulky-source-only.bin")
+        _ = bulky.package.addPart(uri: attachmentURI, contentType: "application/octet-stream", blob: incompressible)
+        slide0.part.rels.add(
+            type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject",
+            target: slide0.part.uri.relativeReference(to: attachmentURI)
+        )
+        let rawBytes = try bulky.serializedData()
+        #expect(rawBytes.count > 256 * 1024)
+
+        let template = try DeckTemplate(data: rawBytes, name: "Bulky.pptx")
+        #expect(template.slideCount == 2)
+        let retainedData = try #require(
+            Mirror(reflecting: template).children.first { $0.label == "data" }?.value as? Data
+        )
+        #expect(retainedData.count < rawBytes.count / 2)
+        let reopenedRetained = try Presentation(data: retainedData)
+        #expect(reopenedRetained.documentKind == .presentation)
+        #expect(reopenedRetained.slides.count == 0)
+        #expect(reopenedRetained.package.parts[attachmentURI] == nil)
+
+        // nativeTemplate() and makePresentation() both produce clean stripped decks with intact theme/layouts.
+        let native = try template.nativeTemplate()
+        #expect(native.data.count < rawBytes.count / 2)
+        let nativeDeck = try Presentation.fromTemplate(data: native.data)
+        #expect(nativeDeck.slides.count == 0)
+        #expect(nativeDeck.package.parts[attachmentURI] == nil)
+        #expect(nativeDeck.theme.majorFont == "Georgia")
+
+        let built = try template.makePresentation()
+        #expect(built.slides.count == 0)
+        #expect(built.package.parts[attachmentURI] == nil)
+        #expect(built.theme.majorFont == "Georgia")
+    }
 }
 
 private actor TemplateProvider: LLMProvider {
