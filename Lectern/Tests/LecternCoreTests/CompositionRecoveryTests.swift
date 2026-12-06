@@ -147,4 +147,73 @@ import RostrumLayout
         #expect(widths[1] > widths[0])
         #expect(widths.reduce(.zero, +) == plan.objectFrame?.width)
     }
+
+    @Test func snapshotLoadBoundsMasterValidationAndAtomicSave() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let deck = DeckIR(meta: Meta(title: "Saved"), slides: [IRSlide(id: "a", layout: "title", title: "Saved")])
+
+        // 1. template() preserves default selectedMasterID when masterID == nil, keeps valid explicit
+        //    secondary masterID, and rejects unknown masterID.
+        let source = try Presentation()
+        let extra = try Presentation()
+        extra.theme.majorFont = "Courier New"
+        _ = try source.slides.import(from: extra, at: 0)
+        while source.slides.count > 0 { try source.slides.remove(at: 0) }
+        source.documentKind = .template
+        var validTemplate = try PowerPointTemplate(data: source.serializedData(), name: "MultiMaster")
+        #expect(validTemplate.masters.count == 2)
+        let defaultMasterID = try #require(validTemplate.selectedMasterID)
+        let secondMasterID = validTemplate.masters[1].id
+        #expect(secondMasterID != defaultMasterID)
+
+        var nilMasterSnapshot = RenderSnapshot(deck: deck, template: validTemplate)
+        nilMasterSnapshot.masterID = nil
+        let restoredDefault = try #require(try nilMasterSnapshot.template())
+        #expect(restoredDefault.selectedMasterID == defaultMasterID)
+
+        validTemplate.selectedMasterID = secondMasterID
+        let explicitSnapshot = RenderSnapshot(deck: deck, template: validTemplate)
+        let restoredExplicit = try #require(try explicitSnapshot.template())
+        #expect(restoredExplicit.selectedMasterID == secondMasterID)
+
+        var bogusMasterSnapshot = RenderSnapshot(deck: deck, template: validTemplate)
+        bogusMasterSnapshot.masterID = "/ppt/slideMasters/nonexistent999.xml"
+        #expect(throws: DeckTemplateError.self) {
+            _ = try bogusMasterSnapshot.template()
+        }
+
+        // 2. load(_:) rejects non-file URLs, directories, FIFOs (without blocking), and oversized files.
+        let httpURL = try #require(URL(string: "https://example.com/render-session.json"))
+        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(httpURL) }
+        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(root) }
+        #if !os(iOS)
+        let fifoURL = root.appendingPathComponent("snapshot.fifo")
+        #expect(mkfifo(fifoURL.path, 0o600) == 0)
+        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(fifoURL) }
+        #endif
+
+        // 3. save(in:) writes atomically with 0o600 permissions, leaves no .tmp files,
+        //    respects bounded load size limits, and surfaces real NSPOSIXErrorDomain errors on open failure.
+        let savedURL = try nilMasterSnapshot.save(in: root)
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            .filter { $0 != "snapshot.fifo" }
+        #expect(entries == [savedURL.lastPathComponent])
+        #expect(throws: CocoaError.self) { _ = try RenderSnapshot.load(savedURL, maximumBytes: 64) }
+        let loaded = try RenderSnapshot.load(savedURL)
+        #expect(loaded.deck == deck)
+        #if !os(iOS)
+        #expect((try FileManager.default.attributesOfItem(atPath: savedURL.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let readOnlyDir = root.appendingPathComponent("readonly", isDirectory: true)
+        try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: readOnlyDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: readOnlyDir.path) }
+        do {
+            _ = try nilMasterSnapshot.save(in: readOnlyDir)
+            Issue.record("Expected POSIX error saving into read-only directory")
+        } catch let error as NSError {
+            #expect(error.domain == NSPOSIXErrorDomain)
+            #expect(error.code == Int(EACCES))
+        }
+        #endif
+    }
 }
