@@ -1,5 +1,10 @@
 import Foundation
 import LecternCore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // Offline, deterministic content. No provider, secret or network dependency.
 @main struct CompositionRegression {
@@ -48,42 +53,80 @@ import LecternCore
     }
     static func run() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
-        guard let output = args.first else {
+        guard let output = args.first, !output.isEmpty, !output.hasPrefix("-") else {
             throw Failure.usage("Usage: CompositionRegression OUTPUT [template.potx | design.md ...] [--tables | --layouts | --replay deck.json]")
         }
-        let root = URL(fileURLWithPath: output)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        var deck = fixture(), images: [String: Data] = ["image-fit": try Data(contentsOf: Bundle.module.url(forResource: "image-fit", withExtension: "png", subdirectory: "Resources")!)], styles: [String] = []
+        var deck = fixture()
+        var useDefaultImages = true
+        var images: [String: Data] = [:]
+        var styles: [String] = []
         var i = 1
         while i < args.count {
-            if args[i] == "--tables" {
-                deck = tableFixture(); images = [:]; i += 1
-            } else if args[i] == "--layouts" {
-                deck = LibraryLab.generatedLayoutExample(); images = [:]; i += 1
-            } else if args[i] == "--replay" {
+            let arg = args[i]
+            if arg == "--tables" {
+                deck = tableFixture(); useDefaultImages = false; images = [:]; i += 1
+            } else if arg == "--layouts" {
+                deck = LibraryLab.generatedLayoutExample(); useDefaultImages = false; images = [:]; i += 1
+            } else if arg == "--replay" {
                 guard i + 1 < args.count else { throw Failure.usage("--replay requires a saved-content file") }
-                let data = try Data(contentsOf: URL(fileURLWithPath: args[i + 1]))
-                if let snapshot = try? JSONDecoder().decode(RenderSnapshot.self, from: data) { deck = snapshot.deck; images = snapshot.images }
-                else { deck = try JSONDecoder().decode(DeckIR.self, from: data); images = [:] }
+                let replayPath = args[i + 1]
+                let data = try Data(contentsOf: URL(fileURLWithPath: replayPath))
+                let decoder = JSONDecoder()
+                do {
+                    let snapshot = try decoder.decode(RenderSnapshot.self, from: data)
+                    deck = snapshot.deck; images = snapshot.images; useDefaultImages = false
+                } catch let snapshotError {
+                    do {
+                        deck = try decoder.decode(DeckIR.self, from: data)
+                        images = [:]; useDefaultImages = false
+                    } catch let deckError {
+                        throw Failure.usage("Could not decode --replay file '\(replayPath)' as RenderSnapshot (\(snapshotError)) or DeckIR (\(deckError))")
+                    }
+                }
                 i += 2
-            } else { styles.append(args[i]); i += 1 }
+            } else if arg.hasPrefix("--") || arg.hasPrefix("-") {
+                throw Failure.usage("Unknown option: \(arg)\nUsage: CompositionRegression OUTPUT [template.potx | design.md ...] [--tables | --layouts | --replay deck.json]")
+            } else {
+                styles.append(arg); i += 1
+            }
         }
+        if useDefaultImages {
+            guard let imageURL = Bundle.module.url(forResource: "image-fit", withExtension: "png", subdirectory: "Resources") else {
+                throw Failure.usage("Missing bundled regression fixture resource: Resources/image-fit.png")
+            }
+            images = ["image-fit": try Data(contentsOf: imageURL)]
+        }
+        let root = URL(fileURLWithPath: output)
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: root.path, isDirectory: &isDir) {
+            guard isDir.boolValue else {
+                throw Failure.usage("Output path exists and is not a directory: \(root.path)")
+            }
+            let existing = try fm.contentsOfDirectory(atPath: root.path)
+            guard existing.isEmpty else {
+                throw Failure.usage("Refusing to overwrite non-empty output directory: \(root.path)")
+            }
+        }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
         if styles.isEmpty { styles = [""] }
         var records: [[String: Any]] = []
         var profiles: [[String: Any]] = []
+        let clock = ContinuousClock()
         for (n, path) in styles.enumerated() {
             let file = URL(fileURLWithPath: path)
             let isTemplate = file.pathExtension.lowercased() == "potx"
-            let template = isTemplate ? try PowerPointTemplate(data: Data(contentsOf: file), name: file.lastPathComponent) : nil
             let directory = root.appendingPathComponent("\(n + 1)-" + (path.isEmpty ? "default" : file.deletingPathExtension().lastPathComponent))
-            let start = Date()
+            let start = clock.now
             do {
+                let template = isTemplate ? try PowerPointTemplate(data: Data(contentsOf: file), name: file.lastPathComponent) : nil
                 let trace = PipelineTrace()
                 let result = try await PipelineTrace.$current.withValue(trace) {
                     try await DeckRenderer().render(deck, designURL: isTemplate || path.isEmpty ? nil : file,
                         notesEnabled: true, into: directory, images: images, template: template)
                 }
-                let renderSeconds = Date().timeIntervalSince(start)
+                let elapsed = start.duration(to: clock.now).components
+                let renderSeconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
                 profiles.append(["style": path, "stages": try JSONSerialization.jsonObject(with: JSONEncoder().encode(trace.report))])
                 for (index, svg) in result.previews.enumerated() {
                     try svg.write(to: directory.appendingPathComponent("slide-\(index + 1).svg"), atomically: true, encoding: .utf8)
