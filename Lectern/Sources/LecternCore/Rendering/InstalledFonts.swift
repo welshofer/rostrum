@@ -117,7 +117,8 @@ enum InstalledFonts {
             lookupCount += 1
             if let candidates { return Array(candidates(face).prefix(128)) }
             var result = InstalledFonts.systemFile(for: face).map { [$0] } ?? []
-            let stem = face.family.replacingOccurrences(of: " ", with: "")
+            let stem = InstalledFonts.normalizedStem(face.family)
+            guard !stem.isEmpty else { return result }
             for directory in directories {
                 if listings[directory] == nil {
                     var files: [URL] = []
@@ -130,15 +131,15 @@ enum InstalledFonts {
                     }
                     listings[directory] = files.sorted { $0.path < $1.path }
                 }
-                let ranked = listings[directory, default: []].sorted { a, b in
-                    func rank(_ url: URL) -> Int {
-                        let name = url.deletingPathExtension().lastPathComponent.lowercased()
-                        return name == stem ? 0 : name.hasPrefix(stem) ? 1 : 2
-                    }
-                    let ar = rank(a), br = rank(b)
-                    return ar == br ? a.path < b.path : ar < br
+                let matched = listings[directory, default: []].compactMap { url -> (rank: Int, url: URL)? in
+                    let name = InstalledFonts.normalizedStem(url.deletingPathExtension().lastPathComponent)
+                    if name == stem { return (0, url) }
+                    if name.hasPrefix(stem) { return (1, url) }
+                    return nil
+                }.sorted { a, b in
+                    a.rank == b.rank ? a.url.path < b.url.path : a.rank < b.rank
                 }
-                result.append(contentsOf: ranked.prefix(8).map { Candidate(url: $0) })
+                result.append(contentsOf: matched.prefix(8).map { Candidate(url: $0.url) })
             }
             return result
         }
@@ -157,8 +158,9 @@ enum InstalledFonts {
             guard let data = try? handle.read(upToCount: available + 1), !data.isEmpty, data.count <= available else { return nil }
             bytesRead += data.count
             var faces: [(PreparedFont, [String], [String])] = []
-            for index in 0..<64 where parsedFaces < limits.faces {
-                guard let font = try? PreparedFont(data: data, fontIndex: index) else { break }
+            let totalFaces = InstalledFonts.faceCount(in: data)
+            for index in 0..<totalFaces where parsedFaces < limits.faces {
+                guard let font = try? PreparedFont(data: data, fontIndex: index) else { continue }
                 parsedFaces += 1
                 let preferred = InstalledFonts.names(in: data, fontIndex: index, nameID: 17)
                 let styles = preferred.isEmpty ? InstalledFonts.names(in: data, fontIndex: index, nameID: 2) : preferred
@@ -181,6 +183,10 @@ enum InstalledFonts {
             }
             return nil
         }
+    }
+
+    private static func normalizedStem(_ value: String) -> String {
+        value.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
     }
 
     private static func systemFile(for face: FontFaceKey) -> Candidate? {
@@ -221,21 +227,35 @@ enum InstalledFonts {
         // OpenType recommends a 127-character maximum; name ID 6 uses printable
         // ASCII except [](){}<>/%. Bound decoding before allocating each string.
         // https://learn.microsoft.com/en-us/typography/opentype/spec/name
-        names(in: data, fontIndex: fontIndex, nameID: 6).filter {
+        names(in: data, fontIndex: fontIndex, nameID: 6) {
             $0.utf8.count <= 127 && $0.utf8.allSatisfy { byte in
                 byte >= 33 && byte <= 126 && ![91, 93, 40, 41, 123, 125, 60, 62, 47, 37].contains(byte)
             }
         }
     }
 
-    private static func names(in data: Data, fontIndex: Int, nameID: Int) -> [String] {
+    static func faceCount(in data: Data) -> Int {
+        guard data.starts(with: [0x74, 0x74, 0x63, 0x66]) else { return data.isEmpty ? 0 : 1 }
+        guard data.count >= 12 else { return 0 }
+        let base = data.startIndex + 8
+        let count = (UInt32(data[base]) << 24)
+            | (UInt32(data[base + 1]) << 16)
+            | (UInt32(data[base + 2]) << 8)
+            | UInt32(data[base + 3])
+        return min(Int(min(count, 64)), (data.count - 12) / 4)
+    }
+
+    private static func names(in data: Data, fontIndex: Int, nameID: Int,
+                              where include: (String) -> Bool = { _ in true }) -> [String] {
+        let startOffset = data.startIndex
         func u16(_ p: Int) -> Int? {
             guard p >= 0, p <= data.count - 2 else { return nil }
-            return Int(data[p]) << 8 | Int(data[p + 1])
+            let i = startOffset + p
+            return Int(data[i]) << 8 | Int(data[i + 1])
         }
         func u32(_ p: Int) -> Int? {
             guard let high = u16(p), let low = u16(p + 2) else { return nil }
-            return high << 16 | low
+            return Int(exactly: (UInt32(high) << 16) | UInt32(low))
         }
         let base: Int
         if data.starts(with: [0x74, 0x74, 0x63, 0x66]) {
@@ -243,11 +263,12 @@ enum InstalledFonts {
                   let offset = u32(12 + fontIndex * 4) else { return [] }
             base = offset
         } else { guard fontIndex == 0 else { return [] }; base = 0 }
-        guard let count = u16(base + 4), count <= 4096 else { return [] }
+        guard base >= 0, base <= data.count - 12, let count = u16(base + 4), count <= 4096 else { return [] }
         for index in 0..<count {
-            let record = base + 12 + index * 16
-            guard record >= 0, record <= data.count - 16 else { return [] }
-            guard data[record..<record + 4].elementsEqual([0x6E, 0x61, 0x6D, 0x65]) else { continue }
+            let tableOffset = 12 + index * 16
+            guard tableOffset <= data.count - base, data.count - base - tableOffset >= 16 else { return [] }
+            let record = base + tableOffset
+            guard data[(startOffset + record)..<(startOffset + record + 4)].elementsEqual([0x6E, 0x61, 0x6D, 0x65]) else { continue }
             guard let offset = u32(record + 8), let length = u32(record + 12),
                   length >= 6, offset <= data.count, length <= data.count - offset,
                   let records = u16(offset + 2), records <= 4096, records <= (length - 6) / 12,
@@ -255,17 +276,19 @@ enum InstalledFonts {
             var names: [String] = []
             for n in 0..<records {
                 let p = offset + 6 + n * 12
-                guard u16(p + 6) == nameID, let platform = u16(p),
+                guard u16(p + 6) == nameID, let platform = u16(p), let encodingID = u16(p + 2),
                       let bytes = u16(p + 8), bytes <= (nameID == 6 ? 254 : 1024), let start = u16(p + 10),
                       start <= length - storage, bytes <= length - storage - start else { continue }
                 let encoding: String.Encoding
                 if platform == 0 || platform == 3 { encoding = .utf16BigEndian }
-                else if platform == 1 { encoding = .macOSRoman }
+                else if platform == 1 && encodingID == 0 { encoding = .macOSRoman }
                 else { continue }
                 let begin = offset + storage + start
-                if let name = String(data: data[begin..<begin + bytes], encoding: encoding), !name.isEmpty, !names.contains(name) {
-                    guard names.count < 32 else { return [] }
+                let slice = data[(startOffset + begin)..<(startOffset + begin + bytes)]
+                if let name = String(data: slice, encoding: encoding),
+                   !name.isEmpty, include(name), !names.contains(name) {
                     names.append(name)
+                    if names.count == 32 { break }
                 }
             }
             return names

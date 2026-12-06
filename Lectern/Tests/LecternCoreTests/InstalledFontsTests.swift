@@ -272,4 +272,166 @@ import Rostrum
         }
     }
     #endif
+
+    private func appendingNameRecords(
+        _ original: Data,
+        extra: [(platform: Int, encoding: Int, language: Int, nameID: Int, bytes: Data)]
+    ) throws -> Data {
+        func u16(_ p: Int) -> Int { Int(original[p]) << 8 | Int(original[p + 1]) }
+        func u32(_ p: Int) -> Int { u16(p) << 16 | u16(p + 2) }
+        func put(_ value: Int, _ bytes: Int, _ p: Int, _ data: inout Data) {
+            for n in 0..<bytes { data[p + n] = UInt8((value >> ((bytes - n - 1) * 8)) & 255) }
+        }
+        let record = try #require((0..<u16(4)).map { 12 + $0 * 16 }.first {
+            String(data: original[$0..<$0 + 4], encoding: .ascii) == "name"
+        })
+        let offset = u32(record + 8), existing = u16(offset + 2), storage = offset + u16(offset + 4)
+        let total = existing + extra.count
+        var table = Data(repeating: 0, count: 6 + total * 12)
+        put(total, 2, 2, &table); put(table.count, 2, 4, &table)
+        let header = table.count
+        for n in 0..<existing {
+            let from = offset + 6 + n * 12, to = 6 + n * 12
+            table.replaceSubrange(to..<to + 12, with: original[from..<from + 12])
+            let bytes = original[storage + u16(from + 10)..<storage + u16(from + 10) + u16(from + 8)]
+            put(bytes.count, 2, to + 8, &table); put(table.count - header, 2, to + 10, &table)
+            table.append(bytes)
+        }
+        for (i, item) in extra.enumerated() {
+            let to = 6 + (existing + i) * 12
+            put(item.platform, 2, to, &table)
+            put(item.encoding, 2, to + 2, &table)
+            put(item.language, 2, to + 4, &table)
+            put(item.nameID, 2, to + 6, &table)
+            put(item.bytes.count, 2, to + 8, &table)
+            put(table.count - header, 2, to + 10, &table)
+            table.append(item.bytes)
+        }
+        var result = original
+        put(result.count, 4, record + 8, &result); put(table.count, 4, record + 12, &result)
+        result.append(table)
+        return result
+    }
+
+    @Test func multilingualNamesNonRomanMacOfficeBudgetAndCorruptTTCFaceAreHandledSafely() throws {
+        let original = try Data(contentsOf: dejavu)
+
+        // 1. Multilingual font with >32 unique localized names retains up to 32 names instead of returning [].
+        let extraPostScript: [(Int, Int, Int, Int, Data)] = (0..<40).map { i in
+            let utf16 = Data("LocalePS\(i)".utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+            return (3, 1, 0x0409 + i, 6, utf16)
+        }
+        let extraStyles: [(Int, Int, Int, Int, Data)] = (0..<40).flatMap { i -> [(Int, Int, Int, Int, Data)] in
+            let utf16 = Data("LocalizedStyle\(i)".utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+            return [(3, 1, 0x0409 + i, 2, utf16), (3, 1, 0x0409 + i, 17, utf16)]
+        }
+        let multilingual = try appendingNameRecords(original, extra: extraPostScript + extraStyles)
+        let psNames = InstalledFonts.postScriptNames(in: multilingual, fontIndex: 0)
+        #expect(psNames.count == 32)
+        #expect(psNames.contains("DejaVuSans"))
+
+        let multiURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ttf")
+        try multilingual.write(to: multiURL)
+        defer { try? FileManager.default.removeItem(at: multiURL) }
+        let multiDeck = try Presentation()
+        let multiReport = InstalledFonts.Session(candidates: { _ in [.init(url: multiURL)] }, officeDirectories: [])
+            .register(in: multiDeck, families: ["DejaVu Sans"])
+        #expect(multiReport.missing.count == 3)
+        #expect(multiDeck.fonts.metrics(for: "DejaVu Sans", bold: false, italic: false) != nil)
+
+        // >32 invalid PostScript records before a valid ASCII PostScript name must not starve the valid name.
+        let invalidLeadingPS: [(Int, Int, Int, Int, Data)] = (0..<35).map { i in
+            let utf16 = Data("Invalid PS \(i)".utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+            return (3, 1, 0x0409 + i, 6, utf16)
+        }
+        let validTrailingPS = Data("TrailingValidPS".utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+        let strippedPS = try replacingNames(original, values: [6: "Invalid Base PS"])
+        let withInvalidPrefix = try appendingNameRecords(
+            strippedPS,
+            extra: invalidLeadingPS + [(3, 1, 0x0809, 6, validTrailingPS)]
+        )
+        #expect(InstalledFonts.postScriptNames(in: withInvalidPrefix, fontIndex: 0) == ["TrailingValidPS"])
+
+        // 2. Non-Roman platform=1 (encodingID != 0, e.g. Japanese Shift-JIS encoding 1) records are skipped,
+        //    while valid Mac Roman (platform=1, encodingID=0) records continue to decode.
+        let withMacRecords = try appendingNameRecords(original, extra: [
+            (1, 1, 11, 6, Data("ShiftJISFakePS".utf8)),
+            (1, 0, 0, 6, Data("MacRomanValidPS".utf8)),
+        ])
+        let filteredPS = InstalledFonts.postScriptNames(in: withMacRecords, fontIndex: 0)
+        #expect(filteredPS.contains("DejaVuSans"))
+        #expect(filteredPS.contains("MacRomanValidPS"))
+        #expect(!filteredPS.contains("ShiftJISFakePS"))
+
+        // 3. Unrelated rank-2 files in an Office directory must not burn session file limits or starve real matches,
+        //    and hyphenated multi-word Office filenames (e.g. Aptos-Display.ttf) match cleanly without host font reliance.
+        let officeDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: officeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: officeDir) }
+        let unrelated = try replacingNames(original, values: [1: "Unrelated Family", 16: "Unrelated Family"])
+        for i in 0..<10 {
+            try unrelated.write(to: officeDir.appendingPathComponent(String(format: "%02d-unrelated.ttf", i)))
+        }
+        let targetFamily = "Loop36 Office Display"
+        let targetData = try replacingNames(original, values: [1: targetFamily, 16: targetFamily])
+        try targetData.write(to: officeDir.appendingPathComponent("Loop36-Office-Display.ttf"))
+        let officeDeck = try Presentation()
+        let officeSession = InstalledFonts.Session(
+            officeDirectories: [officeDir],
+            limits: InstalledFonts.Session.Limits(files: 1)
+        )
+        let officeReport = officeSession.register(in: officeDeck, families: ["AAA Missing Family", targetFamily])
+        #expect(officeDeck.fonts.data(for: FontFaceKey(family: targetFamily)) == targetData)
+        #expect(officeReport.missing.count == 7)
+
+        // 4. A corrupt/unreadable face 0 in a .ttc collection does not abort parsing valid face 1,
+        //    and faceCount bounds truncated/zero/oversized TTC headers strictly.
+        #expect(InstalledFonts.faceCount(in: Data()) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66])) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF])) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])) == 0)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 99] + Array(repeating: 0, count: 400))) == 64)
+        #expect(InstalledFonts.faceCount(in: Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 10] + Array(repeating: 0, count: 8))) == 2)
+        func u16(_ data: Data, _ p: Int) -> Int { Int(data[p]) << 8 | Int(data[p + 1]) }
+        func u32(_ data: Data, _ p: Int) -> Int { u16(data, p) << 16 | u16(data, p + 2) }
+        func put32(_ value: Int, at p: Int, in data: inout Data) {
+            for n in 0..<4 { data[p + n] = UInt8((value >> ((3 - n) * 8)) & 255) }
+        }
+        var collection = Data([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 2] + Array(repeating: 0, count: 8))
+        let corruptFace = Data(repeating: 0xFF, count: 32)
+        let corruptBase = collection.count
+        put32(corruptBase, at: 12, in: &collection)
+        collection.append(corruptFace)
+        while collection.count % 4 != 0 { collection.append(0) }
+        let validBase = collection.count
+        put32(validBase, at: 16, in: &collection)
+        var validFace = original
+        for n in 0..<u16(validFace, 4) {
+            let p = 12 + n * 16 + 8
+            put32(u32(validFace, p) + validBase, at: p, in: &validFace)
+        }
+        collection.append(validFace)
+        let ttcURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ttc")
+        try collection.write(to: ttcURL)
+        defer { try? FileManager.default.removeItem(at: ttcURL) }
+        let ttcDeck = try Presentation()
+        let ttcReport = InstalledFonts.Session(candidates: { _ in [.init(url: ttcURL)] }, officeDirectories: [])
+            .register(in: ttcDeck, families: ["DejaVu Sans"])
+        #expect(ttcDeck.fonts.metrics(for: "DejaVu Sans", bold: false, italic: false) != nil)
+        #expect(ttcReport.missing.count == 3)
+
+        // Non-zero-based Data slice on a .ttc collection also parses face 1 without trapping.
+        let prefixedTTC = Data([0x01, 0x02, 0x03, 0x04, 0x05]) + collection
+        let ttcSlice = prefixedTTC.dropFirst(5)
+        #expect(ttcSlice.startIndex == 5)
+        #expect(InstalledFonts.postScriptNames(in: ttcSlice, fontIndex: 1).contains("DejaVuSans"))
+    }
+
+    @Test func postScriptNamesAcceptsNonZeroBasedDataSlice() throws {
+        let original = try Data(contentsOf: dejavu)
+        let prefixed = Data([0xDE, 0xAD, 0xBE, 0xEF]) + original
+        let slice = prefixed.dropFirst(4)
+        #expect(slice.startIndex == 4)
+        #expect(InstalledFonts.postScriptNames(in: slice, fontIndex: 0).contains("DejaVuSans"))
+    }
 }
