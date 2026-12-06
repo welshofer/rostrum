@@ -78,6 +78,7 @@ final class AppState {
 
     // MARK: Style catalog
     var styles: [Style] = []
+    @ObservationIgnored private var styleLoadTask: Task<[Style], Never>?
     var selectedStyleSlug: String?
     var selectedTemplate: PowerPointTemplate?
     private(set) var templateLoading = false
@@ -161,19 +162,24 @@ final class AppState {
         // Share filesystem preparation across overlapping view tasks. Once a
         // migration has begun it finishes safely; cancellation suppresses this
         // caller's publication rather than racing another migration against it.
-        if startupWork == nil {
+        let work: Task<Int, Never>
+        if let existing = startupWork {
+            work = existing
+        } else {
             let library = injectedLibraryDirectory
             let legacy = injectedLegacyDirectory
             let diagnostics = injectedDiagnosticsDirectory
             let prepare = preparingLibrary
-            startupWork = Task.detached(priority: .utility) {
+            let created = Task.detached(priority: .utility) {
                 let paths = LibraryStartupPaths(library: library ?? Self.decksDirectory(),
                     legacy: legacy ?? Self.legacyDecksDirectory(),
                     diagnostics: diagnostics ?? Self.diagnosticsDirectory())
                 return await prepare(paths)
             }
+            startupWork = created
+            work = created
         }
-        let moved = await startupWork!.value
+        let moved = await work.value
         guard !Task.isCancelled else { return }
         if !publishedStartup, moved > 0 {
             migrationNotice = "Moved \(moved) deck\(moved == 1 ? "" : "s") to Documents › Lectern."
@@ -292,8 +298,16 @@ final class AppState {
         slideCounts.merge(counts) { _, new in new }
     }
 
+    /// The last delete that failed, for the view to show and then clear.
+    var deleteProblem: String?
+
     func deleteFromLibrary(_ deck: DeckFile) {
-        try? deletingDeck(deck)
+        do {
+            try deletingDeck(deck)
+            deleteProblem = nil
+        } catch {
+            deleteProblem = String(describing: error)
+        }
         refreshLibrary()
     }
 
@@ -333,6 +347,8 @@ final class AppState {
     private let readingLibrary: @Sendable (URL) async -> [DeckFile]
     private let preparingLibrary: @Sendable (LibraryStartupPaths) async -> Int
     private var libraryDirectory: URL { injectedLibraryDirectory ?? Self.decksDirectory() }
+    /// Effective library directory (test-injected or production), for secondary views.
+    var effectiveLibraryDirectory: URL { libraryDirectory }
 
     private enum Keys {
         static let provider = "providerID", model = "model", favorites = "favoriteStyles"
@@ -423,9 +439,31 @@ final class AppState {
 
     func loadStyles() async {
         guard styles.isEmpty, let dir = Bundle.main.resourceURL?.appendingPathComponent("Styles") else { return }
-        let loaded = await Task.detached { (try? StyleCatalog().load(from: dir)) ?? [] }.value
+        await loadStyles {
+            (try? StyleCatalog().load(from: dir)) ?? []
+        }
+    }
+
+    func loadStyles(loading load: @escaping @Sendable () async -> [Style]) async {
+        guard styles.isEmpty else { return }
+        let work: Task<[Style], Never>
+        if let running = styleLoadTask {
+            work = running
+        } else {
+            let created = Task.detached(priority: .utility) {
+                await load()
+            }
+            styleLoadTask = created
+            work = created
+        }
+        let loaded = await work.value
+        if styleLoadTask == work { styleLoadTask = nil }
+        guard !Task.isCancelled, styles.isEmpty else { return }
         styles = loaded
-        if selectedStyleSlug == nil { selectedStyleSlug = recents.first ?? loaded.first?.slug }
+        let validSlugs = Set(loaded.map(\.slug))
+        if selectedStyleSlug == nil {
+            selectedStyleSlug = recents.first(where: { validSlugs.contains($0) }) ?? loaded.first?.slug
+        }
     }
 
     func selectStyle(_ slug: String) {
@@ -574,8 +612,17 @@ final class AppState {
 
     /// Validate authentication and access to the exact image model Lectern uses.
     func validateImageKey() async {
+        await validateImageKey { id, key, model in
+            try await ImageProviderFactory.validate(id: id, apiKey: key, model: model)
+        }
+    }
+
+    func validateImageKey(
+        validating validate: @escaping @Sendable (ImageProviderID, String, String) async throws -> Void
+    ) async {
         guard !isTestSession else { imageKeyStatus = .invalid(Self.testSessionAdvice); return }
-        let revision = imageKeyRevision
+        let revision = UUID()
+        imageKeyRevision = revision
         let chosenImageModel = imageModel
         let id = imageProviderID
         let key: String
@@ -597,7 +644,7 @@ final class AppState {
         hasImageKey = true; imageKeyStorageUnavailable = false
         imageKeyStatus = .validating
         do {
-            try await ImageProviderFactory.validate(id: id, apiKey: key, model: chosenImageModel.rawValue)
+            try await validate(id, key, chosenImageModel.rawValue)
             guard imageKeyRevision == revision else { return }
             imageKeyStatus = .valid
         } catch {
@@ -608,8 +655,17 @@ final class AppState {
 
     /// Check authentication and access to the selected text model without generating.
     func validateKey() async {
+        await validateKey { key in
+            try await OpenAIModels.list(apiKey: key)
+        }
+    }
+
+    func validateKey(
+        listingModels listModels: @escaping @Sendable (String) async throws -> [String]
+    ) async {
         guard !isTestSession else { keyStatus = .invalid(Self.testSessionAdvice); return }
-        let revision = keyRevision
+        let revision = UUID()
+        keyRevision = revision
         let chosenModel = model
         // Ignore a result if the key or selected model changed during the request.
         let id = providerID
@@ -632,7 +688,7 @@ final class AppState {
         hasKey = true; keyStorageUnavailable = false
         keyStatus = .validating
         do {
-            let models = try await OpenAIModels.list(apiKey: key)
+            let models = try await listModels(key)
             guard keyRevision == revision else { return }
             keyStatus = models.contains(chosenModel) ? .valid(models.count)
                 : .invalid("This key cannot access \(modelLabel(chosenModel)).")

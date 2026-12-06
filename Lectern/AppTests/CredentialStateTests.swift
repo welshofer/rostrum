@@ -121,6 +121,94 @@ import LecternCore
         #expect(!AppState.testHostFlag(false) && !AppState.testHostFlag("NO"))
         #expect(!AppState.testHostFlag(nil))
     }
+
+    @Test func overlappingKeyValidationsIgnoreStaleCompletions() async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let fake = FakeCredentials()
+        fake.values = ["openAI": "fixture-text-key", "image:openAI": "fixture-image-key"]
+        // All dependencies (defaults, library, credentials) are injected; no real Keychain is touched.
+        let app = AppState(
+            skipKeychain: false,
+            defaults: context.defaults,
+            libraryDirectory: context.libraryDirectory,
+            credentials: fake.store
+        )
+        let firstText = ControlledModelList(), secondText = ControlledModelList()
+        let firstTask = Task { await app.validateKey { _ in try await firstText.run() } }
+        await firstText.waitUntilStarted()
+        let secondTask = Task { await app.validateKey { _ in try await secondText.run() } }
+        await secondText.waitUntilStarted()
+        await secondText.finish(.success([app.model, "other-model"]))
+        await secondTask.value
+        #expect(app.keyStatus == .valid(2))
+        // Older validation failing later must NOT clobber the newer valid status.
+        await firstText.finish(.failure(LecternError.authFailed(provider: "OpenAI")))
+        await firstTask.value
+        #expect(app.keyStatus == .valid(2))
+
+        let firstImg = ControlledImageValidation(), secondImg = ControlledImageValidation()
+        let firstImgTask = Task { await app.validateImageKey { _, _, _ in try await firstImg.run() } }
+        await firstImg.waitUntilStarted()
+        let secondImgTask = Task { await app.validateImageKey { _, _, _ in try await secondImg.run() } }
+        await secondImg.waitUntilStarted()
+        await secondImg.finish(.success(()))
+        await secondImgTask.value
+        #expect(app.imageKeyStatus == .valid)
+        await firstImg.finish(.failure(LecternError.authFailed(provider: "OpenAI")))
+        await firstImgTask.value
+        #expect(app.imageKeyStatus == .valid)
+    }
+}
+
+private actor ControlledModelList {
+    private var continuation: CheckedContinuation<[String], Error>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var started = false
+
+    func run() async throws -> [String] {
+        try await withCheckedThrowingContinuation { cont in
+            continuation = cont
+            started = true
+            for w in waiters { w.resume() }
+            waiters.removeAll()
+        }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func finish(_ result: Result<[String], Error>) {
+        continuation?.resume(with: result)
+        continuation = nil
+    }
+}
+
+private actor ControlledImageValidation {
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var started = false
+
+    func run() async throws {
+        try await withCheckedThrowingContinuation { cont in
+            continuation = cont
+            started = true
+            for w in waiters { w.resume() }
+            waiters.removeAll()
+        }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func finish(_ result: Result<Void, Error>) {
+        continuation?.resume(with: result)
+        continuation = nil
+    }
 }
 
 @MainActor

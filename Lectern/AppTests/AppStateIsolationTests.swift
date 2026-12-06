@@ -133,6 +133,49 @@ import LecternCore
         #expect(!app.groundingLoading)
     }
 
+    @Test func deleteProblemSurfacesErrorAndEffectiveLibraryDirectoryMatchesInjection() async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let failingApp = AppState(
+            skipKeychain: true,
+            defaults: context.defaults,
+            libraryDirectory: context.libraryDirectory,
+            deletingDeck: { _ in throw CocoaError(.fileWriteNoPermission) }
+        )
+        #expect(failingApp.effectiveLibraryDirectory.standardizedFileURL == context.libraryDirectory.standardizedFileURL)
+        let deck = DeckFile(
+            url: context.libraryDirectory.appendingPathComponent("locked.pptx"),
+            name: "locked",
+            modified: Date(),
+            byteCount: 16
+        )
+        failingApp.deleteFromLibrary(deck)
+        #expect(failingApp.deleteProblem != nil)
+    }
+
+    @Test func loadStylesCoalescesConcurrentCallsAndSkipsStaleRecents() async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        context.defaults.set(["removed-style", "sunflower"], forKey: "recentStyles")
+        let app = context.makeApp()
+        let loader = ControlledStyleLoader()
+        let url = context.libraryDirectory.appendingPathComponent("design.md")
+        let catalog = [
+            Style(slug: "nordic", name: "Nordic", designURL: url),
+            Style(slug: "sunflower", name: "Sunflower", designURL: url),
+        ]
+
+        let first = Task { await app.loadStyles { await loader.load() } }
+        await loader.waitUntilStarted()
+        let second = Task { await app.loadStyles { await loader.load() } }
+        await loader.finish(catalog)
+        await first.value
+        await second.value
+
+        #expect(await loader.calls == 1)
+        #expect(app.selectedStyleSlug == "sunflower")
+    }
+
     private func snapshot(_ defaults: UserDefaults, keys: [String]) -> NSDictionary {
         var values: [String: Any] = [:]
         for key in keys { values[key] = defaults.object(forKey: key) ?? NSNull() }
@@ -143,6 +186,33 @@ import LecternCore
 private actor InvocationProbe {
     private(set) var called = false
     func mark() { called = true }
+}
+
+private actor ControlledStyleLoader {
+    private var continuation: CheckedContinuation<[Style], Never>?
+    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var started = false
+    private(set) var calls = 0
+
+    func load() async -> [Style] {
+        calls += 1
+        return await withCheckedContinuation { cont in
+            continuation = cont
+            started = true
+            for waiter in startedWaiters { waiter.resume() }
+            startedWaiters.removeAll()
+        }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startedWaiters.append($0) }
+    }
+
+    func finish(_ styles: [Style]) {
+        continuation?.resume(returning: styles)
+        continuation = nil
+    }
 }
 
 private actor ControlledPDFExtractor {
