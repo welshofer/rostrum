@@ -101,5 +101,49 @@ targets:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('brew install xcodegen', result.stderr)
 
+    def test_verify_sh_rejects_unknown_flags_and_cleans_readme_temp_dir(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'scripts').mkdir()
+            (root / 'Lectern').mkdir()
+            shutil.copy(ROOT / 'scripts/verify.sh', root / 'scripts/verify.sh')
+            (root / 'scripts/check-fidelity.sh').write_text('#!/bin/bash\nexit 0\n')
+            bindir = root / 'bin'; bindir.mkdir()
+            recorded = root / 'snippet-dir.txt'
+            (bindir / 'python3').write_text('#!/bin/bash\nexit 0\n')
+            (bindir / 'python3').chmod(0o755)
+            (bindir / 'swift').write_text(
+                '#!/bin/bash\n'
+                'if [ "${1:-}" = "run" ] && [ "${2:-}" = "ReadmeSnippets" ]; then\n'
+                f'  printf "%s" "$3" > "{recorded}"\n'
+                '  if [ "${FAIL_SNIPPETS:-0}" = "1" ]; then exit 1; fi\n'
+                'fi\n'
+                'exit 0\n'
+            )
+            (bindir / 'swift').chmod(0o755)
+            env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ['PATH'])
+
+            for bad_args in [['--bogus'], ['--fast', 'extra'], ['positional']]:
+                result = subprocess.run(
+                    ['bash', str(root / 'scripts/verify.sh'), *bad_args],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0, bad_args)
+                self.assertIn('Usage:', result.stderr)
+                self.assertFalse(recorded.exists(), f'verify.sh should not run stages for {bad_args}')
+            ok = subprocess.run(['bash', str(root / 'scripts/verify.sh'), '--fast'],
+                                env=env, capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            snippet_dir_ok = Path(recorded.read_text().strip())
+            self.assertFalse(snippet_dir_ok.exists(), f'Leaked temp dir on success: {snippet_dir_ok}')
+
+            env_fail = dict(env, FAIL_SNIPPETS='1')
+            failed = subprocess.run(['bash', str(root / 'scripts/verify.sh'), '--fast'],
+                                    env=env_fail, capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            snippet_dir_fail = Path(recorded.read_text().strip())
+            self.assertFalse(snippet_dir_fail.exists(), f'Leaked temp dir on failure: {snippet_dir_fail}')
+
+
 if __name__ == '__main__':
     unittest.main()

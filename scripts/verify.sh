@@ -18,16 +18,31 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 fast=false
-if [ "${1:-}" = "--fast" ]; then fast=true; fi
+if [ "$#" -gt 1 ]; then
+  printf 'Usage: %s [--fast]\n' "$0" >&2
+  exit 2
+elif [ "$#" -eq 1 ]; then
+  case "$1" in
+    --fast) fast=true ;;
+    *)
+      printf 'Unknown option: %s\nUsage: %s [--fast]\n' "$1" "$0" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 # Track the current stage so a failure names exactly where it stopped, rather
 # than leaving you to guess from the last thing that scrolled past. An EXIT
 # trap (not ERR) reports it: under `set -e` a failing subshell stage aborts the
 # script but does not fire the ERR trap in bash 3.2, whereas EXIT always runs.
 stage="startup"
+snippets_tmp=""
 step() { stage="$1"; printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 report() {
   code=$?
+  if [ -n "${snippets_tmp:-}" ] && [ -d "$snippets_tmp" ]; then
+    rm -rf "$snippets_tmp"
+  fi
   if [ "$code" -ne 0 ]; then
     printf '\n\033[1;31mx verify.sh failed at: %s (exit %d)\033[0m\n' "$stage" "$code" >&2
   fi
@@ -60,7 +75,8 @@ step "LecternCore build + tests"
 
 step "README snippets (docs can't rot)"
 python3 scripts/readme-snippets.py
-swift run ReadmeSnippets "$(mktemp -d)"
+snippets_tmp="$(mktemp -d)"
+swift run ReadmeSnippets "$snippets_tmp"
 
 if [ "$fast" = true ]; then
   printf '\n\033[1mSkipped app builds and app-hosted tests (--fast).\033[0m\n'

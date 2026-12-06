@@ -42,6 +42,11 @@ def relative(path):
         return str(path)
 
 
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True, type=Path, help='Built pptx-tool executable')
@@ -57,6 +62,8 @@ def main():
     source_paths = sorted((FIXTURES / 'NotesGeometry').glob('*.pptx')) + [
         FIXTURES / 'Conformance' / name for name in
         ['python-tables.pptx', 'python-tables-v2.pptx', 'python-tables-v3.pptx']]
+    for path in source_paths:
+        require(path.is_file(), f'missing notes fixture: {path}')
     module_hashes = {}
     for name in ['pptx', 'pptx.shapes.placeholder', 'pymupdf', 'pymupdf._mupdf', 'resvg_py.resvg_py', 'PIL._imaging']:
         spec = importlib.util.find_spec(name)
@@ -97,21 +104,25 @@ def main():
             raise RuntimeError(f'{command!r} exited {result.returncode}: {result.stderr}')
         oracle = pptx.Presentation(path)
         notes_size = oracle._element.find('{http://schemas.openxmlformats.org/presentationml/2006/main}notesSz')
-        expected_size = [int(notes_size.get('cx')), int(notes_size.get('cy'))]
+        require(notes_size is not None, f'{path}: missing p:notesSz')
+        cx, cy = notes_size.get('cx'), notes_size.get('cy')
+        require(cx is not None and cy is not None, f'{path}: p:notesSz missing cx/cy')
+        expected_size = [int(cx), int(cy)]
         records = []
         for index, slide in enumerate(oracle.slides):
             if not slide.has_notes_slide:
                 continue
             svg = out / f'notes-{index + 1:02d}.svg'
+            require(svg.is_file(), f'missing rendered notes SVG: {svg}')
             root = ET.fromstring(svg.read_text())
             viewbox = [int(value) for value in root.attrib['viewBox'].split()]
-            assert viewbox == [0, 0] + expected_size, (path, viewbox, expected_size)
+            require(viewbox == [0, 0] + expected_size, f'viewBox mismatch for {path}: {viewbox} != {[0, 0] + expected_size}')
             image = root.find('s:image', namespace)
             inherited = next((shape for shape in slide.notes_slide.placeholders
                               if shape.placeholder_format.type == PP_PLACEHOLDER.SLIDE_IMAGE), None)
             expected = [inherited.left, inherited.top, inherited.width, inherited.height] if inherited is not None else None
             actual = [int(image.attrib[key]) for key in ['x', 'y', 'width', 'height']] if image is not None else None
-            assert expected == actual, (path, index, expected, actual)
+            require(expected == actual, f'slide image frame mismatch for {path} slide {index}: {expected} != {actual}')
             png = svg.with_suffix('.png')
             png.write_bytes(resvg_py.svg_to_bytes(svg_path=str(svg), width=750))
             records.append({'slide': index + 1, 'svg': str(svg), 'svgSHA256': sha(svg), 'pngSHA256': sha(png),
@@ -122,7 +133,7 @@ def main():
              for kind in ['geometry', 'type-index-inherited', 'type-index-local']]
     pairs.append((folder / 'geometry-target-before/notes-01.svg', folder / 'geometry-imported/notes-01.svg'))
     for source, imported in pairs:
-        assert source.read_bytes() == imported.read_bytes(), (source, imported)
+        require(source.read_bytes() == imported.read_bytes(), f'source/import SVG diverged: {source} vs {imported}')
         report['sourceImportPairs'].append({'source': str(source), 'imported': str(imported),
                                            'byteIdenticalSVG': True, 'sharedSHA256': sha(source)})
     native_cases = [(FIXTURES / 'NotesGeometry' / f'{name}-office.pdf', name)
@@ -131,12 +142,13 @@ def main():
                      for name in ['python-tables', 'python-tables-v2', 'python-tables-v3']]
     comparisons = report['printProfileNormalization']['comparisons']
     for pdf, name in native_cases:
+        require(pdf.is_file(), f'missing native reference PDF: {pdf}')
         report['nativePDFSHA256'][relative(pdf)] = sha(pdf)
         with fitz.open(pdf) as native:
             for index, page in enumerate(native):
                 svg = folder / name / f'notes-{index + 1:02d}.svg'
                 paper = page.rect
-                assert (paper.width, paper.height) == (612, 792), (pdf, paper)
+                require((paper.width, paper.height) == (612, 792), f'unexpected paper size for {pdf}: {paper}')
                 x, y, width, height = PRINT_AREA_POINTS
                 content = base64.b64encode(svg.read_bytes()).decode()
                 wrapper = (f'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1553" viewBox="0 0 {paper.width} {paper.height}">'
@@ -147,17 +159,19 @@ def main():
                 candidate.write_bytes(resvg_py.svg_to_bytes(svg_string=wrapper, width=1200))
                 reference = svg.with_name(svg.stem + '-native.png')
                 page.get_pixmap(matrix=fitz.Matrix(1200 / paper.width, 1200 / paper.width), alpha=False).save(reference)
-                a, b = Image.open(candidate).convert('RGB'), Image.open(reference).convert('RGB')
-                assert a.size == b.size, (a.size, b.size)
-                delta = ImageChops.difference(a, b)
-                channels = delta.split()
-                maximum = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
-                difference_count = sum(maximum.histogram()[CHANNEL_TOLERANCE + 1:])
-                fraction = difference_count / (a.width * a.height)
+                with Image.open(candidate) as cand_img, Image.open(reference) as ref_img:
+                    a, b = cand_img.convert('RGB'), ref_img.convert('RGB')
+                    require(a.size == b.size, f'pixel size mismatch for {name} page {index + 1}: {a.size} != {b.size}')
+                    delta = ImageChops.difference(a, b)
+                    channels = delta.split()
+                    maximum = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
+                    difference_count = sum(maximum.histogram()[CHANNEL_TOLERANCE + 1:])
+                    fraction = difference_count / (a.width * a.height)
+                    pixel_size = list(a.size)
                 comparisons.append({'deck': name, 'page': index + 1, 'candidate': str(candidate),
                                     'nativeRaster': str(reference), 'referencePDF': relative(pdf),
                                     'candidateSHA256': sha(candidate), 'nativeRasterSHA256': sha(reference),
-                                    'pixelSize': list(a.size), 'differingPixelFraction': fraction,
+                                    'pixelSize': pixel_size, 'differingPixelFraction': fraction,
                                     'passed': fraction <= FRACTION_TOLERANCE})
     report['printProfileNormalization']['passed'] = all(row['passed'] for row in comparisons)
     report['passed'] = report['printProfileNormalization']['passed']
