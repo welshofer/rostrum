@@ -3,9 +3,11 @@ from pathlib import Path
 import sys
 import unittest
 from xml.etree import ElementTree as ET
+from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Tools/typography'))
-from check_office_text_positions import span_positions
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'Tools/typography'))
+from check_office_text_positions import composite_rgb_over_white, hb_shape_command, span_positions
 
 
 class OfficeTextPositionTests(unittest.TestCase):
@@ -44,6 +46,38 @@ class OfficeTextPositionTests(unittest.TestCase):
                            'x="4" textLength="nan" lengthAdjust="spacingAndGlyphs"']:
             with self.subTest(attributes=attributes), self.assertRaises(ValueError):
                 span_positions(ET.fromstring(f'<tspan {attributes}>Hpx</tspan>'), self.glyphs, 1)
+
+    def test_hb_shape_command_isolates_leading_dash_paths_and_text(self):
+        argv = hb_shape_command('-evil.ttf', '--version', units_per_em=1000, kerning='1')
+        self.assertEqual(argv[0], 'hb-shape')
+        self.assertIn('--font-file=-evil.ttf', argv)
+        self.assertIn('--text=--version', argv)
+        self.assertNotIn('-evil.ttf', argv)
+        self.assertNotIn('--version', argv)
+
+        for name in (
+            'check_office_text_positions.py',
+            'make_lookup_oracle.py',
+            'make_mark_oracle.py',
+            'make_arabic_oracle.py',
+            'make_arabic_context_oracle.py',
+        ):
+            source = (ROOT / 'Tools/typography' / name).read_text()
+            self.assertIn('--font-file=', source, name)
+            self.assertIn('--text=', source, name)
+
+    def test_rgba_rasters_composite_over_white_not_black(self):
+        transparent = Image.new('RGBA', (2, 2), (0, 0, 0, 0))
+        composited = composite_rgb_over_white(transparent)
+        self.assertEqual(composited.mode, 'RGB')
+        self.assertEqual(composited.getpixel((0, 0)), (255, 255, 255))
+
+        semi_red = Image.new('RGBA', (2, 2), (255, 0, 0, 128))
+        blended = composite_rgb_over_white(semi_red)
+        r, g, b = blended.getpixel((0, 0))
+        self.assertEqual(r, 255)
+        self.assertGreater(g, 100)
+        self.assertGreater(b, 100)
 
 
 if __name__ == '__main__':

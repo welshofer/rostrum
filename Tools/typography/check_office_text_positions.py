@@ -66,6 +66,29 @@ def span_positions(span, glyphs, scale):
                      'positionSpanDifferencePoints': position_span - shaped_span}
 
 
+def hb_shape_command(font_path, text, *, units_per_em, kerning):
+    """Build an hb-shape argv that isolates font path and text from CLI flags."""
+    return [
+        'hb-shape',
+        f'--font-file={font_path}',
+        f'--text={text}',
+        '--output-format=json',
+        '--no-glyph-names',
+        f'--font-size={units_per_em}',
+        f'--features=kern={kerning}',
+    ]
+
+
+def composite_rgb_over_white(image):
+    """Flatten transparent rasters onto white instead of turning alpha=0 pixels black."""
+    from PIL import Image
+    if image.mode in ('RGBA', 'LA') or (image.mode == 'P' and 'transparency' in image.info):
+        rgba = image.convert('RGBA')
+        background = Image.new('RGBA', rgba.size, (255, 255, 255, 255))
+        return Image.alpha_composite(background, rgba).convert('RGB')
+    return image.convert('RGB')
+
+
 def check(args):
     import fitz
     import resvg_py
@@ -112,9 +135,12 @@ def check(args):
                     size = float(span.get('font-size'))
                     require(float(span.get('letter-spacing', '0')) == 0, 'This corpus has no tracking')
                     scale = size / units[record['sha256']]
-                    command = ['hb-shape', record['path'], value, '--output-format=json', '--no-glyph-names',
-                               '--font-size=' + str(units[record['sha256']]), '--features=kern=' +
-                               ('0' if span.get('kerning') == '0' else '1')]
+                    command = hb_shape_command(
+                        record['path'],
+                        value,
+                        units_per_em=units[record['sha256']],
+                        kerning='0' if span.get('kerning') == '0' else '1',
+                    )
                     glyphs = json.loads(subprocess.check_output(command, text=True))
                     require(len(glyphs) == len(value) and [g['cl'] for g in glyphs] == list(range(len(value))),
                             'Expected the pinned one-glyph-per-ASCII-character profile')
@@ -133,27 +159,30 @@ def check(args):
                 data = archive.read(name)
                 expected_hash = next(member['sha256'] for member in capture['pngMembers'] if member['file'] == name)
                 require(hashlib.sha256(data).hexdigest() == expected_hash, 'PNG member identity mismatch')
-                reference = Image.open(BytesIO(data)).convert('RGB')
+                with Image.open(BytesIO(data)) as ref_img:
+                    reference = composite_rgb_over_white(ref_img)
                 require(reference.size == (width, height), 'Reference dimensions changed')
                 _, _, corrected, aliases = prepare(svg, fonts, width, height)
                 options = dict(width=width, height=height, skip_system_fonts=True,
                                font_files=sorted({record['path'] for record in aliases.values()}))
                 def compare(candidate):
                     require(candidate.size == reference.size, 'Raster dimensions changed')
-                    difference = ImageChops.difference(candidate.convert('RGB'), reference)
+                    difference = ImageChops.difference(composite_rgb_over_white(candidate), reference)
                     changed = sum(max(pixel) > TOLERANCE for pixel in difference.get_flattened_data())
                     return {'differingPixels': changed, 'fraction': changed / (width * height),
                             'passed': changed / (width * height) <= MAX_DIFFERENCE_FRACTION}
-                raster = Image.open(BytesIO(resvg_py.svg_to_bytes(svg_string=corrected, **options)))
+                with Image.open(BytesIO(resvg_py.svg_to_bytes(svg_string=corrected, **options))) as raster:
+                    candidate_result = compare(raster)
                 entry = {'slide': number, 'width': width, 'height': height, 'svgSHA256': digest(path),
-                         'referenceSHA256': expected_hash, 'candidate': compare(raster)}
+                         'referenceSHA256': expected_hash, 'candidate': candidate_result}
                 if args.ablations:
                     root = ET.fromstring(corrected)
                     for span in root.iter(SVG + 'tspan'):
                         span.attrib.pop('textLength', None)
                         span.attrib.pop('lengthAdjust', None)
-                    entry['withoutTextLengthDiagnostic'] = compare(Image.open(BytesIO(resvg_py.svg_to_bytes(
-                        svg_string=ET.tostring(root, encoding='unicode'), **options))))
+                    with Image.open(BytesIO(resvg_py.svg_to_bytes(
+                        svg_string=ET.tostring(root, encoding='unicode'), **options))) as ablated:
+                        entry['withoutTextLengthDiagnostic'] = compare(ablated)
                     pixmap = document[number - 1].get_pixmap(matrix=fitz.Matrix(width / 864, height / 504), alpha=False)
                     entry['officePDFRasterDiagnostic'] = compare(Image.frombytes('RGB', (pixmap.width, pixmap.height), pixmap.samples))
                 rasters.append(entry)

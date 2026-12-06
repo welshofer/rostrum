@@ -18,7 +18,7 @@ def main():
     assert version=='hb-shape (HarfBuzz) 14.4.0'
     cases=[]
     for text in SUPPORTED+NEGATIVE:
-        glyphs=json.loads(subprocess.check_output(['hb-shape',str(args.font),text,'--no-glyph-names','--output-format=json','--direction=rtl','--script=arab','--language=und']))
+        glyphs=json.loads(subprocess.check_output(['hb-shape', f'--font-file={args.font}', f'--text={text}', '--no-glyph-names', '--output-format=json', '--direction=rtl', '--script=arab', '--language=und']))
         cases.append({'text':text,'direction':'rtl','supported':text in SUPPORTED,'glyphs':glyphs})
     args.output.write_text(json.dumps({'engine':version,'fontSHA256':hashlib.sha256(args.font.read_bytes()).hexdigest(),'script':'arab','language':'und','cases':cases},ensure_ascii=False,indent=2)+'\n')
 if __name__=='__main__':main()
