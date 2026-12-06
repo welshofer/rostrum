@@ -29,8 +29,8 @@ public enum PriceTable {
     /// unpriced model — the caller shows nothing rather than a fabricated number.
     public static func cost(model: String, usage: Usage) -> Decimal? {
         guard let p = price(for: model) else { return nil }
-        let input = Decimal(usage.inputTokens) * p.inputPerMTok
-        let output = Decimal(usage.outputTokens) * p.outputPerMTok
+        let input = Decimal(max(0, usage.inputTokens)) * p.inputPerMTok
+        let output = Decimal(max(0, usage.outputTokens)) * p.outputPerMTok
         return (input + output) / 1_000_000
     }
 
@@ -45,8 +45,11 @@ public enum PriceTable {
     public static func estimate(model: String, slideCount: Int, groundingChars: Int = 0,
                                 promptChars: Int = 0, qualityPass: Bool = true) -> Decimal? {
         guard let p = price(for: model) else { return nil }
-        let draftInput = 700 + (groundingChars + promptChars) / 4
-        let deckOutput = max(1, slideCount) * 180
+        let safeGrounding = max(0, groundingChars)
+        let safePrompt = max(0, promptChars)
+        let charTokens = (safeGrounding / 4) + (safePrompt / 4) + ((safeGrounding % 4 + safePrompt % 4) / 4)
+        let draftInput = Decimal(700) + Decimal(charTokens)
+        let deckOutput = Decimal(max(1, slideCount)) * 180
         var inputTokens = draftInput
         var outputTokens = deckOutput
         if qualityPass {
@@ -55,16 +58,18 @@ public enum PriceTable {
             inputTokens += draftInput + deckOutput
             outputTokens += deckOutput
         }
-        let input = Decimal(inputTokens) * p.inputPerMTok
-        let output = Decimal(outputTokens) * p.outputPerMTok
+        let input = inputTokens * p.inputPerMTok
+        let output = outputTokens * p.outputPerMTok
         return (input + output) / 1_000_000
     }
 
     /// Format a cost as USD for display, e.g. `$0.04` — or `<$0.01` for a tiny but
     /// non-zero amount so it never reads as free.
     public static func formatted(_ cost: Decimal) -> String {
-        if cost > 0 && cost < 0.01 { return "<$0.01" }
+        if cost.isNaN || cost <= 0 { return "$0.00" }
+        if cost < 0.01 { return "<$0.01" }
         let rounded = (cost as NSDecimalNumber).doubleValue
+        guard rounded.isFinite else { return "$0.00" }
         return String(format: "$%.2f", rounded)
     }
 }

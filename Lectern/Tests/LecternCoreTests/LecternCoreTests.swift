@@ -1737,6 +1737,219 @@ import Rostrum
         #expect(rendered.droppedContent.contains { $0.contains("255") })
     }
 
+    @Test func emptyBulletsDoNotDowngradeAndThinRepeatsPrefersActiveLayoutContent() throws {
+        // 1. Empty `bullets: []` must NOT downgrade unknown, timeline, quadrant, or table slides
+        //    so RepairPrompt receives the true structural error instead of a broken bullets error.
+        let title = IRSlide(id: "s0", layout: "title", title: "Opener")
+        let emptyUnknown = DeckIR(meta: Meta(title: "Empty unknown"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "sankey", title: "Unknown", body: Body(bullets: [])),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyUnknown)
+            Issue.record("Expected unknown layout with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("unknown layout \"sankey\" with no bullets-compatible body") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        let emptyTimeline = DeckIR(meta: Meta(title: "Empty timeline"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "timeline", title: "Roadmap", body: Body(bullets: [], milestones: [])),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyTimeline)
+            Issue.record("Expected timeline with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("timeline requires body.milestones") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        let emptyQuadrant = DeckIR(meta: Meta(title: "Empty quadrant"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "quadrant", title: "Matrix",
+                    body: Body(bullets: [], quadrants: [IRQuadrant(heading: "Only one", detail: "detail")])),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyQuadrant)
+            Issue.record("Expected 1-cell quadrant with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("quadrant requires exactly four quadrants") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        let emptyTable = DeckIR(meta: Meta(title: "Empty table"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "table", title: "Data",
+                    body: Body(bullets: [], table: IRTable(headers: [], rows: []))),
+        ])
+        do {
+            _ = try DeckValidator().validate(emptyTable)
+            Issue.record("Expected empty table with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("table requires body.table.headers") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        let headerOnlyTable = DeckIR(meta: Meta(title: "Header-only table"), slides: [
+            title,
+            IRSlide(id: "s1", layout: "table", title: "Data",
+                    body: Body(bullets: [], table: IRTable(headers: ["Col"], rows: []))),
+        ])
+        do {
+            _ = try DeckValidator().validate(headerOnlyTable)
+            Issue.record("Expected header-only table with empty bullets to fail")
+        } catch let ValidationError.structural(problems) {
+            #expect(problems.contains { $0.contains("table requires headers and at least one body row") })
+            #expect(!problems.contains { $0.contains("bullets requires non-empty body.bullets") })
+        }
+
+        // 2. thinRepeats must extract bullets from the slide's active layout field first,
+        //    never letting stale `body.bullets` / `body.items` clobber real structured content.
+        var diagramSlides = [title]
+        for i in 1...4 {
+            diagramSlides.append(IRSlide(
+                id: "d\(i)", layout: "diagram", title: "Flow \(i)",
+                body: Body(items: ["Stale item"],
+                           bullets: [Bullet(text: "Stale bullet")],
+                           diagram: IRDiagram(kind: "process", items: ["Step A\(i)", "Step B\(i)"]))
+            ))
+        }
+        let thinnedDiagrams = try DeckValidator().validate(DeckIR(meta: Meta(title: "Diagrams"), slides: diagramSlides))
+        let convertedDiagram = try #require(thinnedDiagrams.deck.slides.first { $0.id == "d4" })
+        #expect(convertedDiagram.layout == "bullets")
+        #expect(convertedDiagram.body?.bullets?.map(\.text) == ["Step A4", "Step B4"])
+
+        var quadrantSlides = [title]
+        for i in 1...4 {
+            quadrantSlides.append(IRSlide(
+                id: "q\(i)", layout: "quadrant", title: "Quad \(i)",
+                body: Body(bullets: [Bullet(text: "Stale quad bullet")],
+                           quadrants: [
+                               IRQuadrant(heading: "Q1", detail: "D1"),
+                               IRQuadrant(heading: "Q2", detail: "D2"),
+                               IRQuadrant(heading: "Q3", detail: "D3"),
+                               IRQuadrant(heading: "Q4", detail: "D4"),
+                           ])
+            ))
+        }
+        let thinnedQuads = try DeckValidator().validate(DeckIR(meta: Meta(title: "Quads"), slides: quadrantSlides))
+        let convertedQuad = try #require(thinnedQuads.deck.slides.first { $0.id == "q4" })
+        #expect(convertedQuad.layout == "bullets")
+        #expect(convertedQuad.body?.bullets?.map(\.text) == ["Q1 — D1", "Q2 — D2", "Q3 — D3", "Q4 — D4"])
+
+        var timelineSlides = [title]
+        for i in 1...4 {
+            timelineSlides.append(IRSlide(
+                id: "t\(i)", layout: "timeline", title: "Timeline \(i)",
+                body: Body(bullets: [Bullet(text: "Stale timeline bullet")],
+                           milestones: [IRMilestone(label: "M1", detail: "Start"), IRMilestone(label: "M2", detail: "Ship")])
+            ))
+        }
+        let thinnedTimelines = try DeckValidator().validate(DeckIR(meta: Meta(title: "Timelines"), slides: timelineSlides))
+        let convertedTimeline = try #require(thinnedTimelines.deck.slides.first { $0.id == "t4" })
+        #expect(convertedTimeline.layout == "bullets")
+        #expect(convertedTimeline.body?.bullets?.map(\.text) == ["M1 — Start", "M2 — Ship"])
+
+        var bandSlides = [title]
+        for i in 1...4 {
+            bandSlides.append(IRSlide(
+                id: "b\(i)", layout: "bands", title: "Bands \(i)",
+                body: Body(items: ["Band 1", "Band 2"],
+                           bullets: [Bullet(text: "Stale band bullet")])
+            ))
+        }
+        let thinnedBands = try DeckValidator().validate(DeckIR(meta: Meta(title: "Bands"), slides: bandSlides))
+        let convertedBand = try #require(thinnedBands.deck.slides.first { $0.id == "b4" })
+        #expect(convertedBand.layout == "bullets")
+        #expect(convertedBand.body?.bullets?.map(\.text) == ["Band 1", "Band 2"])
+
+        var emptyItemBandSlides = [title]
+        for i in 1...4 {
+            emptyItemBandSlides.append(IRSlide(
+                id: "eb\(i)", layout: "bands", title: "Empty-items Band \(i)",
+                body: Body(items: [],
+                           bullets: [Bullet(text: "Real bullet \(i)", subBullets: ["kept detail"])])
+            ))
+        }
+        let thinnedEmptyItemBands = try DeckValidator().validate(
+            DeckIR(meta: Meta(title: "Empty-items Bands"), slides: emptyItemBandSlides)
+        )
+        let convertedEmptyItemBand = try #require(thinnedEmptyItemBands.deck.slides.first { $0.id == "eb4" })
+        #expect(convertedEmptyItemBand.layout == "bullets")
+        #expect(convertedEmptyItemBand.body?.bullets?.first?.text == "Real bullet 4")
+        #expect(convertedEmptyItemBand.body?.bullets?.first?.subBullets == ["kept detail"])
+    }
+
+    @Test func priceTableClampsNegativeInputsAndNegativeCosts() throws {
+        // Negative token counts clamp to 0 individually and never produce negative costs
+        // or offset positive tokens on the other side.
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: -1_000_000, outputTokens: -1_000_000)
+        ) == Decimal(0))
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: -500_000, outputTokens: 1_000_000)
+        ) == Decimal(15))
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: 1_000_000, outputTokens: -500_000)
+        ) == Decimal(3))
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: Int.min, outputTokens: Int.min)
+        ) == Decimal(0))
+
+        // Negative groundingChars / promptChars clamp to 0 individually so pre-flight
+        // estimates never go negative or subtract from the other non-negative input.
+        let baseline = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 0, promptChars: 0, qualityPass: false
+        ))
+        let negativeBoth = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: -100_000, promptChars: -100_000, qualityPass: false
+        ))
+        #expect(negativeBoth == baseline)
+        #expect(negativeBoth > 0)
+
+        let promptOnly = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 0, promptChars: 40_000, qualityPass: false
+        ))
+        let negativeGroundingWithPrompt = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: -100_000, promptChars: 40_000, qualityPass: false
+        ))
+        #expect(negativeGroundingWithPrompt == promptOnly)
+
+        let groundingOnly = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 40_000, promptChars: 0, qualityPass: false
+        ))
+        let positiveGroundingWithNegativePrompt = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 40_000, promptChars: -100_000, qualityPass: false
+        ))
+        #expect(positiveGroundingWithNegativePrompt == groundingOnly)
+
+        // Extreme Int.max inputs with qualityPass: true never trap with integer overflow.
+        let hugeChars = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: .max, promptChars: .max, qualityPass: true
+        ))
+        #expect(hugeChars > 0)
+        let hugeAll = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: .max, groundingChars: .max, promptChars: .max, qualityPass: true
+        ))
+        #expect(hugeAll > hugeChars)
+
+        // Formatting clamps negative and NaN costs to "$0.00" while keeping positive formatting intact.
+        #expect(PriceTable.formatted(Decimal(-5)) == "$0.00")
+        #expect(PriceTable.formatted(Decimal(-1) / 1000) == "$0.00")
+        #expect(PriceTable.formatted(Decimal.nan) == "$0.00")
+        #expect(PriceTable.formatted(Decimal(1) / 1000) == "<$0.01")
+        #expect(PriceTable.formatted(Decimal(42) / 100) == "$0.42")
+
+        // Unpriced reasoning models continue to return nil.
+        #expect(PriceTable.estimate(model: "o3-reasoning-unpriced", slideCount: 5, groundingChars: -100) == nil)
+        #expect(PriceTable.cost(model: "o3-reasoning-unpriced", usage: Usage(inputTokens: -10, outputTokens: -10)) == nil)
+    }
+
 }
 
 /// Thread-safe event recorder for the async pipeline.
