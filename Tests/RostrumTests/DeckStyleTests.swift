@@ -221,4 +221,40 @@ import Testing
         }
         #expect(s.accent(1).hex == "25D366")   // the brand green still leads
     }
+
+    @Test func withRecomputesDerivedSurfaceMutedInkAndTypeScaleWhilePreservingOverrides() throws {
+        // 1. Overriding background/ink/headingFont/bodyFont updates surface, mutedInk, and TypeScale roles.
+        let base = DeckStyle.standard
+            .with(.title) { $0.sizePt = 54 }
+            .with(.quote) { $0.font = "CustomQuote"; $0.color = Color("CC3366") }
+        let updated = base.with(
+            background: Color("111111"),
+            ink: Color("FFFFFF"),
+            headingFont: "Georgia",
+            bodyFont: "Verdana"
+        )
+        #expect(updated.isDark)
+        #expect(updated.surface == Color("111111").lighten(0.08), "surface must recompute for dark background")
+        #expect(updated.mutedInk == DeckStyle.legibleMuted(Color("FFFFFF"), on: Color("111111")))
+        #expect(updated.mutedInk.contrastRatio(with: Color("111111")) >= 4.5)
+        #expect(updated.type(.title).font == "Georgia")
+        #expect(updated.type(.title).sizePt == 54, "custom per-role size override must be preserved")
+        #expect(updated.type(.title).color == Color("FFFFFF"))
+        #expect(updated.type(.body).font == "Verdana")
+        #expect(updated.type(.body).color == Color("FFFFFF"))
+        #expect(updated.type(.caption).font == "Verdana")
+        #expect(updated.type(.caption).color == updated.mutedInk)
+        #expect(updated.type(.stat).color.contrastRatio(with: Color("111111")) >= 4.5)
+        // Custom per-role font and color overrides must survive .with(...).
+        #expect(updated.type(.quote).font == "CustomQuote")
+        #expect(updated.type(.quote).color == Color("CC3366"))
+
+        // 2. When headingFont == bodyFont initially, updating only headingFont must not change body roles.
+        let sharedFont = base.with(headingFont: "Inter", bodyFont: "Inter")
+        let headingOnly = sharedFont.with(headingFont: "Playfair Display")
+        #expect(headingOnly.type(.title).font == "Playfair Display")
+        #expect(headingOnly.type(.heading).font == "Playfair Display")
+        #expect(headingOnly.type(.body).font == "Inter")
+        #expect(headingOnly.type(.caption).font == "Inter")
+    }
 }

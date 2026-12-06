@@ -19,13 +19,14 @@ extension Slide {
     }
 
     var backdrop: Backdrop {
-        guard let bgPr = (try? part.dom())?.firstChild(named: "p:cSld")?
-            .firstChild(named: "p:bg")?.firstChild(named: "p:bgPr") else { return .canvas }
-        if bgPr.firstChild(named: "a:blipFill") != nil { return .picture }
-        if let hex = bgPr.firstChild(named: "a:solidFill")?
-            .firstChild(named: "a:srgbClr")?[attribute: "val"],
-           let color = Color(validating: hex) { return .solid(color) }
-        return .canvas
+        switch effectiveBackground {
+        case .none:
+            return .canvas
+        case .solid(let color), .gradient(let color):
+            return .solid(color)
+        case .picture:
+            return .picture
+        }
     }
 }
 
@@ -64,10 +65,10 @@ public extension Presentation {
         let b = bounds
         let frame = Rect(x: b.maxX - .inches(1.3), y: b.maxY - .inches(0.55),
                          width: .inches(1.0), height: .inches(0.35))
-        try forEachSlide(from: firstSlide) {
-            try $0.shapes.addFieldBox(type: "slidenum", text: "1", frame: frame,
-                                      style: s, align: .right,
-                                      color: furnitureColor(on: $0, style: s))
+        try forEachSlide(from: firstSlide) { index, slide in
+            try slide.shapes.addFieldBox(type: "slidenum", text: String(index + 1), frame: frame,
+                                         style: s, align: .right,
+                                         color: furnitureColor(on: slide, style: s))
         }
         return self
     }
@@ -78,10 +79,10 @@ public extension Presentation {
         let s = style ?? self.style
         let b = bounds
         let frame = Rect(x: b.minX, y: b.maxY - .inches(0.55), width: .inches(2.4), height: .inches(0.35))
-        try forEachSlide(from: firstSlide) {
-            try $0.shapes.addFieldBox(type: "datetime", text: "2020-01-01", frame: frame,
-                                      style: s, align: .left,
-                                      color: furnitureColor(on: $0, style: s))
+        try forEachSlide(from: firstSlide) { _, slide in
+            try slide.shapes.addFieldBox(type: "datetime", text: "2020-01-01", frame: frame,
+                                         style: s, align: .left,
+                                         color: furnitureColor(on: slide, style: s))
         }
         return self
     }
@@ -106,9 +107,9 @@ public extension Presentation {
                              maxLines: 1, lineWidth: width,
                              fallback: text.count > 70 ? 9 : (text.count > 48 ? 10 : furnitureSizePt))
         let furniture = s.with(.caption) { $0.sizePt = Swift.min($0.sizePt, fitted) }
-        try forEachSlide(from: firstSlide) {
-            try $0.addText(text, in: frame, role: .caption, style: furniture,
-                           color: furnitureColor(on: $0, style: s), align: .center, anchor: .middle)
+        try forEachSlide(from: firstSlide) { _, slide in
+            try slide.addText(text, in: frame, role: .caption, style: furniture,
+                              color: furnitureColor(on: slide, style: s), align: .center, anchor: .middle)
         }
         return self
     }
@@ -140,9 +141,9 @@ public extension Presentation {
 
     /// `firstSlide` skips the opener: a title slide already says what the deck
     /// is, so a footer repeating it and a "1" under it are noise.
-    private func forEachSlide(from firstSlide: Int = 0, _ body: (Slide) throws -> Void) throws {
+    private func forEachSlide(from firstSlide: Int = 0, _ body: (Int, Slide) throws -> Void) throws {
         guard firstSlide < slides.count else { return }
-        for i in Swift.max(0, firstSlide)..<slides.count { try body(slides[i]) }
+        for i in Swift.max(0, firstSlide)..<slides.count { try body(i, slides[i]) }
     }
 }
 
@@ -151,6 +152,17 @@ extension ShapeCollection {
     @discardableResult
     func addFieldBox(type: String, text: String, frame: Rect, style: DeckStyle,
                      align: TextAlignment, color: Color? = nil) throws -> Shape {
+        var existingIDs: Set<String> = []
+        if let root = try? part.dom() {
+            var stack = [root]
+            while let el = stack.popLast() {
+                if el.name == "a:fld", let id = el[attribute: "id"] {
+                    existingIDs.insert(id)
+                    existingIDs.insert(id.uppercased())
+                }
+                for child in el.childElements { stack.append(child) }
+            }
+        }
         let box = try addTextBox(frame)
         let tf = box.textFrame!
         tf.setMargins(left: .zero, top: .zero, right: .zero, bottom: .zero)
@@ -161,7 +173,7 @@ extension ShapeCollection {
 
         let caption = style.type(.caption)
         let fld = XML.Element("a:fld", attributes: [
-            ("id", SectionGUID.make(name: "\(type):\(part.uri.value)", index: 0, avoiding: [])),
+            ("id", SectionGUID.make(name: "\(type):\(part.uri.value)", index: 0, avoiding: existingIDs)),
             ("type", type),
         ])
         let rawPt = caption.sizePt

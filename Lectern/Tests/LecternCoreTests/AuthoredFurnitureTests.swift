@@ -16,7 +16,7 @@ import RostrumLayout
         try AuthoredFurniture.finish(slide, layoutName: "Readable furniture", engine: engine)
         let body = try #require(slide.shapes.all.first { $0.textFrame?.text == "Keep this evidence." })
         #expect(body.textFrame?.text == "Keep this evidence.")
-        let field = try #require(slide.shapes.all.first { $0.textFrame?.text == "1" })
+        let field = try #require(slide.shapes.all.first { $0.textFrame?.text == "2" })
         let node = try #require(slide.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?.children(named: "p:sp").first {
             $0.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:cNvPr")?[attribute: "id"] == field.shapeID.map(String.init)
         })
