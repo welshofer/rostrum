@@ -134,6 +134,7 @@ public final class TemplateLayoutEngine {
                      imageAspect: Double? = nil, variant: Int = 0, layoutURI: String? = nil,
                      table: TemplateTableContent? = nil,
                      validateObject: ((Rect, DeckStyle) throws -> Void)? = nil) throws -> TemplateSlidePlan {
+        try Task.checkCancellation()
         guard table == nil || object == "tbl" else { throw LayoutError.cannotFit("Table content requires a table object slot.") }
         guard minimumObjectHeight.isFinite, minimumObjectHeight >= 0 else {
             throw LayoutError.cannotFit("Minimum object height must be finite and non-negative.")
@@ -198,6 +199,7 @@ public final class TemplateLayoutEngine {
             return aa == ba ? a.offset < b.offset : aa > ba
         }
         for (_, layout) in layouts {
+            try Task.checkCancellation()
             let slots = usableSlots(layout)
             let cover = preferredTypes.first == "title" ? combinedCover(layout) : nil
             guard let titleSlot = slots.first(where: \.isTitle) ?? cover, let titleFrame = titleSlot.frame else { continue }
@@ -276,7 +278,8 @@ public final class TemplateLayoutEngine {
                             tablePlans[key] = tableLayout; remainingTableCells -= tableLayout.cells.count
                         }
                     }
-                } catch { failures.append("\(layout.name): \(error)"); continue }
+                } catch is CancellationError { throw CancellationError() }
+                catch { failures.append("\(layout.name): \(error)"); continue }
                 guard tableLayout?.fits == true else { failures.append("\(layout.name): unsupported or overflowing table cells"); continue }
             }
             let measuredObjectHeight: Double
@@ -319,11 +322,13 @@ public final class TemplateLayoutEngine {
             }
             if let objectFrame, let validateObject {
                 do { try validateObject(objectFrame, style) }
+                catch is CancellationError { throw CancellationError() }
                 catch { failures.append("\(layout.name): \(error)"); continue }
             }
             var textFits = [titleSlot.index: titleFit]
             var fitsBody = true
             for (paragraphs, slot) in zip(columns, texts) {
+                try Task.checkCancellation()
                 guard let fit = textFit(paragraphs, in: slot.frame!, layout: layout, slot: slot.index) else { fitsBody = false; break }
                 textFits[slot.index] = fit
             }
@@ -339,6 +344,7 @@ public final class TemplateLayoutEngine {
             candidates.append(candidate)
         }
         for i in candidates.indices {
+            try Task.checkCancellation()
             let candidate = candidates[i]
             var penalty = Double(rank(candidate.layout)) * 10
             var reasons: [String] = []
@@ -427,6 +433,7 @@ public final class TemplateLayoutEngine {
     // geometry was freshly measured as one complete operation.
     func prepare(_ plan: TemplateSlidePlan, title: String, columns: [[LayoutParagraph]],
                  measuredTable: TableLayoutPlan? = nil, resolvedTableStyle: DeckStyle? = nil) throws -> PreparedSlide {
+        try Task.checkCancellation()
         textContexts.removeAll(keepingCapacity: true)
         defer { textContexts.removeAll(keepingCapacity: true) }
         guard plan.combinesTitleAndBody ? columns.count <= 1 : columns.count == plan.textSlots.count else {
@@ -440,6 +447,7 @@ public final class TemplateLayoutEngine {
         // Validate the exact written bodies before adding a slide. Content,
         // template styles or registered fonts may have changed since planning.
         for (index, paragraphs) in contents {
+            try Task.checkCancellation()
             guard firstByIndex[index]?.name == "p:sp",
                   let firstSlot = layoutPlaceholders.first(where: { $0.index == index }), !firstSlot.isFurniture,
                   let context = context(plan.layout, slot: index), context.supported,
@@ -621,7 +629,15 @@ public final class TemplateLayoutEngine {
             return TemplateTextFit(frame: frame, fontScale: Double(scale) / 100000, occupiedHeight: required)
         }
         if context.autofit != nil {
-            let minimum = original.layout.lines.lazy.flatMap(\.spans).map(\.run.fontSize).min()
+            var authoredMinimum: Double?
+            for paragraph in paragraphs where !paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let size = context.size(paragraph, objectScale: objectScale)
+                authoredMinimum = authoredMinimum.map { min($0, size) } ?? size
+            }
+            let minimum = authoredMinimum ?? original.layout.lines.lazy
+                .flatMap(\.spans)
+                .map(\.run.fontSize)
+                .min()
                 .map { $0 / (Double(scale) / 100000) } ?? 18
             let readable = context.isTitle ? 18.0 : 12.0
             let lower = min(scale, max(60000, Int(ceil(readable / max(1, minimum) * 100000))))
