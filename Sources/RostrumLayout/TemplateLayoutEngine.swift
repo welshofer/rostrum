@@ -621,8 +621,17 @@ public final class TemplateLayoutEngine {
             return TemplateTextFit(frame: frame, fontScale: Double(scale) / 100000, occupiedHeight: required)
         }
         if context.autofit != nil {
-            let minimum = original.layout.lines.lazy.flatMap(\.spans).map(\.run.fontSize).min()
-                .map { $0 / (Double(scale) / 100000) } ?? 18
+            var authoredMinimum: Double?
+            for paragraph in paragraphs where !paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let size = context.size(paragraph, objectScale: objectScale)
+                authoredMinimum = authoredMinimum.map { min($0, size) } ?? size
+            }
+            let measuredMinimum: Double? = original.layout.lines.lazy
+                .flatMap(\.spans)
+                .map(\.run.fontSize)
+                .min()
+                .map { $0 / (Double(scale) / 100000) }
+            let minimum = authoredMinimum ?? measuredMinimum ?? 18
             let readable = context.isTitle ? 18.0 : 12.0
             let lower = min(scale, max(60000, Int(ceil(readable / max(1, minimum) * 100000))))
             let preparation = RichTextLayout.Preparation()

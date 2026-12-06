@@ -352,4 +352,106 @@ import Testing
         }
         #expect(multiDeck.slides.count == multiCountBefore)
     }
+
+    @Test func textFitReadabilityFloorUsesAuthoredParagraphSizes() throws {
+        // 1. Small bullet marker (9pt via a:buSzPts) on an 18pt autofit body placeholder
+        //    must NOT distort the 12pt body readability floor and reject a valid autofit.
+        let markerDeck = try Presentation()
+        let markerLayout = try #require(markerDeck.layout(type: "obj"))
+        let markerShape = try #require(
+            markerLayout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first { shape in
+                    shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "idx"] == "1"
+                }
+        )
+        let markerTxBody = try #require(markerShape.firstChild(named: "p:txBody"))
+        markerTxBody.removeChildren(named: "a:bodyPr")
+        markerTxBody.children.insert(.element(XML.Element("a:bodyPr", children: [
+            .element(XML.Element("a:normAutofit")),
+        ])), at: 0)
+        markerTxBody.removeChildren(named: "a:lstStyle")
+        let markerLstStyle = XML.Element("a:lstStyle", children: [
+            .element(XML.Element("a:lvl1pPr", children: [
+                .element(XML.Element("a:buSzPts", attributes: [("val", "900")])),
+                .element(XML.Element("a:buChar", attributes: [("char", "•")])),
+                .element(XML.Element("a:defRPr", attributes: [("sz", "1800")])),
+            ])),
+        ])
+        markerTxBody.children.insert(.element(markerLstStyle), at: 1)
+        markerShape.firstChild(named: "p:spPr")?.removeChildren(named: "a:xfrm")
+        markerShape.firstChild(named: "p:spPr")?.appendElement(XML.Element("a:xfrm", children: [
+            .element(XML.Element("a:off", attributes: [("x", String(EMU.points(40).rawValue)), ("y", String(EMU.points(120).rawValue))])),
+            .element(XML.Element("a:ext", attributes: [("cx", String(EMU.points(400).rawValue)), ("cy", String(EMU.points(90).rawValue))])),
+        ]))
+        markerLayout.part.markDirty()
+
+        // 4 lines at 18pt (~100pt > 90pt frame) shrink comfortably at ~80% (~14.4pt >= 12pt),
+        // whereas using the 9pt bullet marker as minimum would force lower = 100% and fail.
+        let markerParagraphs = (1...4).map { LayoutParagraph("Point \($0): concise authored copy") }
+        let markerEngine = TemplateLayoutEngine(presentation: markerDeck)
+        let markerPlan = try markerEngine.plan(
+            title: "Bullet Marker Floor",
+            columns: [markerParagraphs],
+            preferredTypes: ["obj"],
+            layoutURI: markerLayout.part.uri.value
+        )
+        let markerFit = try #require(markerPlan.textFits[1])
+        #expect(markerFit.fontScale < 1.0)
+        #expect(markerFit.fontScale * 18.0 >= 12.0 - 0.01)
+    }
+
+    @Test func textFitEnforcesReadabilityFloorForTruncatedAuthoredParagraphs() throws {
+        // Truncated (>64-line) overflow must still enforce the 12pt floor of a smaller
+        // level-1 authored paragraph that sits past line 64 in the unscaled measurement.
+        let truncDeck = try Presentation()
+        truncDeck.slideSize = (.points(960), .points(1300))
+        let truncLayout = try #require(truncDeck.layout(type: "obj"))
+        let truncShape = try #require(
+            truncLayout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first { shape in
+                    shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "idx"] == "1"
+                }
+        )
+        let truncTxBody = try #require(truncShape.firstChild(named: "p:txBody"))
+        truncTxBody.removeChildren(named: "a:bodyPr")
+        truncTxBody.children.insert(.element(XML.Element("a:bodyPr", children: [
+            .element(XML.Element("a:normAutofit")),
+        ])), at: 0)
+        truncTxBody.removeChildren(named: "a:lstStyle")
+        let truncLstStyle = XML.Element("a:lstStyle", children: [
+            .element(XML.Element("a:lvl1pPr", children: [
+                .element(XML.Element("a:buNone")),
+                .element(XML.Element("a:defRPr", attributes: [("sz", "2400")])),
+            ])),
+            .element(XML.Element("a:lvl2pPr", children: [
+                .element(XML.Element("a:buNone")),
+                .element(XML.Element("a:defRPr", attributes: [("sz", "1400")])),
+            ])),
+        ])
+        truncTxBody.children.insert(.element(truncLstStyle), at: 1)
+        truncShape.firstChild(named: "p:spPr")?.removeChildren(named: "a:xfrm")
+        truncShape.firstChild(named: "p:spPr")?.appendElement(XML.Element("a:xfrm", children: [
+            .element(XML.Element("a:off", attributes: [("x", String(EMU.points(40).rawValue)), ("y", String(EMU.points(120).rawValue))])),
+            .element(XML.Element("a:ext", attributes: [("cx", String(EMU.points(180).rawValue)), ("cy", String(EMU.points(1000).rawValue))])),
+        ]))
+        truncLayout.part.markDirty()
+
+        // At 100% (24pt), level-0 wraps past 64 lines so the trailing 14pt level-1 paragraph
+        // is omitted from `original.layout.lines`. At ~60-70% scale it fits within 1000pt (<64 lines)
+        // but shrinks level-1 below 12pt, whereas at >= 85.7% (12/14) it still exceeds 1000pt.
+        let leadWords = String(repeating: "M ", count: 580)
+        let truncParagraphs = [
+            LayoutParagraph(leadWords, level: 0),
+            LayoutParagraph("Footnote detail", level: 1),
+        ]
+        let truncEngine = TemplateLayoutEngine(presentation: truncDeck)
+        #expect(throws: LayoutError.self) {
+            _ = try truncEngine.plan(
+                title: "Truncated Level Floor",
+                columns: [truncParagraphs],
+                preferredTypes: ["obj"],
+                layoutURI: truncLayout.part.uri.value
+            )
+        }
+    }
 }
