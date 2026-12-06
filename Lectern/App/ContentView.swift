@@ -149,12 +149,14 @@ struct ContentView: View {
             case .compose: ComposeView().transition(phaseTransition)
             case .generating: GeneratingView().transition(phaseTransition)
             case .result(let r): ResultView(result: r).transition(phaseTransition)
-            case .failed(let m): FailedView(message: m).transition(phaseTransition)
+            case .failed(let m): FailedView(message: m, onOpenSettings: openSettings).transition(phaseTransition)
             case .inspecting: InspectingView().transition(phaseTransition)
             case .inspected: InspectorView().transition(phaseTransition)
             }
         }
+        #if os(macOS)
         .frame(minWidth: 520, minHeight: 480)
+        #endif
         .animation(shellMotion, value: app.phase)
         .sensoryFeedback(.success, trigger: app.phase) { _, newPhase in
             if case .result = newPhase { return true }
@@ -283,6 +285,13 @@ enum FileImportOutcome {
             onChosen(url)
             return nil
         case .failure(let error):
+            if let cocoa = error as? CocoaError, cocoa.code == .userCancelled {
+                return nil
+            }
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError {
+                return nil
+            }
             return error.localizedDescription
         }
     }
@@ -339,13 +348,16 @@ struct Card<Content: View>: View {
 
 // MARK: - Compose
 
-private enum ComposeImportKind {
+enum ComposeImportKind {
     case pdf, template
 
     var contentTypes: [UTType] {
         switch self {
-        case .pdf: [.pdf]
-        case .template: [UTType(filenameExtension: "potx") ?? .data]
+        case .pdf:
+            return [.pdf]
+        case .template:
+            let types = ["potx", "pptx"].compactMap { UTType(filenameExtension: $0) }
+            return types.isEmpty ? [.data] : types
         }
     }
 }
@@ -779,58 +791,74 @@ struct ResultView: View {
                         RecoveryView(snapshotURL: snapshot, sourceURL: result.url)
                     }
             }
-            if !result.previewWarnings.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    PreviewFindingsView(groups: result.previewFindingGroups,
-                                        limitationNote: "These affect the preview, not the saved PowerPoint content.")
-                }
-                .frame(maxWidth: 420)
-            }
-            if !result.warnings.isEmpty {
-                DisclosureGroup("\(result.warnings.count) validation warning(s)") {
-                    ForEach(result.warnings, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
-                }
-                .frame(maxWidth: 420)
-            }
-            if !result.droppedContent.isEmpty {
-                // The model asked for more than the layout holds. Not a
-                // validation warning and not our bug — a collision between the
-                // plan and the slide, which the user is the one who can resolve.
-                DisclosureGroup("\(result.droppedContent.count) slide(s) lost content to layout limits") {
-                    ForEach(result.droppedContent, id: \.self) {
-                        Text($0).font(.caption).foregroundStyle(.secondary)
+            if hasDisclosures {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        if !result.previewWarnings.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                PreviewFindingsView(groups: result.previewFindingGroups,
+                                                    limitationNote: "These affect the preview, not the saved PowerPoint content.")
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.warnings.isEmpty {
+                            DisclosureGroup("\(result.warnings.count) validation warning(s)") {
+                                ForEach(result.warnings, id: \.self) {
+                                    Text($0).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.droppedContent.isEmpty {
+                            // The model asked for more than the layout holds. Not a
+                            // validation warning and not our bug — a collision between the
+                            // plan and the slide, which the user is the one who can resolve.
+                            DisclosureGroup("\(result.droppedContent.count) slide(s) lost content to layout limits") {
+                                ForEach(result.droppedContent, id: \.self) {
+                                    Text($0).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.schemaIssues.isEmpty {
+                            // Rostrum's own lint on the file we just wrote. If this ever
+                            // has entries, the bug is Lectern's or Rostrum's — not the
+                            // model's — so it reads differently from the warnings above.
+                            DisclosureGroup("\(result.schemaIssues.count) schema issue(s) in the written deck") {
+                                ForEach(result.schemaIssues, id: \.self) {
+                                    Text($0).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.previewDiagnostics.isEmpty {
+                            PreviewDiagnosticsView(diagnostics: result.previewDiagnostics)
+                                .frame(maxWidth: 420)
+                        }
+                        if !result.unmeasuredFonts.isEmpty {
+                            DisclosureGroup("\(result.unmeasuredFonts.count) font face(s) unavailable for measurement") {
+                                Text("Lectern could not load exact metrics for \(result.unmeasuredFonts.joined(separator: ", ")). "
+                                    + "Text using these faces may use estimated sizing. Make the exact "
+                                    + "font faces available and re-render to measure them.")
+                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                            .frame(maxWidth: 420)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 420)
-            }
-            if !result.schemaIssues.isEmpty {
-                // Rostrum's own lint on the file we just wrote. If this ever
-                // has entries, the bug is Lectern's or Rostrum's — not the
-                // model's — so it reads differently from the warnings above.
-                DisclosureGroup("\(result.schemaIssues.count) schema issue(s) in the written deck") {
-                    ForEach(result.schemaIssues, id: \.self) {
-                        Text($0).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: 420)
-            }
-            if !result.previewDiagnostics.isEmpty {
-                PreviewDiagnosticsView(diagnostics: result.previewDiagnostics)
-                    .frame(maxWidth: 420)
-            }
-            if !result.unmeasuredFonts.isEmpty {
-                DisclosureGroup("\(result.unmeasuredFonts.count) font face(s) unavailable for measurement") {
-                    Text("Lectern could not load exact metrics for \(result.unmeasuredFonts.joined(separator: ", ")). "
-                        + "Text using these faces may use estimated sizing. Make the exact "
-                        + "font faces available and re-render to measure them.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: 420)
+                .frame(maxHeight: 220)
             }
             }
             .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var hasDisclosures: Bool {
+        !result.previewWarnings.isEmpty || !result.warnings.isEmpty
+            || !result.droppedContent.isEmpty || !result.schemaIssues.isEmpty
+            || !result.previewDiagnostics.isEmpty || !result.unmeasuredFonts.isEmpty
     }
 }
 
@@ -841,33 +869,38 @@ struct FailedView: View {
     @Environment(AppState.self) private var app
     @ScaledMetric(relativeTo: .largeTitle) private var failGlyph: CGFloat = 44
     let message: String
+    var onOpenSettings: () -> Void = {}
 
     var body: some View {
         @Bindable var app = app
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: failGlyph)).foregroundStyle(.orange)
-            Text(message).font(.title3).multilineTextAlignment(.center).frame(maxWidth: 420)
-            // Every failure used to funnel into one button back to the form,
-            // even though `describe` knew exactly which one had happened. The
-            // most common — a rate limit — cost the user their place for no
-            // reason.
-            HStack(spacing: 12) {
-                recovery
-                if let snapshot = app.recoveryURL {
-                    Button("Recover Saved Content…") { showingRecovery = true }
-                        .sheet(isPresented: $showingRecovery) {
-                            RecoveryView(snapshotURL: snapshot, sourceURL: nil)
-                        }
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: failGlyph)).foregroundStyle(.orange)
+                Text(message).font(.title3).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    .textSelection(.enabled)
+                // Every failure used to funnel into one button back to the form,
+                // even though `describe` knew exactly which one had happened. The
+                // most common — a rate limit — cost the user their place for no
+                // reason.
+                HStack(spacing: 12) {
+                    recovery
+                    if let snapshot = app.recoveryURL {
+                        Button("Recover Saved Content…") { showingRecovery = true }
+                            .sheet(isPresented: $showingRecovery) {
+                                RecoveryView(snapshotURL: snapshot, sourceURL: nil)
+                            }
+                    }
+                    // "Start over" rather than "back to compose": a failure now
+                    // arrives from opening a deck as well as from writing one, and
+                    // the compose form is the wrong place to land after the first.
+                    // Nothing typed is lost — Home keeps the form's contents.
+                    Button("Start Over") { app.goHome() }
+                        .buttonStyle(.glass).controlSize(.large)
                 }
-                // "Start over" rather than "back to compose": a failure now
-                // arrives from opening a deck as well as from writing one, and
-                // the compose form is the wrong place to land after the first.
-                // Nothing typed is lost — Home keeps the form's contents.
-                Button("Start Over") { app.goHome() }
-                    .buttonStyle(.glass).controlSize(.large)
             }
+            .padding(48)
+            .frame(maxWidth: .infinity)
         }
-        .padding(48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -891,7 +924,8 @@ struct FailedView: View {
             SettingsLink { Text("Open Settings") }
                 .buttonStyle(.glassProminent).controlSize(.large)
             #else
-            EmptyView()
+            Button("Open Settings", action: onOpenSettings)
+                .buttonStyle(.glassProminent).controlSize(.large)
             #endif
         case .schemaInvalid:
             #if os(macOS)
