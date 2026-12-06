@@ -1,28 +1,70 @@
 import Foundation
 import Rostrum
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+func failUsage(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("render-regression: \(message)\n".utf8))
+    exit(2)
+}
 
 let args = Array(CommandLine.arguments.dropFirst())
+guard args.count <= 3 else {
+    failUsage("usage: render-regression [scenario] [iterations] [output-prefix]")
+}
 let scenario = args.first ?? "table-banded"
-let iterations = args.count > 1 ? Int(args[1])! : 12
-let output = args.count > 2 ? args[2] : "/tmp/isolated-render"
+let iterations: Int
+if args.count > 1 {
+    guard let parsed = Int(args[1]), parsed > 0 else {
+        failUsage("iterations must be a positive integer, got '\(args[1])'")
+    }
+    iterations = parsed
+} else {
+    iterations = 12
+}
+let output: String
+if args.count > 2 {
+    guard !args[2].isEmpty else {
+        failUsage("output prefix must not be empty")
+    }
+    output = args[2]
+} else {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("rostrum-render-regression-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(
+        at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    output = dir.appendingPathComponent("render").path
+}
 let frame = Rect(x: .inches(1), y: .inches(1), width: .inches(10), height: .inches(5))
 let deck: Presentation
 if scenario.hasPrefix("file:") {
-    deck = try Presentation(contentsOf: URL(fileURLWithPath: String(scenario.dropFirst(5))))
+    let path = String(scenario.dropFirst(5))
+    guard !path.isEmpty else {
+        failUsage("file: scenario requires a non-empty path")
+    }
+    deck = try Presentation(contentsOf: URL(fileURLWithPath: path))
 } else {
     deck = try Presentation()
-    if scenario.hasPrefix("table-") {
+    switch scenario {
+    case "table-banded", "table-grid":
         let table = try deck.slides[0].shapes.addTable(rows: 200, columns: 50, frame: frame)
         table.setContents((0..<200).map { r in (0..<50).map { "R\(r) C\($0)" } })
         if scenario == "table-grid" { table.applyBuiltInStyle(.noStyleTableGrid) }
         else { table.styleBanded(style: deck.style).cellPadding(.points(4)) }
-    } else {
-        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+    case "images-unique", "images-repeated":
+        guard let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=") else {
+            fatalError("embedded 1x1 PNG fixture invalid")
+        }
         for i in 0..<250 {
             var image = png
             if scenario == "images-unique" { image.append(contentsOf: String(i).utf8) }
             try deck.slides[0].shapes.addPicture(image, frame: frame)
         }
+    default:
+        failUsage("unknown scenario '\(scenario)'; expected table-banded, table-grid, images-unique, images-repeated, or file:<path>")
     }
 }
 if let fonts = ProcessInfo.processInfo.environment["ROSTRUM_PROFILE_FONTS"] {

@@ -22,7 +22,7 @@ p.add_argument('--scenarios', nargs='+', default=['table-banded', 'table-grid', 
 a = p.parse_args()
 if not 3 <= a.iterations <= 100:
     p.error('--iterations must be between 3 and 100')
-if any(s not in ['table-banded', 'table-grid', 'images-unique', 'images-repeated'] and not s.startswith('file:') for s in a.scenarios):
+if any(s not in ['table-banded', 'table-grid', 'images-unique', 'images-repeated'] and not (s.startswith('file:') and len(s) > 5) for s in a.scenarios):
     p.error('unknown scenario')
 if len(set(a.scenarios)) != len(a.scenarios):
     p.error('duplicate scenarios')
@@ -49,6 +49,8 @@ for scenario_index, scenario in enumerate(a.scenarios):
             prefix = a.work_dir / f'{scenario_index}-{round_index}-{name}'
             result = json.loads(subprocess.check_output([str(binaries[name]), scenario, str(a.iterations), str(prefix)], text=True, env=environment))
             timings = result['millisecondsIncludingWarmup']
+            if len(timings) < 2:
+                raise RuntimeError(f'{scenario}: driver returned fewer than 2 timing samples')
             warmups[name].append(timings[0])
             samples[name].extend(timings[1:])
             identity = {suffix: digest(Path(str(prefix) + suffix)) for suffix in ['.svg', '-issues.json', '-inheritance.json']}
@@ -56,8 +58,9 @@ for scenario_index, scenario in enumerate(a.scenarios):
                 raise RuntimeError(f'{scenario}: SVG or ordered diagnostics changed')
             hashes[name] = identity
     medians = {name: statistics.median(values) for name, values in samples.items()}
+    reduction = None if medians['baseline'] == 0 else 100 * (1 - medians['candidate'] / medians['baseline'])
     report['scenarios'][scenario] = dict(samplesMS=samples, warmupsMS=warmups, medianMS=medians,
-                                        candidateReductionPercent=100 * (1 - medians['candidate'] / medians['baseline']),
+                                        candidateReductionPercent=reduction,
                                         outputSHA256=hashes, exactOutputs=True)
     a.output.write_text(json.dumps(report, indent=2) + '\n')
     print(scenario, medians, flush=True)

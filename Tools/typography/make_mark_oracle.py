@@ -67,7 +67,7 @@ def record(font, positive, negative=()):
     for text in list(positive)+list(negative):
         arabic = any(0x0600 <= ord(c) <= 0x06ff for c in text)
         rtl = arabic or text.startswith('ש')
-        args=['hb-shape',str(font),text,'--output-format=json','--no-glyph-names',
+        args=['hb-shape', f'--font-file={font}', f'--text={text}', '--output-format=json', '--no-glyph-names',
               '--direction='+('rtl' if rtl else 'ltr'),'--language=und']
         if arabic: args.append('--script=arab')
         cases.append({'text':text,'direction':'rtl' if rtl else 'ltr','supported':text in positive,

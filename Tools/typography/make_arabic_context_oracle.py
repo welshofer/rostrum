@@ -71,7 +71,7 @@ def main():
     path=FIXTURE/'ArabicContexts.ttf';path.write_bytes(make())
     cases=[]
     for text in TEXTS:
-        glyphs=json.loads(subprocess.check_output(['hb-shape',str(path),text,'--no-glyph-names','--output-format=json','--direction=rtl','--script=arab','--language=und']))
+        glyphs=json.loads(subprocess.check_output(['hb-shape', f'--font-file={path}', f'--text={text}', '--no-glyph-names', '--output-format=json', '--direction=rtl', '--script=arab', '--language=und']))
         cases.append({'text':text,'direction':'rtl','supported':True,'glyphs':glyphs})
     (FIXTURE/'arabic-contexts-harfbuzz-14.4.0.json').write_text(json.dumps({'engine':version,'fontSHA256':hashlib.sha256(path.read_bytes()).hexdigest(),'cases':cases},ensure_ascii=False,indent=2)+'\n')
 if __name__=='__main__':main()

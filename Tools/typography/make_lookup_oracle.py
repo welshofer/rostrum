@@ -75,7 +75,10 @@ TEXTS = ['fi', 'f^i', 'f~~i', 'f^i^', 'f^iV', 'g~i', 'g^i', 'h^i', 'h~i', 'j^~i'
 def reference(path, texts):
     cases = []
     for text in texts:
-        glyphs = json.loads(subprocess.check_output(['hb-shape', str(path), text, '--output-format=json', '--no-glyph-names', '--direction=ltr']))
+        glyphs = json.loads(subprocess.check_output([
+            'hb-shape', f'--font-file={path}', f'--text={text}',
+            '--output-format=json', '--no-glyph-names', '--direction=ltr',
+        ]))
         cases.append({'text': text, 'direction': 'ltr', 'supported': True, 'glyphs': glyphs})
     return cases
 
