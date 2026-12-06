@@ -86,7 +86,7 @@ struct LecternApp: App {
                 .disabled(app.phase == .generating || app.phase == .inspecting)
             Button("Your Decks") { app.isShowingLibrary = true }
                 .keyboardShortcut("l")
-                .disabled(app.library.isEmpty)
+                .disabled(app.library.isEmpty || app.phase == .generating)
             Divider()
             Button("Open Decks Folder") {
                 let directory = AppState.decksDirectory()

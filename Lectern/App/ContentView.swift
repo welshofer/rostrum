@@ -91,14 +91,15 @@ struct ContentView: View {
         // moved out from under it once already when the home screen was
         // replaced by the library.
         .dropDestination(for: URL.self) { urls, _ in
-            guard let deck = urls.first(where: {
-                Self.deckExtensions.contains($0.pathExtension.lowercased())
-            }) else { return false }
+            guard app.phase != .generating,
+                  let deck = urls.first(where: {
+                      Self.deckExtensions.contains($0.pathExtension.lowercased())
+                  }) else { return false }
             app.inspect(deckAt: deck)
             return true
-        } isTargeted: { droppingDeck = $0 }
+        } isTargeted: { droppingDeck = app.phase != .generating && $0 }
         .overlay {
-            if droppingDeck {
+            if droppingDeck && app.phase != .generating {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(.tint, style: StrokeStyle(lineWidth: 2, dash: [7]))
                     .padding(10)
@@ -106,7 +107,7 @@ struct ContentView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.15), value: droppingDeck)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: droppingDeck)
         // Attached above the phase switch, not inside a phase: the menu bar
         // starts this flow too, and a picker owned by a view that isn't on
         // screen never opens.
@@ -148,12 +149,14 @@ struct ContentView: View {
             case .compose: ComposeView().transition(phaseTransition)
             case .generating: GeneratingView().transition(phaseTransition)
             case .result(let r): ResultView(result: r).transition(phaseTransition)
-            case .failed(let m): FailedView(message: m).transition(phaseTransition)
+            case .failed(let m): FailedView(message: m, onOpenSettings: openSettings).transition(phaseTransition)
             case .inspecting: InspectingView().transition(phaseTransition)
             case .inspected: InspectorView().transition(phaseTransition)
             }
         }
+        #if os(macOS)
         .frame(minWidth: 520, minHeight: 480)
+        #endif
         .animation(shellMotion, value: app.phase)
         .sensoryFeedback(.success, trigger: app.phase) { _, newPhase in
             if case .result = newPhase { return true }
@@ -212,13 +215,15 @@ struct ContentView: View {
         // Anything that is not the library is a task you finish and come back
         // from, so it gets a way back rather than a dead end.
         if app.phase != .home {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    app.goHome()
-                } label: {
-                    Label("Library", systemImage: "chevron.backward")
+            if app.phase != .generating {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        app.goHome()
+                    } label: {
+                        Label("Library", systemImage: "chevron.backward")
+                    }
+                    .help("Back to your decks")
                 }
-                .help("Back to your decks")
             }
         } else if section != .lab {
             ToolbarItem {
@@ -257,10 +262,12 @@ struct ContentView: View {
 /// both a real failure and a plain Cancel into "do nothing" — no message, no
 /// spinner, no explanation. This keeps the failure.
 ///
-/// A user's Cancel never arrives here as a `.failure`: SwiftUI dismisses it
-/// with no callback at all, so any `.failure` that does reach this point is a
-/// genuine problem — an unmounted volume, a refused sandbox bookmark, an iCloud
-/// file that isn't downloaded — and worth a word.
+/// A user's Cancel normally never arrives here as a `.failure` because SwiftUI
+/// dismisses it without invoking the callback, and `handle(_:onChosen:)` also
+/// defensively ignores `CocoaError(.userCancelled)` / `NSUserCancelledError`
+/// if a platform importer ever surfaces it. Any other `.failure` is a genuine
+/// problem — an unmounted volume, a refused sandbox bookmark, an iCloud file
+/// that isn't downloaded — and worth a word.
 ///
 /// Factored out of the three call sites' closures so that once-silent failure
 /// path is directly testable, without hosting the SwiftUI view that owns the
@@ -280,6 +287,13 @@ enum FileImportOutcome {
             onChosen(url)
             return nil
         case .failure(let error):
+            if let cocoa = error as? CocoaError, cocoa.code == .userCancelled {
+                return nil
+            }
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError {
+                return nil
+            }
             return error.localizedDescription
         }
     }
@@ -336,13 +350,16 @@ struct Card<Content: View>: View {
 
 // MARK: - Compose
 
-private enum ComposeImportKind {
+enum ComposeImportKind {
     case pdf, template
 
     var contentTypes: [UTType] {
         switch self {
-        case .pdf: [.pdf]
-        case .template: [UTType(filenameExtension: "potx") ?? .data]
+        case .pdf:
+            return [.pdf]
+        case .template:
+            let types = ["potx", "pptx"].compactMap { UTType(filenameExtension: $0) }
+            return types.isEmpty ? [.data] : types
         }
     }
 }
@@ -383,8 +400,11 @@ struct ComposeView: View {
             VStack(spacing: 16) {
                 if let notice = app.migrationNotice {
                     HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        Text(notice).font(.callout)
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            Text(notice).font(.callout)
+                        }
+                        .accessibilityElement(children: .combine)
                         Spacer()
                         Button { app.dismissMigrationNotice() } label: {
                             Image(systemName: "xmark")
@@ -395,7 +415,6 @@ struct ComposeView: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 12, style: .continuous))
-                    .accessibilityElement(children: .combine)
                 }
                 Card(title: "PROMPT", systemImage: "text.alignleft") {
                     TextEditor(text: $app.prompt)
@@ -483,7 +502,6 @@ struct ComposeView: View {
         }
         .safeAreaInset(edge: .bottom) { generateBar }
         .sheet(isPresented: $showStyles) { StylePickerSheet().environment(app) }
-        .sheet(isPresented: $app.isShowingLibrary) { DeckLibrarySheet().environment(app) }
         // Multiple fileImporter modifiers on this view compete for the same
         // presentation host. Use one host and retain its purpose through dismiss.
         .fileImporter(isPresented: $importing, allowedContentTypes: importKind.contentTypes) { result in
@@ -599,6 +617,7 @@ struct ComposeView: View {
 
 struct GeneratingView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 20) {
             // The deck assembling itself, rather than a spinner over an empty
@@ -614,23 +633,25 @@ struct GeneratingView: View {
             }
 
             VStack(spacing: 10) {
-                Text(app.stage).font(.title3.weight(.semibold)).contentTransition(.opacity)
-                if app.total > 0 {
-                    ProgressView(value: Double(app.drafted), total: Double(app.total))
-                        .frame(maxWidth: 280)
-                    Text("\(app.drafted) of \(app.total) \(app.progressNoun)")
-                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
+                VStack(spacing: 10) {
+                    Text(app.stage).font(.title3.weight(.semibold)).contentTransition(.opacity)
+                    if app.total > 0 {
+                        ProgressView(value: Double(app.drafted), total: Double(app.total))
+                            .frame(maxWidth: 280)
+                        Text("\(app.drafted) of \(app.total) \(app.progressNoun)")
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(app.total > 0
+                                    ? "\(app.stage). \(app.drafted) of \(app.total) \(app.progressNoun)."
+                                    : app.stage)
                 Button("Cancel", role: .cancel) { app.cancel() }.buttonStyle(.glass)
             }
             .padding(.bottom, 28)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(app.total > 0
-                                ? "\(app.stage). \(app.drafted) of \(app.total) \(app.progressNoun)."
-                                : app.stage)
         }
-        .animation(.smooth(duration: 0.3), value: app.drafted)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: app.drafted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -708,6 +729,7 @@ private struct DraftingTile: View {
 
 struct ResultView: View {
     @State private var showingRecovery = false
+    @State private var disclosureHeight: CGFloat?
     @Environment(AppState.self) private var app
     let result: DeckResult
     #if os(iOS)
@@ -772,58 +794,79 @@ struct ResultView: View {
                         RecoveryView(snapshotURL: snapshot, sourceURL: result.url)
                     }
             }
-            if !result.previewWarnings.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    PreviewFindingsView(groups: result.previewFindingGroups,
-                                        limitationNote: "These affect the preview, not the saved PowerPoint content.")
-                }
-                .frame(maxWidth: 420)
-            }
-            if !result.warnings.isEmpty {
-                DisclosureGroup("\(result.warnings.count) validation warning(s)") {
-                    ForEach(result.warnings, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
-                }
-                .frame(maxWidth: 420)
-            }
-            if !result.droppedContent.isEmpty {
-                // The model asked for more than the layout holds. Not a
-                // validation warning and not our bug — a collision between the
-                // plan and the slide, which the user is the one who can resolve.
-                DisclosureGroup("\(result.droppedContent.count) slide(s) lost content to layout limits") {
-                    ForEach(result.droppedContent, id: \.self) {
-                        Text($0).font(.caption).foregroundStyle(.secondary)
+            if hasDisclosures {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        if !result.previewWarnings.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                PreviewFindingsView(groups: result.previewFindingGroups,
+                                                    limitationNote: "These affect the preview, not the saved PowerPoint content.")
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.warnings.isEmpty {
+                            DisclosureGroup("\(result.warnings.count) validation warning(s)") {
+                                ForEach(result.warnings, id: \.self) {
+                                    Text($0).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.droppedContent.isEmpty {
+                            // The model asked for more than the layout holds. Not a
+                            // validation warning and not our bug — a collision between the
+                            // plan and the slide, which the user is the one who can resolve.
+                            DisclosureGroup("\(result.droppedContent.count) slide(s) lost content to layout limits") {
+                                ForEach(result.droppedContent, id: \.self) {
+                                    Text($0).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.schemaIssues.isEmpty {
+                            // Rostrum's own lint on the file we just wrote. If this ever
+                            // has entries, the bug is Lectern's or Rostrum's — not the
+                            // model's — so it reads differently from the warnings above.
+                            DisclosureGroup("\(result.schemaIssues.count) schema issue(s) in the written deck") {
+                                ForEach(result.schemaIssues, id: \.self) {
+                                    Text($0).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                        if !result.previewDiagnostics.isEmpty {
+                            PreviewDiagnosticsView(diagnostics: result.previewDiagnostics)
+                                .frame(maxWidth: 420)
+                        }
+                        if !result.unmeasuredFonts.isEmpty {
+                            DisclosureGroup("\(result.unmeasuredFonts.count) font face(s) unavailable for measurement") {
+                                Text("Lectern could not load exact metrics for \(result.unmeasuredFonts.joined(separator: ", ")). "
+                                    + "Text using these faces may use estimated sizing. Make the exact "
+                                    + "font faces available and re-render to measure them.")
+                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                            .frame(maxWidth: 420)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        disclosureHeight = newHeight
                     }
                 }
-                .frame(maxWidth: 420)
-            }
-            if !result.schemaIssues.isEmpty {
-                // Rostrum's own lint on the file we just wrote. If this ever
-                // has entries, the bug is Lectern's or Rostrum's — not the
-                // model's — so it reads differently from the warnings above.
-                DisclosureGroup("\(result.schemaIssues.count) schema issue(s) in the written deck") {
-                    ForEach(result.schemaIssues, id: \.self) {
-                        Text($0).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: 420)
-            }
-            if !result.previewDiagnostics.isEmpty {
-                PreviewDiagnosticsView(diagnostics: result.previewDiagnostics)
-                    .frame(maxWidth: 420)
-            }
-            if !result.unmeasuredFonts.isEmpty {
-                DisclosureGroup("\(result.unmeasuredFonts.count) font face(s) unavailable for measurement") {
-                    Text("Lectern could not load exact metrics for \(result.unmeasuredFonts.joined(separator: ", ")). "
-                        + "Text using these faces may use estimated sizing. Make the exact "
-                        + "font faces available and re-render to measure them.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: 420)
+                .frame(maxHeight: disclosureHeight.map { min($0, 220) } ?? 220)
             }
             }
             .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var hasDisclosures: Bool {
+        !result.previewWarnings.isEmpty || !result.warnings.isEmpty
+            || !result.droppedContent.isEmpty || !result.schemaIssues.isEmpty
+            || !result.previewDiagnostics.isEmpty || !result.unmeasuredFonts.isEmpty
     }
 }
 
@@ -834,33 +877,38 @@ struct FailedView: View {
     @Environment(AppState.self) private var app
     @ScaledMetric(relativeTo: .largeTitle) private var failGlyph: CGFloat = 44
     let message: String
+    var onOpenSettings: @MainActor () -> Void = {}
 
     var body: some View {
         @Bindable var app = app
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: failGlyph)).foregroundStyle(.orange)
-            Text(message).font(.title3).multilineTextAlignment(.center).frame(maxWidth: 420)
-            // Every failure used to funnel into one button back to the form,
-            // even though `describe` knew exactly which one had happened. The
-            // most common — a rate limit — cost the user their place for no
-            // reason.
-            HStack(spacing: 12) {
-                recovery
-                if let snapshot = app.recoveryURL {
-                    Button("Recover Saved Content…") { showingRecovery = true }
-                        .sheet(isPresented: $showingRecovery) {
-                            RecoveryView(snapshotURL: snapshot, sourceURL: nil)
-                        }
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: failGlyph)).foregroundStyle(.orange)
+                Text(message).font(.title3).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    .textSelection(.enabled)
+                // Every failure used to funnel into one button back to the form,
+                // even though `describe` knew exactly which one had happened. The
+                // most common — a rate limit — cost the user their place for no
+                // reason.
+                HStack(spacing: 12) {
+                    recovery
+                    if let snapshot = app.recoveryURL {
+                        Button("Recover Saved Content…") { showingRecovery = true }
+                            .sheet(isPresented: $showingRecovery) {
+                                RecoveryView(snapshotURL: snapshot, sourceURL: nil)
+                            }
+                    }
+                    // "Start over" rather than "back to compose": a failure now
+                    // arrives from opening a deck as well as from writing one, and
+                    // the compose form is the wrong place to land after the first.
+                    // Nothing typed is lost — Home keeps the form's contents.
+                    Button("Start Over") { app.goHome() }
+                        .buttonStyle(.glass).controlSize(.large)
                 }
-                // "Start over" rather than "back to compose": a failure now
-                // arrives from opening a deck as well as from writing one, and
-                // the compose form is the wrong place to land after the first.
-                // Nothing typed is lost — Home keeps the form's contents.
-                Button("Start Over") { app.goHome() }
-                    .buttonStyle(.glass).controlSize(.large)
             }
+            .padding(48)
+            .frame(maxWidth: .infinity)
         }
-        .padding(48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -884,7 +932,8 @@ struct FailedView: View {
             SettingsLink { Text("Open Settings") }
                 .buttonStyle(.glassProminent).controlSize(.large)
             #else
-            EmptyView()
+            Button("Open Settings", action: onOpenSettings)
+                .buttonStyle(.glassProminent).controlSize(.large)
             #endif
         case .schemaInvalid:
             #if os(macOS)

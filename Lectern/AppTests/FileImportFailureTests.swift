@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import Lectern
 
 /// L-REL-1: the three `fileImporter`s used to funnel their `Result` through
@@ -34,5 +35,27 @@ import Testing
         // action verbatim.
         #expect(message == nil)
         #expect(chosen == url)
+    }
+
+    @MainActor
+    @Test func userCancelledIsTreatedAsSilentCancellation() {
+        var chosen: URL?
+        let cocoaMessage = FileImportOutcome.handle(.failure(CocoaError(.userCancelled))) { chosen = $0 }
+        #expect(cocoaMessage == nil)
+        #expect(chosen == nil)
+
+        let nsMessage = FileImportOutcome.handle(
+            .failure(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+        ) { chosen = $0 }
+        #expect(nsMessage == nil)
+        #expect(chosen == nil)
+    }
+
+    @Test func templateImportAllowsBothPotxAndPptx() throws {
+        let types = ComposeImportKind.template.contentTypes
+        let potx = try #require(UTType(filenameExtension: "potx"))
+        let pptx = try #require(UTType(filenameExtension: "pptx"))
+        #expect(types.contains(potx))
+        #expect(types.contains(pptx))
     }
 }
