@@ -110,4 +110,72 @@ import Testing
         do { try await task.value; Issue.record("Cancelled probe returned") }
         catch is CancellationError { }
     }
+
+    @Test func lruEvictionKeepsLaterSlidesWarmWhileRespectingCountAndByteCaps() throws {
+        // 1. Count-cap LRU eviction: slides beyond entry #64 must still hit on re-probe,
+        //    and accessing an entry promotes it ahead of older entries.
+        let countCache = AuthoredProbeCache()
+        var countCalls = 0
+        for index in 0..<70 {
+            let slide = IRSlide(id: "slide-\(index)", layout: "bullets")
+            _ = try countCache.evaluate(slide, hasImage: false, needsUsage: false) {
+                countCalls += 1
+                return .fits(usage: nil)
+            }
+        }
+        #expect(countCalls == 70)
+        #expect(countCache.count == 64)
+        #expect(countCache.retainedBytes <= 262_144)
+
+        let lateSlide = IRSlide(id: "slide-69", layout: "bullets")
+        _ = try countCache.evaluate(lateSlide, hasImage: false, needsUsage: false) {
+            countCalls += 1
+            return .fits(usage: nil)
+        }
+        #expect(countCalls == 70)
+
+        // Touch slide-6 (currently the oldest retained entry after 0..5 were evicted) so it becomes MRU,
+        // then insert one more slide and verify slide-6 stays warm while slide-7 is evicted.
+        let promoted = IRSlide(id: "slide-6", layout: "bullets")
+        _ = try countCache.evaluate(promoted, hasImage: false, needsUsage: false) {
+            countCalls += 1
+            return .fits(usage: nil)
+        }
+        #expect(countCalls == 70)
+        _ = try countCache.evaluate(IRSlide(id: "slide-70", layout: "bullets"), hasImage: false, needsUsage: false) {
+            countCalls += 1
+            return .fits(usage: nil)
+        }
+        #expect(countCalls == 71)
+        _ = try countCache.evaluate(promoted, hasImage: false, needsUsage: false) {
+            countCalls += 1
+            return .fits(usage: nil)
+        }
+        #expect(countCalls == 71)
+        _ = try countCache.evaluate(IRSlide(id: "slide-7", layout: "bullets"), hasImage: false, needsUsage: false) {
+            countCalls += 1
+            return .fits(usage: nil)
+        }
+        #expect(countCalls == 72)
+        #expect(countCache.count == 64)
+
+        // 2. Byte-cap LRU eviction: >262_144 bytes of distinct slides still keep recent slides warm.
+        let byteCache = AuthoredProbeCache()
+        var byteCalls = 0
+        for index in 0..<45 {
+            let slide = IRSlide(id: "big-\(index)", layout: "bullets", title: String(repeating: "x", count: 8_000))
+            _ = try byteCache.evaluate(slide, hasImage: false, needsUsage: false) {
+                byteCalls += 1
+                return .fits(usage: nil)
+            }
+        }
+        #expect(byteCalls == 45)
+        #expect(byteCache.count > 0 && byteCache.count <= 64 && byteCache.retainedBytes <= 262_144)
+        let latestBig = IRSlide(id: "big-44", layout: "bullets", title: String(repeating: "x", count: 8_000))
+        _ = try byteCache.evaluate(latestBig, hasImage: false, needsUsage: false) {
+            byteCalls += 1
+            return .fits(usage: nil)
+        }
+        #expect(byteCalls == 45)
+    }
 }
