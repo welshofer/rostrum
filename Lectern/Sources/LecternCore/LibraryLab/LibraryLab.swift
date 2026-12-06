@@ -99,10 +99,20 @@ public enum LibraryLab {
             checks.append(.init("Save and reopen", try reopened.serializedData() == data,
                                 "The saved document reopens and survives a no-edit round trip byte for byte."))
             checks += try draft.verify(reopened)
+            var reservedNames: Set<String> = [
+                "report.json", "previews", "extracted",
+                afterURL.lastPathComponent.lowercased()
+            ]
+            if let beforeName = beforeURL?.lastPathComponent.lowercased() {
+                reservedNames.insert(beforeName)
+            }
+            var seenExtraNames: Set<String> = []
             for (name, bytes) in draft.extraFiles.sorted(by: { $0.key < $1.key }) {
+                let normalized = name.lowercased()
                 guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"),
-                      name != afterURL.lastPathComponent, name != beforeURL?.lastPathComponent,
-                      name != "report.json", name != "previews", name != "extracted" else {
+                      !name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+                      !reservedNames.contains(normalized),
+                      seenExtraNames.insert(normalized).inserted else {
                     throw LibraryLabError.invalidArtifactName(name)
                 }
                 try Task.checkCancellation()
@@ -125,17 +135,39 @@ public enum LibraryLab {
                 findings.append(.init(stage: "Inspection", slideNumber: nil, code: "inspection", message: message,
                                       partURI: nil, shapeID: nil, path: nil))
             }
-            for slide in inspection.slides where slide.hasNotesPage {
+            let notesSlides = inspection.slides.filter(\.hasNotesPage)
+            if !notesSlides.isEmpty {
                 try Task.checkCancellation()
-                do {
-                    let notes = try DeckInspector.inspectNotesPage(deckAt: afterURL, slideNumber: slide.number)
-                    try notes.svg.write(to: previews.appendingPathComponent(String(format: "notes-%02d.svg", slide.number)),
-                                        atomically: true, encoding: .utf8)
-                    findings += self.findings(from: notes.diagnostics, stage: "Notes preview")
-                } catch is CancellationError { throw CancellationError() }
-                catch {
-                    findings.append(.init(stage: "Notes preview", slideNumber: slide.number, code: "renderFailure",
-                                          message: String(describing: error), partURI: nil, shapeID: nil, path: nil))
+                _ = reopened.registerEmbeddedFonts()
+                let fontSession = InstalledFonts.Session()
+                reopened.fonts.previewFallbackFamily = "Arial"
+                reopened.fonts.previewSymbolFallbackFamilies = DeckPreviews.symbolFallbackFamilies
+                var registeredFamilies: Set<String> = []
+                for slide in notesSlides {
+                    try Task.checkCancellation()
+                    do {
+                        guard slide.number > 0, slide.number <= reopened.slides.count else {
+                            throw DeckInspectionError.cannotOpen("Slide \(slide.number) does not exist.")
+                        }
+                        let targetSlide = try reopened.slides.slide(at: slide.number - 1)
+                        let families = try DeckInspector.notesFontFamilies(for: targetSlide, in: reopened)
+                            + ["Arial"] + DeckPreviews.symbolFallbackFamilies
+                        let unregistered = families.filter { registeredFamilies.insert($0).inserted }
+                        if !unregistered.isEmpty {
+                            _ = fontSession.register(in: reopened, families: unregistered)
+                        }
+                        try Task.checkCancellation()
+                        let rendered = try reopened.renderNotesSVGReportingProblems(slideAt: slide.number - 1, pixelWidth: 960)
+                        try Task.checkCancellation()
+                        let diagnostics = SlidePreviewDiagnostics(slideNumber: slide.number, problems: rendered.problems)
+                        try rendered.svg.write(to: previews.appendingPathComponent(String(format: "notes-%02d.svg", slide.number)),
+                                               atomically: true, encoding: .utf8)
+                        findings += self.findings(from: diagnostics, stage: "Notes preview")
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        findings.append(.init(stage: "Notes preview", slideNumber: slide.number, code: "renderFailure",
+                                              message: String(describing: error), partURI: nil, shapeID: nil, path: nil))
+                    }
                 }
             }
             let export = try DeckExporter.export(deckAt: afterURL, into: directory.appendingPathComponent("extracted"))
@@ -175,8 +207,10 @@ public enum LibraryLab {
     }
 
     static func validate(_ options: LibraryLabOptions) throws {
-        guard !options.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, options.text.count <= 240 else {
-            throw LibraryLabError.invalidOptions("Enter between 1 and 240 characters of sample text.")
+        guard !options.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              options.text.count <= 240,
+              !options.text.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            throw LibraryLabError.invalidOptions("Enter between 1 and 240 single-line characters of sample text.")
         }
         guard options.accentHex.utf8.count == 6,
               options.accentHex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
