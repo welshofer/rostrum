@@ -1852,6 +1852,49 @@ import Rostrum
         #expect(convertedBand.body?.bullets?.map(\.text) == ["Band 1", "Band 2"])
     }
 
+    @Test func priceTableClampsNegativeInputsAndNegativeCosts() throws {
+        // Negative token counts clamp to 0 individually and never produce negative costs
+        // or offset positive tokens on the other side.
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: -1_000_000, outputTokens: -1_000_000)
+        ) == Decimal(0))
+        #expect(PriceTable.cost(
+            model: "claude-sonnet-5",
+            usage: Usage(inputTokens: -500_000, outputTokens: 1_000_000)
+        ) == Decimal(15))
+
+        // Negative groundingChars / promptChars clamp to 0 individually so pre-flight
+        // estimates never go negative or subtract from the other non-negative input.
+        let baseline = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 0, promptChars: 0, qualityPass: false
+        ))
+        let negativeBoth = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: -100_000, promptChars: -100_000, qualityPass: false
+        ))
+        #expect(negativeBoth == baseline)
+        #expect(negativeBoth > 0)
+
+        let promptOnly = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: 0, promptChars: 40_000, qualityPass: false
+        ))
+        let negativeGroundingWithPrompt = try #require(PriceTable.estimate(
+            model: "claude-sonnet-5", slideCount: 1, groundingChars: -100_000, promptChars: 40_000, qualityPass: false
+        ))
+        #expect(negativeGroundingWithPrompt == promptOnly)
+
+        // Formatting clamps negative and NaN costs to "$0.00" while keeping positive formatting intact.
+        #expect(PriceTable.formatted(Decimal(-5)) == "$0.00")
+        #expect(PriceTable.formatted(Decimal(-1) / 1000) == "$0.00")
+        #expect(PriceTable.formatted(Decimal.nan) == "$0.00")
+        #expect(PriceTable.formatted(Decimal(1) / 1000) == "<$0.01")
+        #expect(PriceTable.formatted(Decimal(42) / 100) == "$0.42")
+
+        // Unpriced reasoning models continue to return nil.
+        #expect(PriceTable.estimate(model: "o3-reasoning-unpriced", slideCount: 5, groundingChars: -100) == nil)
+        #expect(PriceTable.cost(model: "o3-reasoning-unpriced", usage: Usage(inputTokens: -10, outputTokens: -10)) == nil)
+    }
+
 }
 
 /// Thread-safe event recorder for the async pipeline.
