@@ -454,4 +454,90 @@ import Testing
             )
         }
     }
+
+    @Test func planningAndTablePaginationPropagateCancellationError() async throws {
+        // 1. validateObject throwing CancellationError must propagate CancellationError,
+        //    not be swallowed into LayoutError.cannotFit.
+        let deck = try Presentation()
+        let layout = try #require(deck.layout(type: "obj"))
+        let engine = TemplateLayoutEngine(presentation: deck, measure: { _ in 10 })
+        #expect(throws: CancellationError.self) {
+            _ = try engine.plan(
+                title: "Cancelled object",
+                columns: [],
+                preferredTypes: ["obj"],
+                object: "chart",
+                layoutURI: layout.part.uri.value,
+                validateObject: { _, _ in throw CancellationError() }
+            )
+        }
+
+        // 2. Cancelled Task calling TemplateLayoutEngine.plan must throw CancellationError.
+        let planTask = Task<Void, Error> {
+            let d = try Presentation()
+            let e = TemplateLayoutEngine(presentation: d, measure: { _ in 10 })
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try e.plan(title: "Cancelled", columns: [[LayoutParagraph("Body")]], preferredTypes: ["obj"])
+        }
+        await #expect(throws: CancellationError.self) { try await planTask.value }
+
+        // 3. Cancelled Task calling planTablePages (estimated and measured column sizing) must throw CancellationError.
+        for sizing in [TableColumnSizing.estimated, .measured()] {
+            let pagesTask = Task<Void, Error> {
+                let d = try Presentation()
+                let e = TemplateLayoutEngine(presentation: d, measure: { _ in 10 })
+                let table = TemplateTableContent(
+                    rows: [["Col A", "Col B"], ["Row 1", "Longer detail text for column sizing"]],
+                    columnSizing: sizing
+                )
+                withUnsafeCurrentTask { $0?.cancel() }
+                _ = try e.planTablePages(title: "Cancelled table", table: table)
+            }
+            await #expect(throws: CancellationError.self) { try await pagesTask.value }
+        }
+
+        // 4. Cancelled Task calling TableLayoutEngine.plan must throw CancellationError.
+        let tableTask = Task<Void, Error> {
+            let d = try Presentation()
+            let slide = try d.slides[0]
+            let table = try slide.shapes.addTable(
+                rows: 2, columns: 2,
+                frame: Rect(x: .inches(1), y: .inches(1), width: .inches(8), height: .inches(3))
+            )
+            table.setContents([["A", "B"], ["1", "2"]])
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try TableLayoutEngine(presentation: d).plan(table)
+        }
+        await #expect(throws: CancellationError.self) { try await tableTask.value }
+
+        // 5. Mid-search cancellation inside TableColumnOptimizer propagates CancellationError cleanly
+        //    rather than being caught by TemplateLayoutEngine.plan or planTablePages.
+        let midPlanTask = Task<Void, Error> {
+            let d = try Presentation()
+            let e = TemplateLayoutEngine(presentation: d)
+            let rows = [["Header A", "Header B", "Header C"]] + (1...8).map {
+                ["Item \($0)", "Medium description text \($0) that triggers width transfers", "Short \($0)"]
+            }
+            let table = TemplateTableContent(rows: rows, columnSizing: .measured())
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try e.plan(title: "Measured table", columns: [], preferredTypes: ["obj"], object: "tbl", table: table)
+        }
+        await #expect(throws: CancellationError.self) { try await midPlanTask.value }
+
+        // 6. Mid-operation cancellation triggered inside planTablePages's per-layout `do/catch`
+        //    must rethrow CancellationError instead of swallowing it into `failures`.
+        let midPaginateTask = Task<Void, Error> {
+            let d = try Presentation()
+            let e = TemplateLayoutEngine(presentation: d, measure: { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return 10
+            })
+            let table = TemplateTableContent(
+                rows: [["Col A", "Col B"], ["Row 1", "Detail text"]],
+                columnSizing: .measured()
+            )
+            _ = try e.planTablePages(title: "Mid-cancelled table", table: table)
+        }
+        await #expect(throws: CancellationError.self) { try await midPaginateTask.value }
+    }
 }

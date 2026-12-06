@@ -30,6 +30,7 @@ extension TemplateLayoutEngine {
     public func planTablePages(title: String, table: TemplateTableContent,
                                caption: String = "", preferredTypes: [String] = ["obj"],
                                masterURI: String? = nil, layoutURI: String? = nil) throws -> TemplateTablePaginationPlan {
+        try Task.checkCancellation()
         _ = try table.widths(for: presentation.bounds.width)
         let groups = try TableRowGroups(merges: table.merges, headerRowCount: table.headerRowCount)
         let headerRows = Array(0..<table.headerRowCount)
@@ -42,6 +43,7 @@ extension TemplateLayoutEngine {
         for layout in presentation.allLayouts where
             (masterURI == nil || layout.master?.part.uri.value == masterURI)
                 && (layoutURI == nil || layout.part.uri.value == layoutURI) {
+            try Task.checkCancellation()
             do {
                 let base = try plan(title: title, columns: [], preferredTypes: preferredTypes,
                     object: "tbl", objectCaption: caption, minimumObjectHeight: 0,
@@ -100,7 +102,8 @@ extension TemplateLayoutEngine {
                     best = TemplateTablePaginationPlan(pages: pages, title: title, caption: caption, content: table)
                     bestScore = base.score.penalty
                 }
-            } catch { if failures.count < 4 { failures.append("\(layout.name): \(error)") } }
+            } catch is CancellationError { throw CancellationError() }
+            catch { if failures.count < 4 { failures.append("\(layout.name): \(error)") } }
         }
         guard let best else { throw LayoutError.cannotFit("No template layout can paginate the table. " + failures.joined(separator: "; ")) }
         return best
@@ -110,6 +113,7 @@ extension TemplateLayoutEngine {
     /// any slides. Changed page boundaries or geometry require a new plan.
     /// Writes the repeated title, native table and caption on each returned page.
     public func composeTablePages(_ plan: TemplateTablePaginationPlan) throws -> [Slide] {
+        try Task.checkCancellation()
         guard let first = plan.pages.first else { throw LayoutError.cannotFit("The table plan has no pages.") }
         let current = try planTablePages(title: plan.title, table: plan.content, caption: plan.caption,
             layoutURI: first.slide.layout.part.uri.value)

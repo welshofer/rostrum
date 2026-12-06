@@ -119,6 +119,7 @@ public final class TableLayoutEngine {
     func plan(_ table: Table, columnWidths: [EMU]?, minimumRowHeight: EMU,
               maximumHeight: EMU? = nil, theme: Theme?, pagination: Bool,
               reuse: TableColumnMeasurements? = nil) throws -> TableLayoutPlan {
+        try Task.checkCancellation()
         let theme = theme ?? table.layoutTheme(fallback: presentation.theme)
         var source = try reuse?.source ?? TableLayoutSource(table: table, theme: theme)
         defer { reuse?.source = source }
@@ -153,7 +154,9 @@ public final class TableLayoutEngine {
         let hasSpans = !source.merges.isEmpty
         let hasRowSpans = source.merges.contains { $0.rowSpan > 1 }
         var rotatedCells = Set<Int>()
-        for row in 0..<source.rowCount { for column in widths.indices {
+        for row in 0..<source.rowCount {
+            try Task.checkCancellation()
+            for column in widths.indices {
             if let cached = cachedColumns?[column] {
                 let cell = cached.cells[row]
                 if !hasRowSpans || cell.rowSpan == 1 { heights[row] = max(heights[row], cell.requiredHeight) }

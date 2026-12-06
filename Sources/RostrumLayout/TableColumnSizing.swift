@@ -51,6 +51,7 @@ final class TableColumnOptimizer {
     }
 
     func plan(initial: [EMU], constraints: [TableColumnConstraint]) throws -> TableLayoutPlan {
+        try Task.checkCancellation()
         let bounds = try Bounds(initial: initial, constraints: constraints)
         let seed = bounds.project(initial)
         let engine = TableLayoutEngine(presentation: presentation)
@@ -63,6 +64,7 @@ final class TableColumnOptimizer {
         var bestScore = score(best, bounds: bounds, groups: groups)
         var tried: Set<[EMU]> = [seed], evaluated = 1, exhausted = false
         func evaluate(_ widths: [EMU]) throws {
+            try Task.checkCancellation()
             guard !tried.contains(widths) else { return }
             guard evaluated < 24, reuse.missingCells(for: widths) <= 32_768 - (reuse.measuredCells - initialVisits) else {
                 exhausted = true; return
@@ -100,6 +102,7 @@ final class TableColumnOptimizer {
         // Rank movable donors by spare measured width and movable receivers by
         // invalid-cell count first, then wrapping height.
         for fraction in [0.08, 0.04, 0.02] where evaluated < 24 {
+            try Task.checkCancellation()
             let base = best.columnWidths
             var pressure = [Double](repeating: 0, count: base.count)
             var invalid = [Int](repeating: 0, count: base.count)
@@ -125,6 +128,7 @@ final class TableColumnOptimizer {
                 return pressure[$0] == pressure[$1] ? $0 < $1 : pressure[$0] > pressure[$1]
             }.prefix(4)
             for donor in donors { for receiver in receivers where donor != receiver && evaluated < 24 {
+                try Task.checkCancellation()
                 let amount = min(bounds.total * fraction, best.columnWidths[donor] - bounds.minimum[donor],
                     bounds.maximum[receiver] - best.columnWidths[receiver])
                 guard amount > .zero else { continue }
