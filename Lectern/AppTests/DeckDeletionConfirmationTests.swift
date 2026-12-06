@@ -65,6 +65,29 @@ import LecternCore
         #expect(FileManager.default.fileExists(atPath: deck.url.path))
     }
 
+    @MainActor
+    @Test func confirmingMissingDeckSetsDeleteProblemAndValidDeleteClearsIt() throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let app = context.app
+        let missing = DeckFile(
+            url: context.libraryDirectory.appendingPathComponent("missing-\(UUID().uuidString).pptx"),
+            name: "missing",
+            modified: Date(),
+            byteCount: 0)
+
+        let clearedMissing = DeckDeletionRequest.confirming(missing, in: app)
+        #expect(clearedMissing == nil)
+        #expect(app.deleteProblem != nil)
+
+        let existing = try makeFixtureDeck(in: context.libraryDirectory)
+        defer { try? FileManager.default.removeItem(at: existing.url) }
+        let clearedExisting = DeckDeletionRequest.confirming(existing, in: app)
+        #expect(clearedExisting == nil)
+        #expect(app.deleteProblem == nil)
+        #expect(!FileManager.default.fileExists(atPath: existing.url.path))
+    }
+
     private func makeFixtureDeck(in directory: URL) throws -> DeckFile {
         let url = directory
             .appendingPathComponent("deck-deletion-\(UUID().uuidString).pptx")
