@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import zipfile
+import zlib
 
 
 # Escape the word list so the scanner's own source does not trigger itself.
@@ -47,7 +48,18 @@ RULES = {
     ),
 }
 ARCHIVE_TEXT_SUFFIXES = {".xml", ".rels", ".txt", ".json", ".md", ".svg", ".csv", ".html"}
+ARCHIVE_SUFFIXES = {".zip", ".pptx", ".potx", ".docx", ".xlsx"}
+ARCHIVE_BINARY_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".ico", ".heic", ".avif",
+    ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac",
+    ".mp4", ".mov", ".m4v", ".webm", ".avi",
+    ".ttf", ".otf", ".woff", ".woff2", ".ttc", ".eot",
+    ".emf", ".wmf", ".pdf", ".bin", ".icns",
+}
 MAX_ARCHIVE_DEPTH = 3
+MAX_MEMBER_BYTES = 32 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+ARCHIVE_CHUNK_BYTES = 64 * 1024
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -74,33 +86,78 @@ def audit(root: Path, include_untracked: bool) -> dict:
                     "line": content.count("\n", 0, match.start()) + 1,
                 })
 
-    def inspect_archive(name: str, data: bytes, depth: int = 1) -> None:
+    def inspect_archive(name: str, data: bytes, depth: int = 1, budget: list[int] | None = None) -> None:
         counts["archives"] += 1
+        if budget is None:
+            budget = [MAX_ARCHIVE_BYTES]
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 for member in archive.infolist():
                     if member.is_dir():
                         continue
                     suffix = Path(member.filename).suffix.lower()
-                    if suffix not in ARCHIVE_TEXT_SUFFIXES | {".zip", ".pptx", ".potx", ".docx", ".xlsx"}:
+                    if suffix in ARCHIVE_BINARY_SUFFIXES:
+                        counts["archive_binary_members"] += 1
                         continue
                     member_name = f"{name}!{member.filename}"
-                    if member.file_size > 32 * 1024 * 1024:
+                    if member.file_size > MAX_MEMBER_BYTES:
                         limitations.append({"path": member_name, "reason": "archive member exceeds 32 MiB"})
                         continue
-                    member_data = archive.read(member)
-                    if suffix in ARCHIVE_TEXT_SUFFIXES:
+                    if budget[0] <= 0:
+                        limitations.append({"path": name, "reason": "archive exceeds 128 MiB uncompressed limit"})
+                        break
+                    chunks = []
+                    read_bytes = 0
+                    exceeded = None
+                    try:
+                        with archive.open(member, "r") as stream:
+                            while True:
+                                chunk = stream.read(ARCHIVE_CHUNK_BYTES)
+                                if not chunk:
+                                    break
+                                read_bytes += len(chunk)
+                                if read_bytes > MAX_MEMBER_BYTES:
+                                    exceeded = "archive member exceeds 32 MiB"
+                                    break
+                                budget[0] -= len(chunk)
+                                if budget[0] < 0:
+                                    exceeded = "archive exceeds 128 MiB uncompressed limit"
+                                    break
+                                chunks.append(chunk)
+                    except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, EOFError):
+                        limitations.append({"path": member_name, "reason": "archive member could not be read"})
+                        continue
+                    if exceeded:
+                        limitations.append({
+                            "path": member_name if exceeded == "archive member exceeds 32 MiB" else name,
+                            "reason": exceeded,
+                        })
+                        if budget[0] < 0:
+                            break
+                        continue
+                    member_data = b"".join(chunks)
+                    if suffix in ARCHIVE_SUFFIXES:
+                        if depth < MAX_ARCHIVE_DEPTH:
+                            inspect_archive(member_name, member_data, depth + 1, budget)
+                        else:
+                            limitations.append({"path": member_name, "reason": "nested archive depth limit"})
+                    else:
                         try:
                             decoded = member_data.decode("utf-8-sig")
                         except UnicodeDecodeError:
-                            limitations.append({"path": member_name, "reason": "archive text is not UTF-8"})
+                            if suffix in ARCHIVE_TEXT_SUFFIXES:
+                                limitations.append({"path": member_name, "reason": "archive text is not UTF-8"})
+                            else:
+                                counts["archive_binary_members"] += 1
                         else:
-                            inspect_text(member_name, decoded, "archive_text_members")
-                    elif depth < MAX_ARCHIVE_DEPTH:
-                        inspect_archive(member_name, member_data, depth + 1)
-                    else:
-                        limitations.append({"path": member_name, "reason": "nested archive depth limit"})
-        except (zipfile.BadZipFile, RuntimeError, OSError):
+                            if "\0" in decoded:
+                                if suffix in ARCHIVE_TEXT_SUFFIXES:
+                                    limitations.append({"path": member_name, "reason": "archive text contains NUL bytes"})
+                                else:
+                                    counts["archive_binary_members"] += 1
+                            else:
+                                inspect_text(member_name, decoded, "archive_text_members")
+        except (zipfile.BadZipFile, RuntimeError, OSError, zlib.error, EOFError):
             limitations.append({"path": name, "reason": "archive could not be read"})
 
     for name in paths:

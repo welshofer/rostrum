@@ -71,6 +71,82 @@ class PublicationAuditTests(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertEqual(report["limitations"], [{"path": "link.txt", "reason": "symlink not followed"}])
 
+    def test_archive_hidden_text_secrets_zlib_errors_and_spoofed_zip_bombs(self):
+        # 1. Secrets inside archived .env, .py, and extensionless id_rsa must be scanned.
+        token = "sk-proj-" + "syntheticArchiveSecret123456"
+        key_header = "-----BEGIN RSA " + "PRIVATE KEY-----\nfake\n"
+        with zipfile.ZipFile(self.root / "bundle.zip", "w") as archive:
+            archive.writestr(".env", f"API_KEY={token}\n")
+            archive.writestr("tools/helper.py", f'KEY = "{token}"\n')
+            archive.writestr("id_rsa", key_header)
+            archive.writestr("logo.png", b"\x89PNG\r\n\x1a\n" + token.encode())
+        self.git("add", "bundle.zip")
+        report = AUDIT.audit(self.root, False)
+        paths = {entry["path"] for entry in report["findings"]}
+        self.assertEqual(paths, {"bundle.zip!.env", "bundle.zip!tools/helper.py", "bundle.zip!id_rsa"})
+        self.assertNotIn(token, json.dumps(report))
+        self.assertEqual(report["limitations"], [])
+
+        # 2. Corrupt deflate stream raising zlib.error must be caught cleanly as a limitation.
+        corrupt_path = self.root / "corrupt.zip"
+        with zipfile.ZipFile(corrupt_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("notes.txt", "hello world " * 100)
+        raw = bytearray(corrupt_path.read_bytes())
+        # Corrupt the compressed payload right after the local file header + filename.
+        header_len = 30 + len(b"notes.txt")
+        for idx in range(header_len, min(header_len + 16, len(raw))):
+            raw[idx] ^= 0xFF
+        corrupt_path.write_bytes(bytes(raw))
+        self.git("add", "corrupt.zip")
+        corrupt_report = AUDIT.audit(self.root, False)
+        self.assertTrue(
+            any("corrupt.zip" in item["path"] for item in corrupt_report["limitations"]),
+            corrupt_report["limitations"],
+        )
+
+        # 3. Oversized member (both honest header and spoofed ZipInfo.file_size) must not OOM and must record limitations.
+        honest_bomb = self.root / "honest-bomb.zip"
+        with zipfile.ZipFile(honest_bomb, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("huge.txt", b"A" * (33 * 1024 * 1024))
+        self.git("add", "honest-bomb.zip")
+        honest_report = AUDIT.audit(self.root, False)
+        self.assertTrue(
+            any(item["path"] == "honest-bomb.zip!huge.txt" and "32 MiB" in item["reason"]
+                for item in honest_report["limitations"]),
+            honest_report["limitations"],
+        )
+
+        # Spoofed small ZipInfo.file_size must also be bounded cleanly without uncaught exceptions.
+        spoof_path = self.root / "spoofed-bomb.zip"
+        bomb_raw = bytearray(honest_bomb.read_bytes())
+        local_idx = bomb_raw.find(b"PK\x03\x04")
+        cd_idx = bomb_raw.find(b"PK\x01\x02")
+        self.assertGreaterEqual(local_idx, 0)
+        self.assertGreaterEqual(cd_idx, 0)
+        bomb_raw[local_idx + 22:local_idx + 26] = (10).to_bytes(4, "little")
+        bomb_raw[cd_idx + 24:cd_idx + 28] = (10).to_bytes(4, "little")
+        spoof_path.write_bytes(bytes(bomb_raw))
+        self.git("add", "spoofed-bomb.zip")
+        spoof_report = AUDIT.audit(self.root, False)
+        self.assertTrue(
+            any(item["path"] == "spoofed-bomb.zip!huge.txt" for item in spoof_report["limitations"]),
+            spoof_report["limitations"],
+        )
+
+        # 4. Cumulative per-archive decompression > 128 MiB must hit the streaming archive cap.
+        cumulative_path = self.root / "cumulative-bomb.zip"
+        chunk = b"B" * (28 * 1024 * 1024)
+        with zipfile.ZipFile(cumulative_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for index in range(5):
+                archive.writestr(f"part{index}.txt", chunk)
+        self.git("add", "cumulative-bomb.zip")
+        cumulative_report = AUDIT.audit(self.root, False)
+        self.assertTrue(
+            any(item["path"] == "cumulative-bomb.zip" and "128 MiB" in item["reason"]
+                for item in cumulative_report["limitations"]),
+            cumulative_report["limitations"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
