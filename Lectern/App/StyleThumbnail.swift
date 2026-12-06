@@ -24,65 +24,77 @@ struct StyleCard: View {
     let isFavorite: Bool
     var onSelect: () -> Void
     var onFavorite: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
+    private var cardAccessibilityLabel: String {
+        style.badge.isEmpty ? style.name : "\(style.name), \(style.badge)"
+    }
+
+    private var favoriteActionLabel: String {
+        isFavorite ? "Remove \(style.name) from favorites" : "Favorite \(style.name)"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack(alignment: .topTrailing) {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 10) {
                 ThumbImage(url: style.thumbnailURL, fallback: style.swatchColors)
                     .aspectRatio(16.0 / 9.0, contentMode: .fill)
                     .frame(maxWidth: .infinity)
                     .clipShape(.rect(cornerRadius: 12, style: .continuous))
 
-                Button(action: onFavorite) {
-                    Image(systemName: isFavorite ? "heart.fill" : "heart")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isFavorite ? .pink : .white)
-                        .padding(7)
-                        .background(.ultraThinMaterial, in: .circle)
-                }
-                .buttonStyle(.plain)
-                .padding(8)
-                #if os(macOS)
-                // Hover-reveal is a pointer affordance; on touch the heart must
-                // always be visible or favoriting is unreachable.
-                .opacity(isFavorite || hovering ? 1 : 0)
-                #endif
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(style.name).font(.headline).lineLimit(1)
-                    Spacer(minLength: 6)
-                    if !style.badge.isEmpty {
-                        Text(style.badge.uppercased())
-                            .font(.system(size: 9, weight: .semibold))
-                            .tracking(0.4)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .overlay(Capsule().strokeBorder(.quaternary))
-                            .fixedSize()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(style.name).font(.headline).lineLimit(1)
+                        Spacer(minLength: 6)
+                        if !style.badge.isEmpty {
+                            Text(style.badge.uppercased())
+                                .font(.system(size: 9, weight: .semibold))
+                                .tracking(0.4)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .overlay(Capsule().strokeBorder(.quaternary))
+                                .fixedSize()
+                        }
                     }
+                    SwatchRow(colors: style.swatchColors)
                 }
-                SwatchRow(colors: style.swatchColors)
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 2)
+            .padding(10)
+            .background(.regularMaterial, in: .rect(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2.5)
+            )
+            .contentShape(.rect(cornerRadius: 18))
         }
-        .padding(10)
-        .background(.regularMaterial, in: .rect(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2.5)
-        )
+        .buttonStyle(.plain)
+        .accessibilityLabel(cardAccessibilityLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAction(named: favoriteActionLabel) { onFavorite() }
+        .overlay(alignment: .topTrailing) {
+            Button(action: onFavorite) {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isFavorite ? .pink : .white)
+                    .padding(7)
+                    .background(.ultraThinMaterial, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(favoriteActionLabel)
+            .help(favoriteActionLabel)
+            .padding(18)
+            #if os(macOS)
+            // Hover-reveal is a pointer affordance; on touch the heart must
+            // always be visible or favoriting is unreachable.
+            .opacity(isFavorite || hovering ? 1 : 0)
+            #endif
+        }
         .shadow(color: .black.opacity(hovering ? 0.16 : 0), radius: 12, y: 6)
-        .scaleEffect(hovering ? 1.015 : 1)
-        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hovering)
+        .scaleEffect(hovering && !reduceMotion ? 1.015 : 1)
+        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: hovering)
         .onHover { hovering = $0 }
-        .contentShape(.rect(cornerRadius: 18))
-        .onTapGesture(perform: onSelect)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(style.name), \(style.badge)")
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
