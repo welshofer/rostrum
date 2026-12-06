@@ -19,6 +19,8 @@ def apple(script, *args, timeout=15):
 
 PROBE = '''on run argv
 set wanted to item 1 of argv
+set targetPath to item 2 of argv
+set targetURI to item 3 of argv
 tell application "System Events"
     if not (exists process "Microsoft PowerPoint") then return "WAIT"
     tell process "Microsoft PowerPoint"
@@ -26,22 +28,33 @@ tell application "System Events"
             set wn to name of w
             if wn contains wanted and wn contains "Repaired" then return "REPAIRED"
             if exists button "Repair" of w then return "REPAIR"
-            if role of w is "AXDialog" then return "DIALOG"
+            if role of w is "AXDialog" or subrole of w is "AXDialog" then
+                try
+                    if (value of attribute "AXDocument" of w) is targetURI then return "REJECTED-DIALOG"
+                end try
+                return "DIALOG"
+            end if
         end repeat
     end tell
 end tell
 tell application "Microsoft PowerPoint"
     repeat with p in presentations
-        if (name of p is wanted) or (name of p is wanted & ".pptx") then return "OPEN"
+        if ((name of p is wanted) or (name of p is wanted & ".pptx")) and ((full name of p as text) is targetPath) then
+            if not saved of p then return "UNSAVED-COPY"
+            return "OPEN"
+        end if
     end repeat
 end tell
 return "WAIT"
 end run'''
 
 CLOSE = '''on run argv
+set wanted to item 1 of argv
+set targetPath to item 2 of argv
 tell application "Microsoft PowerPoint"
     repeat with p in presentations
-        if (name of p is item 1 of argv) or (name of p is (item 1 of argv) & ".pptx") then
+        if ((name of p is wanted) or (name of p is wanted & ".pptx")) and ((full name of p as text) is targetPath) then
+            if not saved of p then return "UNSAVED-COPY"
             close p saving no
             return "CLOSED"
         end if
@@ -53,7 +66,7 @@ end run'''
 
 def classify(status):
     if status == 'OPEN': return 0
-    if status in ('REPAIR', 'REPAIRED'): return 2
+    if status in ('REPAIR', 'REPAIRED', 'REJECTED-DIALOG'): return 2
     if status in ('WAIT', 'TIMEOUT'): return 3
     return 4
 
@@ -62,33 +75,39 @@ def check(path, timeout=45):
     if sys.platform != 'darwin' or not Path('/Applications/Microsoft PowerPoint.app').exists():
         return {'status':'UNAVAILABLE', 'exitCode':4}
     # Do not open anything while an existing modal dialog belongs to the user.
-    before = apple(PROBE, '__rostrum_not_an_open_document__')
+    before = apple(PROBE, '__rostrum_not_an_open_document__', '', '')
     if before != 'WAIT':
         return {'status':'EXISTING-DIALOG', 'exitCode':4}
-    folder = Path(tempfile.mkdtemp(prefix='rostrum-office-'))
+    folder = Path(tempfile.mkdtemp(prefix='rostrum-office-')).resolve()
     own = folder / (folder.name + '.pptx')
-    shutil.copyfile(path, own)
-    subprocess.run(['open','-a','Microsoft PowerPoint',str(own)], check=True)
-    deadline = time.monotonic() + timeout
-    status, stable = 'TIMEOUT', 0
-    while time.monotonic() < deadline:
-        state = apple(PROBE, own.stem)
-        if state == 'OPEN':
-            stable += 1
-            # Give Office time to finish asynchronous validation after open.
-            if stable >= 3:
-                status = 'OPEN'; break
-        elif state != 'WAIT':
-            status = state; break
-        else: stable = 0
-        time.sleep(1)
-    code = classify(status)
-    if code == 0:
-        if apple(CLOSE, own.stem) != 'CLOSED':
-            raise RuntimeError('owned document could not be closed')
-        shutil.rmtree(folder)
-    return {'status':status, 'exitCode':code, 'input':str(path),
-            'retainedCopy':str(own) if code else None}
+    try:
+        shutil.copyfile(path, own)
+        subprocess.run(['open','-a','Microsoft PowerPoint',str(own)], check=True, timeout=15)
+        deadline = time.monotonic() + timeout
+        status, stable = 'TIMEOUT', 0
+        while time.monotonic() < deadline:
+            state = apple(PROBE, own.stem, str(own), own.as_uri())
+            if state == 'OPEN':
+                stable += 1
+                # Give Office time to finish asynchronous validation after open.
+                if stable >= 3:
+                    status = 'OPEN'; break
+            elif state != 'WAIT':
+                status = state; break
+            else: stable = 0
+            time.sleep(1)
+        code = classify(status)
+        if code == 0:
+            closed = apple(CLOSE, own.stem, str(own))
+            if closed != 'CLOSED':
+                return {'status': closed, 'exitCode': 4, 'input': str(path),
+                        'retainedCopy': str(own), 'error': 'owned document could not be closed'}
+            shutil.rmtree(folder)
+        return {'status':status, 'exitCode':code, 'input':str(path),
+                'retainedCopy':str(own) if code else None}
+    except Exception as error:
+        return {'status':'ERROR', 'exitCode':4, 'input':str(path),
+                'retainedCopy':str(own), 'error':str(error)}
 
 
 if __name__ == '__main__':

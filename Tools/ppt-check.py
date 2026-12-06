@@ -16,6 +16,7 @@ OBSERVE = r'''
 on run argv
     set targetPath to item 1 of argv
     set targetName to item 2 of argv
+    set targetURI to item 3 of argv
     set acceptedSamples to 0
     repeat 25 times
         delay 1
@@ -28,7 +29,7 @@ on run argv
                     -- with nested buttons, not the older top-level modal button.
                     if role of w is "AXDialog" or subrole of w is "AXDialog" then
                         try
-                            if (value of attribute "AXDocument" of w) is ("file://" & targetPath) then return "REJECTED-DIALOG"
+                            if (value of attribute "AXDocument" of w) is targetURI then return "REJECTED-DIALOG"
                         end try
                     end if
                     if windowName contains targetName or windowName is "" or windowName is "Microsoft PowerPoint" then
@@ -75,7 +76,7 @@ def main():
     source = args.file.expanduser().resolve()
     if not source.is_file() or source.suffix.lower() != ".pptx" or not zipfile.is_zipfile(source):
         parser.error("expected an existing .pptx ZIP file")
-    folder = Path(tempfile.mkdtemp(prefix="rostrum-ppt-check-"))
+    folder = Path(tempfile.mkdtemp(prefix="rostrum-ppt-check-")).resolve()
     target = folder / (folder.name + ".pptx")
     try:
         shutil.copy2(source, target)
@@ -83,7 +84,7 @@ def main():
                                 capture_output=True, text=True, timeout=15)
         if opened.returncode:
             raise RuntimeError("LaunchServices could not open the copy")
-        observed = subprocess.run(["osascript", "-", str(target), target.stem],
+        observed = subprocess.run(["osascript", "-", str(target), target.stem, target.as_uri()],
                                   input=OBSERVE, capture_output=True, text=True, timeout=90)
         if observed.returncode:
             raise RuntimeError("PowerPoint observation failed: " + observed.stderr.strip())

@@ -11,23 +11,34 @@ args = p.parse_args()
 folder = ROOT/'Tests/RostrumTests/Fixtures/Conformance'
 manifest = json.loads((folder/'manifest.json').read_text())
 errors = []
+pptx = None
 try:
-    import pptx
-    assert pptx.__version__ == '1.0.2', 'expected python-pptx 1.0.2'
+    import pptx as _pptx
+    if _pptx.__version__ != '1.0.2':
+        raise RuntimeError(f'expected python-pptx 1.0.2, found {_pptx.__version__}')
+    pptx = _pptx
 except Exception as e:
     errors.append(str(e))
 for fixture in manifest['fixtures']:
     path = folder/fixture['file']
+    if not path.is_file():
+        errors.append(f'{path.name}: fixture missing')
+        continue
     if hashlib.sha256(path.read_bytes()).hexdigest() != fixture['sha256']:
         errors.append(f'{path.name}: fixture hash mismatch')
-    try:
-        deck = pptx.Presentation(path)
-        table = deck.slides[0].shapes[0].table
-        assert table.cell(0,0).is_merge_origin
-        assert table.cell(0,0).span_height == 2 and table.cell(0,0).span_width == 2
-        assert [r.font.size.pt for r in table.cell(2,1).text_frame.paragraphs[0].runs] == [18,24,14]
-    except Exception as e:
-        errors.append(f'{path.name}: semantic failure: {e}')
+    if pptx is not None:
+        try:
+            deck = pptx.Presentation(path)
+            table = deck.slides[0].shapes[0].table
+            if not table.cell(0,0).is_merge_origin:
+                raise RuntimeError('cell (0,0) is not merge origin')
+            if not (table.cell(0,0).span_height == 2 and table.cell(0,0).span_width == 2):
+                raise RuntimeError('cell (0,0) span is not 2x2')
+            sizes = [r.font.size.pt for r in table.cell(2,1).text_frame.paragraphs[0].runs]
+            if sizes != [18,24,14]:
+                raise RuntimeError(f'unexpected run font sizes: {sizes}')
+        except Exception as e:
+            errors.append(f'{path.name}: semantic failure: {e}')
     if not args.semantic_only:
         for ref, suffix in [('powerPointReference', ''), ('notesPageReference', '-notes')]:
             if not fixture.get(ref):
