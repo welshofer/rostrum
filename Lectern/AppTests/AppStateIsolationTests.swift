@@ -84,6 +84,55 @@ import LecternCore
         #expect(await !probe.called)
     }
 
+    @Test func clearPDFAndReplacementIgnoreStaleExtractionAndGateGeneration() async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let app = context.app
+        let first = ControlledPDFExtractor()
+        let firstURL = context.libraryDirectory.appendingPathComponent("first.pdf")
+        let firstSource = PDFGrounding.Source(name: "first.pdf", text: "stale text", pageCount: 1, truncated: false)
+
+        let firstTask = Task {
+            await app.attachPDF(firstURL) { _ in await first.run() }
+        }
+        await first.waitUntilStarted()
+        #expect(app.groundingLoading)
+        #expect(!app.canGenerate)
+        app.phase = .compose
+        app.generate()
+        #expect(app.phase == .compose)
+
+        // Clearing while extraction is in flight resets groundingLoading immediately
+        // and prevents the stale extraction from repopulating grounding later.
+        app.clearPDF()
+        #expect(!app.groundingLoading)
+        #expect(app.grounding == nil)
+        await first.finish(firstSource)
+        await firstTask.value
+        #expect(await first.observedCancellation)
+        #expect(app.grounding == nil)
+        #expect(!app.groundingLoading)
+
+        // Replacing an in-flight extraction with a newer one keeps only the newer result.
+        let slow = ControlledPDFExtractor(), fast = ControlledPDFExtractor()
+        let slowSource = PDFGrounding.Source(name: "slow.pdf", text: "old", pageCount: 1, truncated: false)
+        let fastSource = PDFGrounding.Source(name: "fast.pdf", text: "fresh", pageCount: 2, truncated: false)
+        let slowTask = Task {
+            await app.attachPDF(context.libraryDirectory.appendingPathComponent("slow.pdf")) { _ in await slow.run() }
+        }
+        await slow.waitUntilStarted()
+        let fastTask = Task {
+            await app.attachPDF(context.libraryDirectory.appendingPathComponent("fast.pdf")) { _ in await fast.run() }
+        }
+        await fast.waitUntilStarted()
+        await fast.finish(fastSource)
+        await fastTask.value
+        await slow.finish(slowSource)
+        await slowTask.value
+        #expect(app.grounding == fastSource)
+        #expect(!app.groundingLoading)
+    }
+
     private func snapshot(_ defaults: UserDefaults, keys: [String]) -> NSDictionary {
         var values: [String: Any] = [:]
         for key in keys { values[key] = defaults.object(forKey: key) ?? NSNull() }
@@ -94,4 +143,31 @@ import LecternCore
 private actor InvocationProbe {
     private(set) var called = false
     func mark() { called = true }
+}
+
+private actor ControlledPDFExtractor {
+    private var continuation: CheckedContinuation<PDFGrounding.Source?, Never>?
+    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var started = false
+    private(set) var observedCancellation = false
+
+    func run() async -> PDFGrounding.Source? {
+        defer { observedCancellation = Task.isCancelled }
+        return await withCheckedContinuation { cont in
+            continuation = cont
+            started = true
+            for waiter in startedWaiters { waiter.resume() }
+            startedWaiters.removeAll()
+        }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startedWaiters.append($0) }
+    }
+
+    func finish(_ value: PDFGrounding.Source?) {
+        continuation?.resume(returning: value)
+        continuation = nil
+    }
 }

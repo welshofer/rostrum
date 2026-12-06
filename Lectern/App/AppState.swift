@@ -90,6 +90,8 @@ final class AppState {
     private(set) var grounding: PDFGrounding.Source?
     private(set) var groundingLoading = false
     private(set) var groundingError: String?
+    @ObservationIgnored private var groundingImportRevision = UUID()
+    @ObservationIgnored private var groundingTask: Task<PDFGrounding.Source?, Never>?
 
     // MARK: Library — the decks already on disk
     private(set) var library: [DeckFile] = []
@@ -670,10 +672,37 @@ final class AppState {
     // MARK: - PDF grounding
 
     func attachPDF(_ url: URL) async {
-        groundingLoading = true; groundingError = nil
-        let needsScope = url.startAccessingSecurityScopedResource()
-        defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
-        if let source = await PDFGrounding.extract(from: url) {
+        await attachPDF(url) { await PDFGrounding.extract(from: $0) }
+    }
+
+    func attachPDF(
+        _ url: URL,
+        extracting extract: @escaping @Sendable (URL) async -> PDFGrounding.Source?
+    ) async {
+        let revision = UUID()
+        groundingImportRevision = revision
+        groundingTask?.cancel()
+        groundingLoading = true
+        groundingError = nil
+
+        let worker = Task<PDFGrounding.Source?, Never> {
+            let needsScope = url.startAccessingSecurityScopedResource()
+            defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
+            return await extract(url)
+        }
+        groundingTask = worker
+        let source = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard groundingImportRevision == revision else { return }
+        groundingTask = nil
+        if Task.isCancelled || worker.isCancelled {
+            groundingLoading = false
+            return
+        }
+        if let source {
             grounding = source
         } else {
             groundingError = "No selectable text in that PDF (scans need OCR)."
@@ -681,12 +710,19 @@ final class AppState {
         groundingLoading = false
     }
 
-    func clearPDF() { grounding = nil; groundingError = nil }
+    func clearPDF() {
+        groundingImportRevision = UUID()
+        groundingTask?.cancel()
+        groundingTask = nil
+        grounding = nil
+        groundingError = nil
+        groundingLoading = false
+    }
 
     // MARK: - Generate
 
     var canGenerate: Bool {
-        !isTestSession && !keyStorageUnavailable && phase != .generating && !templateLoading && !templateSelection.isLoading && hasKey && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isTestSession && !keyStorageUnavailable && phase != .generating && !templateLoading && !templateSelection.isLoading && !groundingLoading && hasKey && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Where Settings lives on this platform, for user-facing hints.
@@ -697,7 +733,7 @@ final class AppState {
     #endif
 
     func generate() {
-        guard phase != .generating, !templateLoading && !templateSelection.isLoading else { return }
+        guard phase != .generating, !templateLoading && !templateSelection.isLoading, !groundingLoading else { return }
         guard !isTestSession else { phase = .failed(Self.testSessionAdvice); return }
         guard !keyStorageUnavailable else {
             lastFailure = .keyUnreadable
