@@ -45,9 +45,8 @@ extension TemplateLayoutEngine {
                 && (layoutURI == nil || layout.part.uri.value == layoutURI) {
             try Task.checkCancellation()
             do {
-                let base = try plan(title: title, columns: [], preferredTypes: preferredTypes,
-                    object: "tbl", objectCaption: caption, minimumObjectHeight: 0,
-                    layoutURI: layout.part.uri.value)
+                let base = try planLayouts([layout], title: title, columns: [], preferredTypes: preferredTypes,
+                    object: "tbl", objectCaption: caption, minimumObjectHeight: 0)
                 guard let frame = base.objectFrame else { continue }
                 let style = objectStyle(layout: layout, slot: base.objectSlot?.index)
                 let theme = layout.master?.theme ?? presentation.theme
@@ -119,9 +118,14 @@ extension TemplateLayoutEngine {
             layoutURI: first.slide.layout.part.uri.value)
         guard current.pages.count == plan.pages.count,
               zip(current.pages, plan.pages).allSatisfy({ a, b in
-                  a.bodyRows == b.bodyRows && a.headerRowCount == b.headerRowCount && a.slide.objectFrame == b.slide.objectFrame
+                  let aTitleFit = a.slide.textFits[a.slide.title.index]
+                  let bTitleFit = b.slide.textFits[b.slide.title.index]
+                  return a.bodyRows == b.bodyRows && a.headerRowCount == b.headerRowCount && a.slide.objectFrame == b.slide.objectFrame
                       && a.slide.captionFrame == b.slide.captionFrame
+                      && a.slide.title.index == b.slide.title.index
                       && a.slide.title.frame == b.slide.title.frame
+                      && aTitleFit?.frame == bTitleFit?.frame
+                      && aTitleFit?.fontScale == bTitleFit?.fontScale
                       && a.slide.tableLayout?.columnWidths == b.slide.tableLayout?.columnWidths
                       && a.slide.tableLayout?.rowHeights == b.slide.tableLayout?.rowHeights
               }) else { throw LayoutError.cannotFit("The table pagination geometry changed. Plan again before composing.") }

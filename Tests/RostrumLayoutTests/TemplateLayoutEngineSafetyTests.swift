@@ -570,4 +570,254 @@ import Testing
         }
         await #expect(throws: CancellationError.self) { try await midPaginateTask.value }
     }
+
+    @Test func tableWidthsEnforceOneEMUFloorForExtremeWeights() throws {
+        let twoColExtreme = TemplateTableContent(
+            rows: [["A", "B"], ["1", "2"]],
+            columnWeights: [1.0, 1e12],
+            columnSizing: .measured()
+        )
+        let eightInches = EMU.inches(8)
+        let widthsA = try twoColExtreme.widths(for: eightInches)
+        #expect(widthsA.count == 2)
+        #expect(widthsA.allSatisfy { $0.rawValue >= 1 })
+        #expect(widthsA.reduce(.zero, +) == eightInches)
+
+        let reversedExtreme = TemplateTableContent(
+            rows: [["A", "B"], ["1", "2"]],
+            columnWeights: [1e12, 1.0],
+            columnSizing: .measured()
+        )
+        let widthsB = try reversedExtreme.widths(for: eightInches)
+        #expect(widthsB.count == 2)
+        #expect(widthsB.allSatisfy { $0.rawValue >= 1 })
+        #expect(widthsB.reduce(.zero, +) == eightInches)
+
+        let threeColExtreme = TemplateTableContent(
+            rows: [["A", "B", "C"], ["1", "2", "3"]],
+            columnWeights: [1.0, 1e12, 1.0],
+            columnSizing: .measured()
+        )
+        let widthsC = try threeColExtreme.widths(for: eightInches)
+        #expect(widthsC.count == 3)
+        #expect(widthsC.allSatisfy { $0.rawValue >= 1 })
+        #expect(widthsC.reduce(.zero, +) == eightInches)
+
+        // Exact boundary: 2 EMU across 2 columns gives [1 EMU, 1 EMU]; narrower throws LayoutError.
+        #expect(try twoColExtreme.widths(for: EMU(2)) == [EMU(1), EMU(1)])
+        #expect(throws: LayoutError.self) { _ = try twoColExtreme.widths(for: EMU(1)) }
+        #expect(throws: LayoutError.self) { _ = try twoColExtreme.widths(for: .zero) }
+
+        // Feasible .measured() planning must succeed even starting from extreme positive weights.
+        let deck = try Presentation()
+        let engine = TemplateLayoutEngine(presentation: deck)
+        let plan = try engine.plan(
+            title: "Extreme Weights",
+            columns: [],
+            preferredTypes: ["obj"],
+            object: "tbl",
+            table: twoColExtreme
+        )
+        let layout = try #require(plan.tableLayout)
+        #expect(layout.fits)
+        #expect(layout.columnWidths.allSatisfy { $0.rawValue >= 1 })
+    }
+
+    @Test func composeTablePagesRejectsStaleFittedTitleScaleOrFrame() throws {
+        // 1. Mutating title font size so fitted `fontScale` changes (while raw layout `title.frame`
+        //    and table geometry stay identical) must be rejected by `composeTablePages`.
+        let scaleDeck = try Presentation()
+        let scaleLayout = try #require(scaleDeck.layout(type: "obj"))
+        let scaleTitle = try #require(
+            scaleLayout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first { shape in
+                    shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "type"] == "title"
+                }
+        )
+        let scaleTxBody = try #require(scaleTitle.firstChild(named: "p:txBody"))
+        func setTitleStyle(txBody: XML.Element, autofit: String, sz: String) {
+            txBody.removeChildren(named: "a:bodyPr")
+            txBody.children.insert(.element(XML.Element("a:bodyPr", children: [
+                .element(XML.Element(autofit)),
+            ])), at: 0)
+            txBody.removeChildren(named: "a:lstStyle")
+            txBody.children.insert(.element(XML.Element("a:lstStyle", children: [
+                .element(XML.Element("a:lvl1pPr", children: [
+                    .element(XML.Element("a:defRPr", attributes: [("sz", sz)])),
+                ])),
+            ])), at: 1)
+        }
+        setTitleStyle(txBody: scaleTxBody, autofit: "a:normAutofit", sz: "2000")
+        scaleLayout.part.markDirty()
+
+        let table = TemplateTableContent(rows: [["Metric", "Value"], ["Latency", "12ms"]])
+        let longTitle = "Quarterly Platform Reliability and Throughput Performance Summary Across Regions"
+        let scaleEngine = TemplateLayoutEngine(presentation: scaleDeck)
+        let scalePlan = try scaleEngine.planTablePages(
+            title: longTitle,
+            table: table,
+            layoutURI: scaleLayout.part.uri.value
+        )
+        let titleIdx = try #require(scalePlan.pages.first?.slide.title.index)
+        let beforeFit = try #require(scalePlan.pages.first?.slide.textFits[titleIdx])
+        #expect(beforeFit.fontScale == 1.0)
+
+        // Increase title size so normAutofit shrinks fontScale while raw title.frame stays identical.
+        setTitleStyle(txBody: scaleTxBody, autofit: "a:normAutofit", sz: "3600")
+        scaleLayout.part.markDirty()
+        let replannedScale = try scaleEngine.planTablePages(
+            title: longTitle,
+            table: table,
+            layoutURI: scaleLayout.part.uri.value
+        )
+        let afterFit = try #require(replannedScale.pages.first?.slide.textFits[titleIdx])
+        #expect(afterFit.fontScale < beforeFit.fontScale)
+        #expect(replannedScale.pages.first?.slide.title.frame == scalePlan.pages.first?.slide.title.frame)
+
+        let initialCount = scaleDeck.slides.count
+        do {
+            _ = try scaleEngine.composeTablePages(scalePlan)
+            Issue.record("Expected composeTablePages to reject stale title fontScale")
+        } catch let error as LayoutError {
+            #expect(error.description.contains("geometry changed"))
+        }
+        #expect(scaleDeck.slides.count == initialCount)
+
+        // 2. Mutating title font size without autofit so `titleFit` expands the fitted `frame`
+        //    into the wider content span (while raw layout `title.frame` and `fontScale` stay identical) must also fail.
+        let frameDeck = try Presentation()
+        let frameLayout = try #require(frameDeck.layout(type: "obj"))
+        let frameTitle = try #require(
+            frameLayout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first { shape in
+                    shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "type"] == "title"
+                }
+        )
+        let frameTxBody = try #require(frameTitle.firstChild(named: "p:txBody"))
+        frameTitle.firstChild(named: "p:spPr")?.removeChildren(named: "a:xfrm")
+        frameTitle.firstChild(named: "p:spPr")?.appendElement(XML.Element("a:xfrm", children: [
+            .element(XML.Element("a:off", attributes: [("x", String(EMU.points(40).rawValue)), ("y", String(EMU.points(20).rawValue))])),
+            .element(XML.Element("a:ext", attributes: [("cx", String(EMU.points(180).rawValue)), ("cy", String(EMU.points(42).rawValue))])),
+        ]))
+        setTitleStyle(txBody: frameTxBody, autofit: "a:noAutofit", sz: "1200")
+        frameLayout.part.markDirty()
+
+        let frameEngine = TemplateLayoutEngine(presentation: frameDeck)
+        let mediumTitle = String(repeating: "W ", count: 14)
+        let framePlan = try frameEngine.planTablePages(
+            title: mediumTitle,
+            table: table,
+            layoutURI: frameLayout.part.uri.value
+        )
+        let frameTitleIdx = try #require(framePlan.pages.first?.slide.title.index)
+        let beforeFrameFit = try #require(framePlan.pages.first?.slide.textFits[frameTitleIdx])
+        #expect(beforeFrameFit.frame.width == .points(180))
+        #expect(beforeFrameFit.fontScale == 1.0)
+
+        // Increase font size so narrow 180x42pt frame wraps to 2 lines (>42pt) and textFit vertically expands fitted frame.height at fontScale == 1.0.
+        setTitleStyle(txBody: frameTxBody, autofit: "a:noAutofit", sz: "2400")
+        frameLayout.part.markDirty()
+        let replannedFrame = try frameEngine.planTablePages(
+            title: mediumTitle,
+            table: table,
+            layoutURI: frameLayout.part.uri.value
+        )
+        let afterFrameFit = try #require(replannedFrame.pages.first?.slide.textFits[frameTitleIdx])
+        #expect(afterFrameFit.frame.height > beforeFrameFit.frame.height)
+        #expect(afterFrameFit.fontScale == beforeFrameFit.fontScale)
+        #expect(replannedFrame.pages.first?.slide.title.frame == framePlan.pages.first?.slide.title.frame)
+
+        let frameInitialCount = frameDeck.slides.count
+        do {
+            _ = try frameEngine.composeTablePages(framePlan)
+            Issue.record("Expected composeTablePages to reject stale expanded title frame")
+        } catch let error as LayoutError {
+            #expect(error.description.contains("geometry changed"))
+        }
+        #expect(frameDeck.slides.count == frameInitialCount)
+    }
+
+    @Test func layoutPlanningPreservesDeterministicRankingAndTablePaginationAcrossManyLayouts() throws {
+        // Clone multiple "obj" layouts with varying content widths (narrow, equal-width tie, wide)
+        // on the first master to verify Schwartzian precomputation and single-layout planTablePages
+        // preserve exact ranking, area tie-breaking, package-offset order, and table pagination selection.
+        let deck = try Presentation()
+        let baseObj = try #require(deck.layout(type: "obj"))
+        let master = try #require(deck.slideMasters.first)
+        let masterDOM = try master.part.dom()
+        let sldLayoutIdLst = try #require(masterDOM.firstChild(named: "p:sldLayoutIdLst"))
+        let existingIds = sldLayoutIdLst.children(named: "p:sldLayoutId").compactMap { $0[attribute: "id"].flatMap(UInt32.init) }
+        var nextLayoutId = (existingIds.max() ?? 2_147_483_648) + 1
+        var nextLayoutNum = deck.allLayouts.count + 1
+
+        func addObjVariant(name: String, bodyWidthPt: Double, bodyHeightPt: Double) throws -> String {
+            let uri = PackURI("/ppt/slideLayouts/slideLayout\(nextLayoutNum).xml")
+            nextLayoutNum += 1
+            let copy = try baseObj.part.dom().deepCopy()
+            copy.firstChild(named: "p:cSld")?[attribute: "name"] = name
+            if let objShape = copy.firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
+                .children(named: "p:sp").first(where: {
+                    $0.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "idx"] == "1"
+                }) {
+                objShape.firstChild(named: "p:spPr")?.removeChildren(named: "a:xfrm")
+                objShape.firstChild(named: "p:spPr")?.appendElement(XML.Element("a:xfrm", children: [
+                    .element(XML.Element("a:off", attributes: [("x", String(EMU.points(40).rawValue)), ("y", String(EMU.points(120).rawValue))])),
+                    .element(XML.Element("a:ext", attributes: [
+                        ("cx", String(EMU.points(bodyWidthPt).rawValue)),
+                        ("cy", String(EMU.points(bodyHeightPt).rawValue)),
+                    ])),
+                ]))
+            }
+            let part = deck.package.addPart(uri: uri, contentType: ContentType.slideLayout, blob: Data(copy.serialized().utf8))
+            part.rels.add(type: RelType.slideMaster, target: uri.relativeReference(to: master.part.uri))
+            let rId = master.part.rels.add(type: RelType.slideLayout, target: master.part.uri.relativeReference(to: uri))
+            sldLayoutIdLst.appendElement(XML.Element("p:sldLayoutId", attributes: [("id", String(nextLayoutId)), ("r:id", rId)]))
+            nextLayoutId += 1
+            master.part.markDirty()
+            return uri.value
+        }
+
+        // Add narrow layouts, two equal-largest-area layouts (to test package-offset tie-break), and filler layouts.
+        _ = try addObjVariant(name: "Narrow Obj A", bodyWidthPt: 300, bodyHeightPt: 250)
+        _ = try addObjVariant(name: "Narrow Obj B", bodyWidthPt: 400, bodyHeightPt: 300)
+        let firstWidestURI = try addObjVariant(name: "Widest Obj First", bodyWidthPt: 880, bodyHeightPt: 390)
+        let secondWidestURI = try addObjVariant(name: "Widest Obj Second", bodyWidthPt: 880, bodyHeightPt: 390)
+        for i in 0..<12 {
+            _ = try addObjVariant(name: "Medium Obj \(i)", bodyWidthPt: 500 + Double(i * 5), bodyHeightPt: 320)
+        }
+        #expect(deck.allLayouts.count >= 18)
+
+        let engine = TemplateLayoutEngine(presentation: deck)
+        // Equal-rank, equal-largest-area tie breaks deterministically by earlier package offset.
+        let bestPlan = try engine.plan(
+            title: "Deterministic Ranking",
+            columns: [[LayoutParagraph("Clear concise content")]],
+            preferredTypes: ["obj"]
+        )
+        #expect(bestPlan.layout.part.uri.value == firstWidestURI)
+
+        // variant: 1 deterministically picks the second equal-largest-area layout.
+        let secondPlan = try engine.plan(
+            title: "Deterministic Ranking",
+            columns: [[LayoutParagraph("Clear concise content")]],
+            preferredTypes: ["obj"],
+            variant: 1
+        )
+        #expect(secondPlan.layout.part.uri.value == secondWidestURI)
+
+        // planTablePages across all 18+ layouts picks the widest layout (fewest pages / lowest penalty)
+        // and produces identical results to planning that single layout directly.
+        let rows = [["Item", "Description"]] + (1...14).map { ["Row \($0)", "Measured table detail \($0)"] }
+        let table = TemplateTableContent(rows: rows, columnSizing: .measured())
+        let multiLayoutTablePlan = try engine.planTablePages(title: "Paginated Table", table: table, preferredTypes: ["obj"])
+        let directTablePlan = try engine.planTablePages(
+            title: "Paginated Table",
+            table: table,
+            preferredTypes: ["obj"],
+            layoutURI: firstWidestURI
+        )
+        #expect(multiLayoutTablePlan.pages.first?.slide.layout.part.uri.value == firstWidestURI)
+        #expect(multiLayoutTablePlan.pages.count == directTablePlan.pages.count)
+        #expect(multiLayoutTablePlan.pages.map(\.bodyRows) == directTablePlan.pages.map(\.bodyRows))
+    }
 }
