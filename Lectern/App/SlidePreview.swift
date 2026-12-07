@@ -132,48 +132,60 @@ extension SlidePreview: UIViewRepresentable {
 struct SlideContactSheet: View {
     let records: [SlidePreviewRecord]
     let total: Int
+    let scrolls: Bool
 
-    init(records: [SlidePreviewRecord], total: Int) {
+    init(records: [SlidePreviewRecord], total: Int, scrolls: Bool = true) {
         self.records = records
         self.total = total
+        self.scrolls = scrolls
     }
 
-    init(previews: [String], titles: [String] = [], slideNumbers: [Int] = [], slideCount: Int? = nil) {
+    init(previews: [String], titles: [String] = [], slideNumbers: [Int] = [], slideCount: Int? = nil, scrolls: Bool = true) {
         records = previews.enumerated().map { index, svg in
             SlidePreviewRecord(number: slideNumbers.indices.contains(index) ? slideNumbers[index] : index + 1,
                                title: titles.indices.contains(index) ? titles[index] : "",
                                svg: svg)
         }
         total = slideCount ?? previews.count
+        self.scrolls = scrolls
     }
 
     /// Fixed at three so the grid reads as a contact sheet at any window size;
     /// the tiles resize, the column count does not.
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: 3)
 
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 14) {
-                ForEach(records) { record in
-                    SlideTile(content: record.content)
-                        .aspectRatio(record.geometry.aspectRatio, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(.primary.opacity(0.12)))
-                        .overlay(alignment: .bottomTrailing) {
-                            Text("\(record.number)")
-                                .font(.caption2.monospacedDigit())
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(.thinMaterial, in: Capsule())
-                                .padding(5)
-                        }
-                        .accessibilityLabel(record.accessibilityLabel(total: total))
-                }
+    private var grid: some View {
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(records) { record in
+                SlideTile(content: record.content)
+                    .aspectRatio(record.geometry.aspectRatio, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(.primary.opacity(0.12)))
+                    .overlay(alignment: .bottomTrailing) {
+                        Text("\(record.number)")
+                            .font(.caption2.monospacedDigit())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.thinMaterial, in: Capsule())
+                            .padding(5)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(record.accessibilityLabel(total: total))
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
+        }
+    }
+
+    var body: some View {
+        if scrolls {
+            ScrollView {
+                grid
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
+            }
+        } else {
+            grid
         }
     }
 }
@@ -201,6 +213,7 @@ struct SlideFilmstrip: View {
                                 .background(.thinMaterial, in: Capsule())
                                 .padding(6)
                         }
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(record.accessibilityLabel(total: total))
                 }
             }

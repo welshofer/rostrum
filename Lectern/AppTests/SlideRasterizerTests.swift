@@ -70,6 +70,27 @@ import AppKit
         #expect(SlideRasterizer.key(for: svg, size: sizes[0]).svg == svg)
     }
 
+    @Test func snapshotHostAllowsOnlyBlankNavigation() {
+        #expect(SnapshotHost.allowsNavigation(to: nil))
+        #expect(SnapshotHost.allowsNavigation(to: URL(string: "about:blank")))
+        #expect(!SnapshotHost.allowsNavigation(to: URL(string: "https://example.com")))
+        #expect(!SnapshotHost.allowsNavigation(to: URL(string: "http://localhost:8080/")))
+        #expect(!SnapshotHost.allowsNavigation(to: URL(string: "file:///etc/passwd")))
+        #expect(!SnapshotHost.allowsNavigation(to: URL(string: "data:text/html,<script>alert(1)</script>")))
+        #expect(!SnapshotHost.allowsNavigation(to: URL(string: "javascript:alert(1)")))
+        #expect(!SnapshotHost.allowsNavigation(to: URL(string: "about:blank#fragment")))
+    }
+
+    @Test func cachedForContentReturnsSynchronouslyAfterRender() async {
+        let rasterizer = SlideRasterizer(snapshot: { _, _ in Image(systemName: "square") })
+        let content = PreviewContent(svg: svg)
+        #expect(rasterizer.cached(for: content, pixelWidth: 320) == nil)
+        #expect(await rasterizer.image(for: content, pixelWidth: 320) != nil)
+        #expect(rasterizer.cached(for: content, pixelWidth: 320) != nil)
+        #expect(rasterizer.cached(for: content, pixelWidth: 640) == nil)
+        #expect(rasterizer.cached(for: PreviewContent(svg: "<html/>"), pixelWidth: 320) == nil)
+    }
+
     @Test func independentlyPreparedDuplicateRequestsShareOneRender() async throws {
         let active = SlideSnapshotRequest<Image>()
         var renders = 0

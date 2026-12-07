@@ -15,7 +15,9 @@ import LecternCore
 struct InspectorView: View {
     @Environment(AppState.self) private var app
     @State private var notesPreviewRequest: NotesPagePreviewRequest?
-    #if !os(macOS)
+    #if os(macOS)
+    @State private var choosingExportDestination = false
+    #else
     /// A folder-picker failure worth a word. macOS never reaches this — it uses
     /// an `NSOpenPanel` (see `chooseExportDestination`) — so the surface lives
     /// only where the `fileImporter` does.
@@ -77,8 +79,8 @@ struct InspectorView: View {
                     if !inspection.previews.isEmpty {
                         Card(title: "SLIDES", systemImage: "rectangle.on.rectangle") {
                             SlideContactSheet(records: inspection.previewRecords,
-                                              total: inspection.slideCount)
-                                .frame(minHeight: 260)
+                                              total: inspection.slideCount,
+                                              scrolls: false)
                         }
                     }
                     textCard(inspection)
@@ -389,6 +391,8 @@ struct InspectorView: View {
     /// button on the panel.
     private func chooseExportDestination(for inspection: DeckInspection) {
         #if os(macOS)
+        guard !choosingExportDestination, !app.isExporting else { return }
+        choosingExportDestination = true
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -405,17 +409,19 @@ struct InspectorView: View {
         panel.directoryURL = inspection.fileURL.deletingLastPathComponent()
 
         let handle: (NSApplication.ModalResponse) -> Void = { response in
+            choosingExportDestination = false
             guard response == .OK, let url = panel.url else { return }
             app.exportInspected(into: url)
         }
         // A sheet on the window it belongs to when there is one; the panel's
         // own modal session when there is not.
-        if let window = NSApp.keyWindow {
+        if let window = NSApp.mainWindow ?? NSApp.keyWindow, window.attachedSheet == nil {
             panel.beginSheetModal(for: window, completionHandler: handle)
         } else {
             handle(panel.runModal())
         }
         #else
+        guard !app.isChoosingExportDestination, !app.isExporting else { return }
         app.isChoosingExportDestination = true
         #endif
     }
@@ -467,7 +473,11 @@ struct InspectorView: View {
                     .font(.body.weight(.semibold)).padding(.horizontal, 6)
             }
             .buttonStyle(.glassProminent)
-            .disabled(app.isExporting)
+            #if os(macOS)
+            .disabled(app.isExporting || choosingExportDestination)
+            #else
+            .disabled(app.isExporting || app.isChoosingExportDestination)
+            #endif
             .help("Write this deck's text, media and chart data into a folder")
         }
         .controlSize(.large)
@@ -484,6 +494,8 @@ struct InspectorView: View {
                 Text("Copying media and chart data out of the deck.")
                     .font(.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                Button("Cancel", role: .cancel) { app.clearExportReport() }
+                    .buttonStyle(.glass)
             }
             .padding(28)
             .frame(maxWidth: 300)
@@ -509,6 +521,7 @@ private struct Stat: View {
             Text(label).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -519,6 +532,18 @@ private struct Stat: View {
 /// expression the type checker gives up on.
 private struct ChartRow: View {
     let chart: ChartInspection
+
+    private var editabilityLabel: String {
+        chart.canReplaceData ? "Editable chart data" : "Read-only chart data"
+    }
+
+    #if os(macOS)
+    private var editabilityHelp: String {
+        chart.canReplaceData
+            ? "Chart data can be updated in place"
+            : "Chart data cannot be replaced automatically"
+    }
+    #endif
 
     var body: some View {
         DisclosureGroup {
@@ -545,6 +570,10 @@ private struct ChartRow: View {
                     .font(.caption)
                     .foregroundStyle(chart.canReplaceData ? AnyShapeStyle(.secondary)
                                                           : AnyShapeStyle(.orange))
+                    .accessibilityLabel(editabilityLabel)
+                    #if os(macOS)
+                    .help(editabilityHelp)
+                    #endif
             }
         }
     }
