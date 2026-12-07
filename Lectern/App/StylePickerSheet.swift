@@ -26,10 +26,19 @@ struct StylePickerSheet: View {
 
     private func matches(_ s: Style) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let tagOK = activeTag == nil || s.tags.contains(activeTag!)
+        let tagOK = activeTag.map { tag in
+            s.tags.contains { $0.lowercased() == tag.lowercased() }
+        } ?? true
         let qOK = q.isEmpty || s.name.lowercased().contains(q)
-            || s.tags.contains { $0.contains(q) } || (s.vibe?.lowercased().contains(q) ?? false)
+            || s.tags.contains { $0.lowercased().contains(q) }
+            || (s.vibe?.lowercased().contains(q) ?? false)
         return tagOK && qOK
+    }
+
+    private var searchPrompt: String {
+        app.styles.isEmpty
+            ? "Search styles by name or vibe"
+            : "Search \(app.styles.count) styles by name or vibe"
     }
 
     private var filtered: [Style] { app.styles.filter(matches) }
@@ -95,7 +104,7 @@ struct StylePickerSheet: View {
         VStack(spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search 150 styles by name or vibe", text: $query)
+                TextField(searchPrompt, text: $query)
                     .textFieldStyle(.plain)
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }

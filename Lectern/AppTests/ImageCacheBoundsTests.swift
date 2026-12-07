@@ -115,6 +115,74 @@ import Testing
         #expect(store.cached(key) != nil)
     }
 
+    @MainActor
+    @Test func thumbnailStoreKeyDistinguishesDisplayScale() {
+        let url = URL(fileURLWithPath: "/decks/hello.pptx")
+        let version = Date(timeIntervalSince1970: 42)
+        let defaultScale = DeckThumbnailStore.key(url: url, version: version, width: 320)
+        let scale1x = DeckThumbnailStore.key(url: url, version: version, width: 320, scale: 1)
+        let scale2x = DeckThumbnailStore.key(url: url, version: version, width: 320, scale: 2)
+        let scale3x = DeckThumbnailStore.key(url: url, version: version, width: 320, scale: 3)
+
+        #expect(defaultScale == scale1x)
+        #expect(scale1x != scale2x)
+        #expect(scale2x != scale3x)
+    }
+
+    // MARK: - StyleThumbnailStore
+
+    @MainActor
+    @Test func styleThumbnailStoreStaysWithinItsCap() {
+        let store = StyleThumbnailStore(capacity: 3)
+        for index in 0..<8 {
+            store.remember(Image(systemName: "\(index).circle"), forKey: "style-\(index)")
+            #expect(store.cacheCount <= 3)
+        }
+        #expect(store.cacheCount == 3)
+        #expect(store.cached("style-0") == nil)
+        #expect(store.cached("style-7") != nil)
+    }
+
+    @MainActor
+    @Test func styleThumbnailStoreEvictsLeastRecentlyUsed() {
+        let store = StyleThumbnailStore(capacity: 3)
+        store.remember(Image(systemName: "a.circle"), forKey: "a")
+        store.remember(Image(systemName: "b.circle"), forKey: "b")
+        store.remember(Image(systemName: "c.circle"), forKey: "c")
+
+        #expect(store.cached("a") != nil)
+        store.remember(Image(systemName: "d.circle"), forKey: "d")
+
+        #expect(store.cacheCount == 3)
+        #expect(store.cached("b") == nil)
+        #expect(store.cached("a") != nil)
+        #expect(store.cached("c") != nil)
+        #expect(store.cached("d") != nil)
+    }
+
+    @MainActor
+    @Test func styleThumbnailStoreCachedReturnsSynchronouslyAndKeyTracksMaxPixel() {
+        #expect(StyleThumbnailStore.defaultCapacity == 180)
+        let store = StyleThumbnailStore(capacity: 4)
+        let url = URL(fileURLWithPath: "/styles/minimal.jpg")
+        let key640 = StyleThumbnailStore.key(url: url, maxPixel: 640)
+        let key320 = StyleThumbnailStore.key(url: url, maxPixel: 320)
+        #expect(key640 != key320)
+        store.remember(Image(systemName: "photo"), forKey: key640)
+        #expect(store.cached(key640) != nil)
+        #expect(store.cached(key320) == nil)
+    }
+
+    @MainActor
+    @Test func styleThumbnailStoreReturnsNilWithoutCachingMissingFile() async {
+        let store = StyleThumbnailStore(capacity: 2)
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lectern-missing-style-\(UUID().uuidString).jpg")
+        let image = await store.thumbnail(url: missing, maxPixel: 640)
+        #expect(image == nil)
+        #expect(store.cacheCount == 0)
+    }
+
     // MARK: - SlideRasterizer (macOS only — the rasteriser does not exist on iOS)
 
     #if os(macOS)
