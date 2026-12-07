@@ -12,7 +12,9 @@ struct NotesPagePreviewRequest: Identifiable, Hashable, Sendable {
 /// closed or replaced during synchronous rendering cannot publish afterward.
 @Observable @MainActor
 final class NotesPagePreviewModel {
+    nonisolated static let defaultAspectRatio: Double = 8.5 / 11
     private(set) var preview: NotesPageInspection?
+    private(set) var aspectRatio: Double = NotesPagePreviewModel.defaultAspectRatio
     private(set) var problem: String?
     private(set) var isLoading = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -33,6 +35,7 @@ final class NotesPagePreviewModel {
         let run = runs.begin()
         task?.cancel()
         preview = nil
+        aspectRatio = Self.defaultAspectRatio
         problem = nil
         isLoading = true
         let work = Task.detached(priority: .userInitiated) { [self] in
@@ -42,13 +45,17 @@ final class NotesPagePreviewModel {
                 defer { if scoped { request.fileURL.stopAccessingSecurityScopedResource() } }
                 let result = try await operation(request)
                 try Task.checkCancellation()
+                let ratio = SlidePreviewGeometry(svg: result.svg)?.aspectRatio ?? Self.defaultAspectRatio
                 await MainActor.run {
                     guard runs.isCurrent(run) else { return }
                     let cancelled = task?.isCancelled ?? true
                     runs.abandon()
                     task = nil
                     isLoading = false
-                    if !cancelled { preview = result }
+                    if !cancelled {
+                        preview = result
+                        aspectRatio = ratio
+                    }
                 }
             } catch {
                 let message = String(describing: error)
@@ -73,6 +80,7 @@ final class NotesPagePreviewModel {
         task = nil
         isLoading = false
         preview = nil
+        aspectRatio = Self.defaultAspectRatio
         problem = nil
     }
 }

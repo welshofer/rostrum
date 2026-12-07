@@ -27,7 +27,7 @@ struct SettingsView: View {
         }
         #else
         form
-            .frame(width: 520, height: 740)
+            .frame(minWidth: 500, idealWidth: 520, minHeight: 540, idealHeight: 700)
         #endif
     }
 
@@ -62,11 +62,13 @@ struct SettingsView: View {
                     app.keyStorageUnavailable ? "Keychain unavailable — retry access"
                     : app.hasKey ? "••••••••••••••••••••  saved — paste to replace"
                     : "Paste your \(app.providerID.label) key")) { EmptyView() }
+                    .accessibilityLabel("\(app.providerID.label) API key")
                     .disabled(!ProviderFactory.isWired(app.providerID))
                     .onSubmit(save)
                 HStack(spacing: 10) {
                     Button("Save", action: save).disabled(trimmed.isEmpty)
-                    Button("Validate") { Task { await app.validateKey() } }.disabled(!app.hasKey)
+                    Button("Validate") { Task { await app.validateKey() } }
+                        .disabled(!app.hasKey || app.keyStatus == .validating)
                     if app.hasKey { Button("Remove", role: .destructive) { app.clearKey() } }
                     if app.keyStorageUnavailable {
                         Button("Retry Keychain") { app.refreshKeyAvailability() }
@@ -92,6 +94,7 @@ struct SettingsView: View {
                     app.imageKeyStorageUnavailable ? "Keychain unavailable — retry access"
                     : app.hasImageKey ? "••••••••••••••••••••  saved — paste to replace"
                     : "Paste your \(app.imageProviderID.label) key")) { EmptyView() }
+                    .accessibilityLabel("\(app.imageProviderID.label) image API key")
                     .onSubmit(saveImageKey)
                 HStack(spacing: 10) {
                     Button("Save", action: saveImageKey).disabled(imageTrimmed.isEmpty)
@@ -151,7 +154,12 @@ struct SettingsView: View {
             Label("Valid", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
         case .invalid(let message):
             Label(message, systemImage: "xmark.seal.fill")
-                .foregroundStyle(.red).lineLimit(1).help(message)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                #if os(macOS)
+                .help(message)
+                #endif
         case .unknown:
             if app.hasImageKey {
                 Label("Saved — not checked", systemImage: "key.fill").foregroundStyle(.secondary)
@@ -185,7 +193,13 @@ struct SettingsView: View {
         case .valid(let count):
             Label("Valid · \(count) models", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
         case .invalid(let message):
-            Label(message, systemImage: "xmark.seal.fill").foregroundStyle(.red).lineLimit(1).help(message)
+            Label(message, systemImage: "xmark.seal.fill")
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                #if os(macOS)
+                .help(message)
+                #endif
         case .unknown:
             if app.hasKey {
                 Label("Key saved in Keychain", systemImage: "checkmark.circle.fill").foregroundStyle(.green)

@@ -57,14 +57,18 @@ import LecternCore
     @Test func fileBackedLoadRecoversAfterFailureAndClearsOnDismiss() async throws {
         let expected = try notesPreviewFixture()
         let model = NotesPagePreviewModel()
+        #expect(model.aspectRatio == NotesPagePreviewModel.defaultAspectRatio)
         await model.load(.init(fileURL: expected.fileURL, slideNumber: 999)).value
         #expect(!model.isLoading && model.preview == nil && model.problem != nil)
+        #expect(model.aspectRatio == NotesPagePreviewModel.defaultAspectRatio)
         await model.load(.init(fileURL: expected.fileURL, slideNumber: 1)).value
         #expect(!model.isLoading && model.problem == nil)
         #expect(model.preview?.svg == expected.svg)
         #expect(model.preview?.diagnostics == expected.diagnostics)
+        #expect(abs(model.aspectRatio - 7.5 / 10) < 0.001)
         model.cancel()
         #expect(model.preview == nil && model.problem == nil)
+        #expect(model.aspectRatio == NotesPagePreviewModel.defaultAspectRatio)
     }
 }
 

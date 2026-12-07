@@ -22,8 +22,7 @@ struct NotesPagePreviewView: View {
                                 }
                             }
                             SlidePreview(svg: preview.svg)
-                                .aspectRatio(SlidePreviewGeometry(svg: preview.svg)?.aspectRatio ?? 8.5 / 11,
-                                             contentMode: .fit)
+                                .aspectRatio(model.aspectRatio, contentMode: .fit)
                                 .accessibilityLabel("Notes page for slide \(request.slideNumber)")
                         }
                         .padding()
