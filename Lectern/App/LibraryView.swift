@@ -42,8 +42,14 @@ enum LibrarySection: Hashable, CaseIterable {
 ///
 /// The verbs sit above the navigation rather than inside it because they are
 /// actions, not places: pressing New Deck does not select anything.
+private struct RecoverySheetTarget: Identifiable {
+    let id = UUID()
+    let snapshotURL: URL
+    let sourceURL: URL?
+}
+
 struct LibrarySidebar: View {
-    @State private var showingRecovery = false
+    @State private var recoveryTarget: RecoverySheetTarget?
     @State private var importingRecovery = false
     @State private var recoveryError: String?
     @Environment(AppState.self) private var app
@@ -83,10 +89,10 @@ struct LibrarySidebar: View {
                     importingRecovery = true
                 }
                 if let snapshot = app.recoveryURL {
-                    SidebarAction(title: "Last Saved Content…", systemImage: "arrow.counterclockwise") { showingRecovery = true }
-                        .sheet(isPresented: $showingRecovery) {
-                            RecoveryView(snapshotURL: snapshot, sourceURL: app.recoverySourceURL)
-                        }
+                    SidebarAction(title: "Last Saved Content…", systemImage: "arrow.counterclockwise") {
+                        recoveryTarget = RecoverySheetTarget(snapshotURL: snapshot,
+                                                             sourceURL: app.recoverySourceURL)
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -133,10 +139,22 @@ struct LibrarySidebar: View {
             #endif
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .sheet(item: $recoveryTarget) { target in
+            RecoveryView(snapshotURL: target.snapshotURL, sourceURL: target.sourceURL)
+        }
         .fileImporter(isPresented: $importingRecovery, allowedContentTypes: [.json]) { result in
-            Task {
-                do { try await app.importRenderSnapshot(result.get()); showingRecovery = true }
-                catch { recoveryError = String(describing: error) }
+            recoveryError = FileImportOutcome.handle(result) { url in
+                Task {
+                    do {
+                        try await app.importRenderSnapshot(url)
+                        if let snapshot = app.recoveryURL {
+                            recoveryTarget = RecoverySheetTarget(snapshotURL: snapshot,
+                                                                 sourceURL: app.recoverySourceURL)
+                        }
+                    } catch {
+                        recoveryError = String(describing: error)
+                    }
+                }
             }
         }
         .alert("Couldn’t recover saved content", isPresented: Binding(get: { recoveryError != nil }, set: { if !$0 { recoveryError = nil } })) {
@@ -215,6 +233,7 @@ struct DeckGridView: View {
     let columnCount: Int
     @State private var renaming: DeckFile?
     @State private var draftName = ""
+    @State private var pendingDelete: DeckFile?
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 22, alignment: .top),
@@ -233,31 +252,44 @@ struct DeckGridView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                header
-                if decks.isEmpty {
-                    empty
-                } else if layout == .list {
+        Group {
+            if layout == .list && !decks.isEmpty {
+                VStack(alignment: .leading, spacing: 26) {
+                    header
+                        .padding(.horizontal, 32)
+                        .padding(.top, 20)
                     DeckListView(decks: decks) { deck in
                         renaming = deck
                         draftName = deck.name
                     }
-                    .frame(minHeight: 420)
-                } else {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 30) {
-                        ForEach(decks) { deck in
-                            DeckCardView(deck: deck) {
-                                renaming = deck
-                                draftName = deck.name
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 26) {
+                        header
+                        if decks.isEmpty {
+                            empty
+                        } else {
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: 30) {
+                                ForEach(decks) { deck in
+                                    DeckCardView(deck: deck,
+                                                 onRename: {
+                                                     renaming = deck
+                                                     draftName = deck.name
+                                                 },
+                                                 onDelete: {
+                                                     pendingDelete = DeckDeletionRequest.requesting(deck)
+                                                 })
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 32)
+                    .padding(.top, 20)
+                    .padding(.bottom, 36)
                 }
             }
-            .padding(.horizontal, 32)
-            .padding(.top, 20)
-            .padding(.bottom, 36)
         }
         .task { await app.refreshLibraryAndWait() }
         // The list shows slide count as a sortable column, so it needs every
@@ -265,6 +297,22 @@ struct DeckGridView: View {
         // zip entry, and cached after the first pass.
         .task(id: "\(layout.rawValue)-\(app.libraryRevision)") {
             if layout == .list { await app.loadSlideCounts() }
+        }
+        // A deck is the output of a paid model call, so removing one asks
+        // first — owned by the grid rather than each card so LazyVGrid cell
+        // recycling never drops the confirmation dialog.
+        .confirmationDialog(
+            pendingDelete.map { "Delete “\($0.name)”?" } ?? "",
+            isPresented: Binding(get: { pendingDelete != nil },
+                                 set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                pendingDelete = DeckDeletionRequest.confirming(pendingDelete, in: app)
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(DeckDeletionRequest.explanation)
         }
         .alert("Rename deck",
                isPresented: Binding(get: { renaming != nil },
@@ -284,6 +332,13 @@ struct DeckGridView: View {
             Button("OK", role: .cancel) { app.renameProblem = nil }
         } message: {
             Text(app.renameProblem ?? "")
+        }
+        .alert("Couldn't delete that deck",
+               isPresented: Binding(get: { app.deleteProblem != nil && !app.isShowingLibrary },
+                                    set: { if !$0 && !app.isShowingLibrary { app.deleteProblem = nil } })) {
+            Button("OK", role: .cancel) { app.deleteProblem = nil }
+        } message: {
+            Text(app.deleteProblem ?? "")
         }
     }
 
@@ -357,11 +412,11 @@ struct DeckGridView: View {
 // MARK: - Deletion
 
 /// The two things "Delete…" goes through in the redesigned library: asking,
-/// then (only once the user confirms) acting. Shared by `DeckCardView`'s and
-/// `DeckListView`'s confirmation dialogs so the rule — nothing is deleted
-/// before the second step — has one implementation, and is directly
-/// testable without hosting the SwiftUI view that owns the `@State` gating
-/// it (`@State` only takes effect once a view is installed in a live
+/// then (only once the user confirms) acting. Shared by `DeckGridView`'s,
+/// `DeckListView`'s, and `DeckLibrarySheet`'s confirmation dialogs so the rule
+/// — nothing is deleted before the second step — has one implementation, and is
+/// directly testable without hosting the SwiftUI view that owns the `@State`
+/// gating it (`@State` only takes effect once a view is installed in a live
 /// hierarchy, which a bare unit test cannot arrange).
 enum DeckDeletionRequest {
     /// What "Delete…" always does: hand the deck to the pending slot. It is
@@ -398,14 +453,21 @@ enum DeckDeletionRequest {
 /// its layout.
 struct DeckCardView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let deck: DeckFile
-    /// Renaming is presented by the grid, not the card: an alert owned by a
-    /// cell inside a LazyVGrid goes away with the cell when it scrolls.
+    /// Renaming and deletion confirmations are presented by the grid, not the
+    /// card: alerts and dialogs owned by a cell inside a LazyVGrid go away with
+    /// the cell when it scrolls.
     var onRename: () -> Void = {}
+    var onDelete: () -> Void = {}
 
-    @State private var card: DeckCard?
+    @State private var loadedCard: (deck: DeckFile, card: DeckCard)?
     @State private var hovering = false
-    @State private var pendingDelete: DeckFile?
+
+    private var card: DeckCard? {
+        guard let loadedCard, loadedCard.deck == deck else { return nil }
+        return loadedCard.card
+    }
 
     var body: some View {
         // A real Button, not a tap gesture wearing `.isButton`: the trait made
@@ -432,7 +494,7 @@ struct DeckCardView: View {
                     }
                     .shadow(color: .black.opacity(hovering ? 0.18 : 0.10),
                             radius: hovering ? 14 : 6, y: hovering ? 7 : 3)
-                    .scaleEffect(hovering ? 1.015 : 1)
+                    .scaleEffect(hovering && !reduceMotion ? 1.015 : 1)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(deck.name)
@@ -453,28 +515,15 @@ struct DeckCardView: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .animation(.smooth(duration: 0.18), value: hovering)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: hovering)
         .accessibilityLabel(accessibilityText)
         .accessibilityHint("Opens this deck in the inspector")
         .contextMenu { menu }
-        .task(id: deck.id) {
-            card = await DeckCardIndex.shared.card(for: deck)
-        }
-        // A deck is the output of a paid model call, so removing one asks
-        // first — the trailing ellipsis on "Delete…" below promises exactly
-        // that.
-        .confirmationDialog(
-            pendingDelete.map { "Delete “\($0.name)”?" } ?? "",
-            isPresented: Binding(get: { pendingDelete != nil },
-                                 set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                pendingDelete = DeckDeletionRequest.confirming(pendingDelete, in: app)
-            }
-            Button("Cancel", role: .cancel) { pendingDelete = nil }
-        } message: {
-            Text(DeckDeletionRequest.explanation)
+        .task(id: deck) {
+            let target = deck
+            let fetched = await DeckCardIndex.shared.card(for: target)
+            guard !Task.isCancelled else { return }
+            loadedCard = fetched.map { (deck: target, card: $0) }
         }
     }
 
@@ -496,7 +545,7 @@ struct DeckCardView: View {
         #endif
         ShareLink(item: deck.url)
         Divider()
-        Button("Delete…", role: .destructive) { pendingDelete = DeckDeletionRequest.requesting(deck) }
+        Button("Delete…", role: .destructive) { onDelete() }
     }
 }
 

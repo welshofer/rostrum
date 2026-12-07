@@ -34,43 +34,47 @@ struct DeckLibrarySheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            if app.library.isEmpty {
-                ContentUnavailableView(
-                    "No decks yet",
-                    systemImage: "rectangle.stack",
-                    description: Text("Decks you generate are saved to \(Self.folderName) and appear here."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List {
-                    ForEach(visibleDecks) { deck in
-                        DeckRow(deck: deck,
-                                open: { open(deck) },
-                                inspect: {
-                                    app.inspect(deckAt: deck.url)
-                                    dismiss()
-                                },
-                                reveal: { reveal(deck) },
-                                delete: { pendingDelete = deck })
+        NavigationStack {
+            VStack(spacing: 0) {
+                header
+                Divider()
+                if app.library.isEmpty {
+                    ContentUnavailableView(
+                        "No decks yet",
+                        systemImage: "rectangle.stack",
+                        description: Text("Decks you generate are saved to \(Self.folderName) and appear here."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        ForEach(visibleDecks) { deck in
+                            DeckRow(deck: deck,
+                                    canInspect: app.phase != .generating,
+                                    open: { open(deck) },
+                                    inspect: {
+                                        guard app.phase != .generating else { return }
+                                        app.inspect(deckAt: deck.url)
+                                        dismiss()
+                                    },
+                                    reveal: { reveal(deck) },
+                                    delete: { pendingDelete = DeckDeletionRequest.requesting(deck) })
+                        }
                     }
-                }
-                #if os(macOS)
-                .listStyle(.inset)
-                #endif
-                .searchable(text: $query, prompt: "Search decks")
-                .overlay {
-                    if visibleDecks.isEmpty {
-                        ContentUnavailableView.search(text: query)
+                    #if os(macOS)
+                    .listStyle(.inset)
+                    #endif
+                    .searchable(text: $query, prompt: "Search decks")
+                    .overlay {
+                        if visibleDecks.isEmpty {
+                            ContentUnavailableView.search(text: query)
+                        }
                     }
                 }
             }
+            .background(.background)
         }
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 420)
         #endif
-        .background(.background)
         .task { await app.refreshLibraryAndWait() }
         #if os(iOS)
         .quickLookPreview($previewURL)
@@ -83,12 +87,18 @@ struct DeckLibrarySheet: View {
             titleVisibility: .visible
         ) {
             Button("Delete", role: .destructive) {
-                if let deck = pendingDelete { app.deleteFromLibrary(deck) }
-                pendingDelete = nil
+                pendingDelete = DeckDeletionRequest.confirming(pendingDelete, in: app)
             }
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: {
             Text(Self.deleteExplanation)
+        }
+        .alert("Couldn't delete that deck",
+               isPresented: Binding(get: { app.deleteProblem != nil },
+                                    set: { if !$0 { app.deleteProblem = nil } })) {
+            Button("OK", role: .cancel) { app.deleteProblem = nil }
+        } message: {
+            Text(app.deleteProblem ?? "")
         }
     }
 
@@ -144,6 +154,7 @@ struct DeckLibrarySheet: View {
 
 private struct DeckRow: View {
     let deck: DeckFile
+    let canInspect: Bool
     let open: () -> Void
     let inspect: () -> Void
     let reveal: () -> Void
@@ -160,14 +171,14 @@ private struct DeckRow: View {
             }
             Spacer(minLength: 8)
             #if os(macOS)
-            Button("Inspect", action: inspect).buttonStyle(.glassProminent)
+            Button("Inspect", action: inspect).buttonStyle(.glassProminent).disabled(!canInspect)
             Button("Open", action: open).buttonStyle(.glass)
             Button { reveal() } label: { Image(systemName: "folder") }
                 .buttonStyle(.glass)
                 .help("Reveal in Finder")
                 .accessibilityLabel("Reveal \(deck.name) in Finder")
             #else
-            Button("Inspect", action: inspect).buttonStyle(.glassProminent)
+            Button("Inspect", action: inspect).buttonStyle(.glassProminent).disabled(!canInspect)
             Button("Preview", action: open).buttonStyle(.glass)
             ShareLink(item: deck.url) { Image(systemName: "square.and.arrow.up") }
                 .accessibilityLabel("Share \(deck.name)")

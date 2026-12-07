@@ -8,7 +8,7 @@ import LecternCore
 /// so the two steps behind them must actually behave that way: asking
 /// first, deleting only on confirmation.
 ///
-/// `DeckCardView` and `DeckListView` gate their delete with `@State private
+/// `DeckGridView` and `DeckListView` gate their delete with `@State private
 /// var pendingDelete`, exactly like `DeckLibrarySheet`'s existing
 /// confirmation. `@State` only takes effect once a view is installed in a
 /// live SwiftUI hierarchy, which a plain unit test cannot arrange, so the
@@ -63,6 +63,29 @@ import LecternCore
 
         #expect(cleared == nil)
         #expect(FileManager.default.fileExists(atPath: deck.url.path))
+    }
+
+    @MainActor
+    @Test func confirmingMissingDeckSetsDeleteProblemAndValidDeleteClearsIt() throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let app = context.app
+        let missing = DeckFile(
+            url: context.libraryDirectory.appendingPathComponent("missing-\(UUID().uuidString).pptx"),
+            name: "missing",
+            modified: Date(),
+            byteCount: 0)
+
+        let clearedMissing = DeckDeletionRequest.confirming(missing, in: app)
+        #expect(clearedMissing == nil)
+        #expect(app.deleteProblem != nil)
+
+        let existing = try makeFixtureDeck(in: context.libraryDirectory)
+        defer { try? FileManager.default.removeItem(at: existing.url) }
+        let clearedExisting = DeckDeletionRequest.confirming(existing, in: app)
+        #expect(clearedExisting == nil)
+        #expect(app.deleteProblem == nil)
+        #expect(!FileManager.default.fileExists(atPath: existing.url.path))
     }
 
     private func makeFixtureDeck(in directory: URL) throws -> DeckFile {
