@@ -61,6 +61,7 @@ struct RecoveryView: View {
                     }
                     if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(24)
             }
             Divider()
@@ -80,7 +81,7 @@ struct RecoveryView: View {
         .task {
             do {
                 let url = snapshotURL
-                let (savedSlides, dir) = try await Task.detached(priority: .userInitiated) { () -> ([IRSlide], URL) in
+                let worker = Task.detached(priority: .userInitiated) { () throws -> ([IRSlide], URL) in
                     try Task.checkCancellation()
                     let saved = try RenderSnapshot.load(url)
                     try Task.checkCancellation()
@@ -88,7 +89,12 @@ struct RecoveryView: View {
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                         attributes: [.posixPermissions: 0o700])
                     return (saved.deck.slides, dir)
-                }.value
+                }
+                let (savedSlides, dir) = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
                 guard !Task.isCancelled else {
                     Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: dir) }
                     return
@@ -142,11 +148,17 @@ struct RecoveryView: View {
             defer { busy = false }
             do {
                 try Task.checkCancellation()
-                try await Task.detached(priority: .userInitiated) {
+                let worker = Task.detached(priority: .userInitiated) { () throws -> Void in
                     try Task.checkCancellation()
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try Task.checkCancellation()
                     try FileManager.default.copyItem(at: source, to: destination)
-                }.value
+                }
+                try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
                 if Task.isCancelled {
                     Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: destination) }
                     return
