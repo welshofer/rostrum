@@ -4,13 +4,60 @@ import LecternCore
 import AppKit
 #endif
 
+private struct DemoArtifactRow: Identifiable {
+    let url: URL
+    let name: String
+    var id: URL { url }
+}
+
+private struct DemoFilesSheet: Identifiable {
+    let id = UUID()
+    let items: [DemoArtifactRow]
+
+    static func make(from result: LibraryLabResult) -> DemoFilesSheet {
+        let root = result.directory.resolvingSymlinksInPath().path + "/"
+        let items = result.artifacts.map { url in
+            let path = url.resolvingSymlinksInPath().path
+            let name = path.hasPrefix(root) ? String(path.dropFirst(root.count)) : url.lastPathComponent
+            return DemoArtifactRow(url: url, name: name)
+        }
+        return DemoFilesSheet(items: items)
+    }
+}
+
+private struct LabCoverPreview: View {
+    let svg: String
+    let accessibilityLabel: String
+    @State private var measured: (svg: String, aspectRatio: Double)?
+
+    private var aspectRatio: Double {
+        if let measured, measured.svg == svg { return measured.aspectRatio }
+        return 16.0 / 9.0
+    }
+
+    var body: some View {
+        SlidePreview(svg: svg)
+            .aspectRatio(aspectRatio, contentMode: .fit)
+            .clipShape(.rect(cornerRadius: 8))
+            .accessibilityLabel(accessibilityLabel)
+            .task(id: svg) {
+                let source = svg
+                let ratio = await Task.detached(priority: .userInitiated) {
+                    SlidePreviewGeometry(svg: source)?.aspectRatio ?? 16.0 / 9.0
+                }.value
+                guard !Task.isCancelled else { return }
+                measured = (svg: source, aspectRatio: ratio)
+            }
+    }
+}
+
 struct LibraryLabView: View {
     @Environment(AppState.self) private var app
     @Bindable var model: LibraryLabModel
-    @State private var showingFiles = false
+    @State private var filesSheet: DemoFilesSheet?
 
-    private var recipe: LibraryLabRecipe {
-        LibraryLab.catalog.first { $0.id == model.selection }!
+    private var recipe: LibraryLabRecipe? {
+        LibraryLab.catalog.first { $0.id == model.selection } ?? LibraryLab.catalog.first
     }
 
     var body: some View {
@@ -27,18 +74,20 @@ struct LibraryLabView: View {
                     }
                 }
                 .accessibilityIdentifier("libraryLab.recipe")
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(recipe.title).font(.title2.bold())
-                    Text(recipe.summary)
-                    inputs
-                    ViewThatFits(in: .horizontal) {
-                        HStack { actions }
-                        VStack(alignment: .leading) { actions }
+                if let recipe {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(recipe.title).font(.title2.bold())
+                        Text(recipe.summary)
+                        inputs(for: recipe)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { actions(for: recipe) }
+                            VStack(alignment: .leading) { actions(for: recipe) }
+                        }
                     }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 14))
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 14))
 
                 if model.isRunning {
                     VStack(alignment: .leading, spacing: 8) {
@@ -50,24 +99,26 @@ struct LibraryLabView: View {
                     .accessibilityIdentifier("libraryLab.progress")
                 }
                 if !savedRecipes.isEmpty || !unsavedRecipes.isEmpty { savedResults }
-                if let failure = model.failures[recipe.id] {
-                    Label("Couldn’t finish this demo", systemImage: "exclamationmark.triangle")
-                        .font(.headline).foregroundStyle(.orange)
-                    Text(failure).textSelection(.enabled)
-                }
-                if let result = model.results[recipe.id] { resultView(result) }
-                if !recipe.limitations.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Support boundaries").font(.headline)
-                        ForEach(recipe.limitations, id: \.self) { Text($0).font(.callout) }
+                if let recipe {
+                    if let failure = model.failures[recipe.id] {
+                        Label("Couldn’t finish this demo", systemImage: "exclamationmark.triangle")
+                            .font(.headline).foregroundStyle(.orange)
+                        Text(failure).textSelection(.enabled)
                     }
-                    .foregroundStyle(.secondary)
-                }
-                DisclosureGroup("Operations exercised (\(recipe.operations.count))") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(recipe.operations, id: \.self) { Text($0).font(.callout).textSelection(.enabled) }
+                    if let result = model.results[recipe.id] { resultView(result, recipe: recipe) }
+                    if !recipe.limitations.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Support boundaries").font(.headline)
+                            ForEach(recipe.limitations, id: \.self) { Text($0).font(.callout) }
+                        }
+                        .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                    DisclosureGroup("Operations exercised (\(recipe.operations.count))") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(recipe.operations, id: \.self) { Text($0).font(.callout).textSelection(.enabled) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                    }
                 }
                 if model.total > 1, !model.isRunning {
                     Label("\(model.results.count) completed · \(model.failures.count) could not finish · \(unsavedRecipes.count) could not save",
@@ -82,38 +133,38 @@ struct LibraryLabView: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Library Lab")
-        .sheet(isPresented: $showingFiles) {
-            if let result = model.results[recipe.id] {
-                NavigationStack {
-                    List(result.artifacts, id: \.self) { url in
-                        #if os(macOS)
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        } label: {
-                            HStack {
-                                Label(artifactName(url, in: result.directory), systemImage: "doc")
-                                Spacer()
-                                Text("Reveal in Finder").foregroundStyle(.secondary)
-                            }
-                            .font(.callout)
+        .sheet(item: $filesSheet) { sheet in
+            NavigationStack {
+                List(sheet.items) { item in
+                    #if os(macOS)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                    } label: {
+                        HStack {
+                            Label(item.name, systemImage: "doc")
+                            Spacer()
+                            Text("Reveal in Finder").foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        #else
-                        ShareLink(item: url) {
-                            Label(artifactName(url, in: result.directory), systemImage: "doc")
-                                .font(.callout)
-                        }
-                        #endif
+                        .font(.callout)
                     }
-                    .navigationTitle("Demo Files")
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingFiles = false } } }
+                    .buttonStyle(.plain)
+                    #else
+                    ShareLink(item: item.url) {
+                        Label(item.name, systemImage: "doc")
+                            .font(.callout)
+                    }
+                    #endif
                 }
-                .frame(minWidth: 360, minHeight: 400)
+                .navigationTitle("Demo Files")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { filesSheet = nil } } }
             }
+            #if os(macOS)
+            .frame(minWidth: 360, minHeight: 400)
+            #endif
         }
     }
 
-    @ViewBuilder private var inputs: some View {
+    @ViewBuilder private func inputs(for recipe: LibraryLabRecipe) -> some View {
         if recipe.inputs.contains(.text) {
             TextField("Sample text", text: $model.options.text, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(1...3)
@@ -134,7 +185,7 @@ struct LibraryLabView: View {
         }
     }
 
-    @ViewBuilder private var actions: some View {
+    @ViewBuilder private func actions(for recipe: LibraryLabRecipe) -> some View {
         Button("Run Demo", systemImage: "play.fill") { app.runLibraryDemos([recipe.id], model: model) }
             .buttonStyle(.borderedProminent).disabled(model.isRunning)
             .accessibilityIdentifier("libraryLab.run")
@@ -217,7 +268,7 @@ struct LibraryLabView: View {
         return recipe.title
     }
 
-    @ViewBuilder private func resultView(_ result: LibraryLabResult) -> some View {
+    @ViewBuilder private func resultView(_ result: LibraryLabResult, recipe: LibraryLabRecipe) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Label(result.passed ? "All \(result.checks.count) file checks passed" : "Some file checks failed",
                   systemImage: result.passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -230,10 +281,8 @@ struct LibraryLabView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if let svg = result.coverSVG {
-                SlidePreview(svg: svg)
-                    .aspectRatio(SlidePreviewGeometry(svg: svg)?.aspectRatio ?? 16.0 / 9.0, contentMode: .fit)
-                    .clipShape(.rect(cornerRadius: 8))
-                    .accessibilityLabel("Slide \(result.coverSlideNumber ?? 1) of \(recipe.title)")
+                LabCoverPreview(svg: svg,
+                                accessibilityLabel: "Slide \(result.coverSlideNumber ?? 1) of \(recipe.title)")
             }
             if let saved = model.savedDecks[result.id] {
                 Label("Saved: " + saved.path, systemImage: "checkmark.circle")
@@ -302,7 +351,7 @@ struct LibraryLabView: View {
         ShareLink("Share Deck", item: model.savedDecks[result.id] ?? result.afterURL)
         ShareLink("Share Report", item: result.reportURL)
         #endif
-        Button("All Files") { showingFiles = true }
+        Button("All Files") { filesSheet = DemoFilesSheet.make(from: result) }
         #if !os(macOS)
         ShareLink("Extracted Text", item: result.markdownURL)
         #endif
@@ -314,11 +363,5 @@ struct LibraryLabView: View {
         }
         .disabled(model.savingIDs.contains(result.id))
         .accessibilityIdentifier("libraryLab.retrySave")
-    }
-
-    private func artifactName(_ url: URL, in directory: URL) -> String {
-        let root = directory.resolvingSymlinksInPath().path + "/"
-        let path = url.resolvingSymlinksInPath().path
-        return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : url.lastPathComponent
     }
 }
