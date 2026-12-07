@@ -8,7 +8,7 @@ import LecternCore
 /// so the two steps behind them must actually behave that way: asking
 /// first, deleting only on confirmation.
 ///
-/// `DeckCardView` and `DeckListView` gate their delete with `@State private
+/// `DeckGridView` and `DeckListView` gate their delete with `@State private
 /// var pendingDelete`, exactly like `DeckLibrarySheet`'s existing
 /// confirmation. `@State` only takes effect once a view is installed in a
 /// live SwiftUI hierarchy, which a plain unit test cannot arrange, so the

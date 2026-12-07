@@ -334,8 +334,8 @@ struct DeckGridView: View {
             Text(app.renameProblem ?? "")
         }
         .alert("Couldn't delete that deck",
-               isPresented: Binding(get: { app.deleteProblem != nil },
-                                    set: { if !$0 { app.deleteProblem = nil } })) {
+               isPresented: Binding(get: { app.deleteProblem != nil && !app.isShowingLibrary },
+                                    set: { if !$0 && !app.isShowingLibrary { app.deleteProblem = nil } })) {
             Button("OK", role: .cancel) { app.deleteProblem = nil }
         } message: {
             Text(app.deleteProblem ?? "")
