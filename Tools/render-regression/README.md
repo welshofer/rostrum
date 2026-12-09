@@ -45,7 +45,7 @@ unchanged pixel comparator; diagnostic completion is not an acceptance pass.
 python Tools/render-regression/analyze_fidelity.py --candidate /path/to/font-corrected.png --reference Tests/RostrumTests/Fixtures/Conformance/python-tables-v3-office.png --candidate-revision SOURCE_SHA --output /path/to/diagnostic.json
 ```
 
-Use the same pinned Pillow 12.3.0 and resvg-py 0.5.0 environment as the text
+Use the same pinned Pillow 13.0.0 and resvg-py 0.5.0 environment as the text
 comparison adapter. The fixed zones are valid only for the 1200×700 v3 fixture.
 
 ## Compare the existing Office vectors through the same backend
@@ -62,7 +62,7 @@ python Tools/render-regression/office_vector_diagnostic.py raster --vector-dir /
 ```
 
 Extraction requires PyMuPDF 1.27.2.3, fonttools 4.60.1, and `hb-shape` 14.4.0;
-rasterization requires Pillow 12.3.0 and resvg-py 0.5.0. Separate interpreters are
+rasterization requires Pillow 13.0.0 and resvg-py 0.5.0. Separate interpreters are
 supported. Font-embedded SVG and extracted glyph paths remain local scratch
 artifacts; no font binaries or extracted outlines belong in fixtures. Reports
 record cell-region counts, overlapping difference masks, and PDF crop artifacts.

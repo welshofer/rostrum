@@ -210,8 +210,8 @@ def raster(args):
     from analyze_fidelity import stroke_zone
 
     versions = {name: importlib.metadata.version(name) for name in ['Pillow', 'resvg-py']}
-    if versions != {'Pillow': '12.3.0', 'resvg-py': '0.5.0'}:
-        raise ValueError('Pillow 12.3.0 and resvg-py 0.5.0 are required')
+    if versions != {'Pillow': '13.0.0', 'resvg-py': '0.5.0'}:
+        raise ValueError('Pillow 13.0.0 and resvg-py 0.5.0 are required')
     data = json.loads((args.vector_dir / 'office-vector-measurements.json').read_text())
     if identity(args.office_png)['sha256'] != PNG_HASH:
         raise ValueError('This diagnostic supports the pinned v3 Office PNG only')
@@ -325,7 +325,7 @@ def main():
     first.add_argument('--candidate-svg', type=Path, required=True)
     first.add_argument('--fonts', type=Path, required=True)
     first.add_argument('--output-dir', type=Path, required=True)
-    second = modes.add_parser('raster', help='Requires Pillow 12.3.0 and resvg-py 0.5.0')
+    second = modes.add_parser('raster', help='Requires Pillow 13.0.0 and resvg-py 0.5.0')
     second.add_argument('--vector-dir', type=Path, required=True)
     second.add_argument('--candidate-svg', type=Path, required=True)
     second.add_argument('--fonts', type=Path, required=True)

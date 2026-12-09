@@ -29,8 +29,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     versions = {name: importlib.metadata.version(name) for name in ('resvg-py', 'Pillow')}
-    if versions != {'resvg-py': '0.5.0', 'Pillow': '12.3.0'}:
-        parser.error('requires resvg-py==0.5.0 and Pillow==12.3.0')
+    if versions != {'resvg-py': '0.5.0', 'Pillow': '13.0.0'}:
+        parser.error('requires resvg-py==0.5.0 and Pillow==13.0.0')
     import resvg_py
     from PIL import Image
     manifest = json.loads(args.manifest.read_text())

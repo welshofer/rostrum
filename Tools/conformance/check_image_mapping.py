@@ -3,7 +3,7 @@
 
 Generate the inputs from the repository root:
   ROSTRUM_IMAGE_ORACLE_OUTPUT=.build/image-oracles swift test --filter PictureMapping
-Then, using an environment with resvg-py==0.5.0 and Pillow==12.3.0:
+Then, using an environment with resvg-py==0.5.0 and Pillow==13.0.0:
   python Tools/conformance/check_image_mapping.py .build/image-oracles
 
 The fixture is an independently encoded 4x4 RGBA quadrant PNG. These probes
@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 import sys
 
-VERSIONS = {"resvg-py": "0.5.0", "Pillow": "12.3.0"}
+VERSIONS = {"resvg-py": "0.5.0", "Pillow": "13.0.0"}
 PROBES = {
     "stretch": [
         ((200, 250), (255, 0, 0)), ((400, 250), (0, 255, 0)),

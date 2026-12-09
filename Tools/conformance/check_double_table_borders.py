@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare table-border SVGs with pinned Office PNG and PDF references.
 
-Requires resvg-py 0.5.0 and Pillow 12.3.0. The unchanged whole-image gate is
+Requires resvg-py 0.5.0 and Pillow 13.0.0. The unchanged whole-image gate is
 0.5 percent differing pixels at channel tolerance16. Failures remain failures.
 Run vector verification separately with --pdf using PyMuPDF1.27.2.3.
 """
@@ -67,9 +67,9 @@ def verify_png_oracle_versions():
         resvg_ver = metadata_version('resvg-py')
         pillow_ver = metadata_version('Pillow')
     except PackageNotFoundError as exc:
-        raise ValueError('requires resvg-py0.5.0 and Pillow12.3.0') from exc
-    if resvg_ver != '0.5.0' or pillow_ver != '12.3.0':
-        raise ValueError('requires resvg-py0.5.0 and Pillow12.3.0')
+        raise ValueError('requires resvg-py0.5.0 and Pillow13.0.0') from exc
+    if resvg_ver != '0.5.0' or pillow_ver != '13.0.0':
+        raise ValueError('requires resvg-py0.5.0 and Pillow13.0.0')
 
 
 def apply_style_boundary(row, probes):
