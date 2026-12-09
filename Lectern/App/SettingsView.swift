@@ -31,6 +31,24 @@ struct SettingsView: View {
         #endif
     }
 
+    /// Key-validation failures wrap in full and stay selectable: why a key
+    /// failed is the part a user needs, and iPad has no tooltip to hold it.
+    private func invalidLabel(_ message: String) -> some View {
+        Label {
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "xmark.seal.fill").foregroundStyle(.red)
+        }
+        #if os(macOS)
+        .help(message)
+        #endif
+    }
+
     private var form: some View {
         Form {
             if app.isTestSession {
@@ -153,13 +171,7 @@ struct SettingsView: View {
         case .valid:
             Label("Valid", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
         case .invalid(let message):
-            Label(message, systemImage: "xmark.seal.fill")
-                .foregroundStyle(.red)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
-                #if os(macOS)
-                .help(message)
-                #endif
+            invalidLabel(message)
         case .unknown:
             if app.hasImageKey {
                 Label("Saved — not checked", systemImage: "key.fill").foregroundStyle(.secondary)
@@ -193,13 +205,7 @@ struct SettingsView: View {
         case .valid(let count):
             Label("Valid · \(count) models", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
         case .invalid(let message):
-            Label(message, systemImage: "xmark.seal.fill")
-                .foregroundStyle(.red)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
-                #if os(macOS)
-                .help(message)
-                #endif
+            invalidLabel(message)
         case .unknown:
             if app.hasKey {
                 Label("Key saved in Keychain", systemImage: "checkmark.circle.fill").foregroundStyle(.green)

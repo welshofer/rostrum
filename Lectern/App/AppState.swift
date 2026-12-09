@@ -306,7 +306,7 @@ final class AppState {
             try deletingDeck(deck)
             deleteProblem = nil
         } catch {
-            deleteProblem = String(describing: error)
+            deleteProblem = Self.describe(error)
         }
         refreshLibrary()
     }
@@ -320,7 +320,7 @@ final class AppState {
             try DeckLibrary.rename(deck, to: name)
             renameProblem = nil
         } catch {
-            renameProblem = String(describing: error)
+            renameProblem = Self.describe(error)
         }
         refreshLibrary()
     }
@@ -423,6 +423,7 @@ final class AppState {
     nonisolated static func prepareLibrary(_ paths: LibraryStartupPaths) -> Int {
         let moved = paths.legacy.map { DeckStorage.migrateDecks(from: $0, to: paths.library) } ?? 0
         DeckStorage.pruneDiagnostics(in: paths.diagnostics)
+        DeckStorage.PreparedDeckCopy.pruneAbandoned(in: paths.library)
         return moved
     }
 
@@ -596,7 +597,7 @@ final class AppState {
         }
     }
 
-    static let unreadableKeyAdvice =
+    nonisolated static let unreadableKeyAdvice =
         "Keychain access is unavailable. Unlock your login Keychain if needed, then retry. This does not mean your key is missing."
     static let saveKeyFailure =
         "Couldn't save the key in Keychain. Try again; Lectern did not delete any stored key."
@@ -715,7 +716,7 @@ final class AppState {
             selectedTemplate = native
         } catch {
             guard templateImportRevision == revision else { return }
-            templateError = String(describing: error)
+            templateError = Self.describe(error)
         }
     }
 
@@ -960,6 +961,16 @@ final class AppState {
         isChoosingDeckToInspect = true
     }
 
+    /// Bumped by the Export Everything… menu command. The inspector answers each
+    /// bump with the same folder chooser its own button opens, so the panel
+    /// stays view-owned and the menu needs no copy of it.
+    private(set) var exportRequests = 0
+
+    func requestExport() {
+        guard phase == .inspected, inspection != nil, !isExporting else { return }
+        exportRequests += 1
+    }
+
     func clearExportReport() {
         exportRuns.abandon()
         exportTask?.cancel()
@@ -1039,10 +1050,9 @@ final class AppState {
                     self.phase = .home
                 }
             } catch {
-                // Rendered here, where the error still exists: `describe` is
-                // main-actor isolated and an `Error` is not `Sendable`, so what
-                // crosses back is the `String`.
-                let message = String(describing: error)
+                // Rendered here, where the error still exists: an `Error` is
+                // not `Sendable`, so what crosses back is the `String`.
+                let message = AppState.describe(error)
                 await MainActor.run {
                     guard self.inspectionRuns.isCurrent(run) else { return }
                     let cancelled = self.inspectTask?.isCancelled ?? true
@@ -1131,7 +1141,7 @@ final class AppState {
                     self.exportProblem = problem
                 }
             } catch {
-                let message = String(describing: error)
+                let message = AppState.describe(error)
                 await MainActor.run {
                     guard self.exportRuns.isCurrent(run), self.phase == .inspected,
                           self.inspection?.fileURL == deck else { return }
@@ -1176,8 +1186,24 @@ final class AppState {
         return PriceTable.formatted(est)
     }
 
-    static func describe(_ error: Error) -> String {
-        guard let lectern = error as? LecternError else { return "\(error.localizedDescription)" }
+    /// Present Lectern and library errors in their own words. For Foundation
+    /// errors use the localized sentence instead of the `Error Domain=…` dump.
+    nonisolated static func describe(_ error: any Error) -> String {
+        if let lectern = error as? LecternError { return describeLectern(lectern) }
+        if let localized = (error as? LocalizedError)?.errorDescription, !localized.isEmpty {
+            return localized
+        }
+        let isFoundationError = error is CocoaError || error is URLError || error is POSIXError
+            || type(of: error as Any) is NSObject.Type
+        if !isFoundationError, let readable = (error as Any) as? CustomStringConvertible {
+            let text = readable.description
+            if !text.isEmpty { return text }
+        }
+        let fallback = (error as NSError).localizedDescription
+        return fallback.isEmpty ? "Something went wrong." : fallback
+    }
+
+    nonisolated private static func describeLectern(_ lectern: LecternError) -> String {
         switch lectern {
         case .noKey: return "Add an API key in Settings to begin."
         case .keyUnreadable: return Self.unreadableKeyAdvice

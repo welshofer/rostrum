@@ -92,6 +92,32 @@ import Rostrum
         }
     }
 
+    @Test func diskHitDoesNotWaitBehindTwoActiveParses() async throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let probe = BuildProbe(gatedNames: ["A", "B"], expectedStarts: 2)
+        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let a = deck("A", in: dir), b = deck("B", in: dir), cached = deck("cached", in: dir)
+        let card = DeckCard(slideCount: 17)
+        DeckCardIndex.write(card, key: DeckCardIndex.key(for: cached), in: dir)
+        async let first = index.card(for: a)
+        async let second = index.card(for: b)
+        await probe.waitForGatedStarts()
+        let result = await withTaskGroup(of: DeckCard?.self) { group in
+            group.addTask { await index.card(for: cached) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                return nil
+            }
+            let result = await group.next()
+            group.cancelAll()
+            await probe.releaseAll()
+            return result ?? nil
+        }
+        #expect(result == card)
+        #expect(await probe.count(for: "cached") == 0)
+        _ = await (first, second)
+    }
+
     @Test func concurrentCallersCoalesceEvenWhenParseSlotsAreBusy() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe(gatedNames: ["A", "B"], expectedStarts: 2)

@@ -187,7 +187,7 @@ struct DeckThumbnail: View {
             if let image {
                 image.resizable().aspectRatio(contentMode: .fill)
             } else {
-                DeckPlacard(title: fallbackTitle, muted: failedKey != key)
+                DeckPlacard(title: width >= 120 ? fallbackTitle : "", muted: failedKey != key)
             }
         }
         // The generated image is whatever shape the slide is; the card decides
@@ -236,13 +236,14 @@ struct DeckPlacard: View {
         ZStack(alignment: .topLeading) {
             LinearGradient(colors: surfaceColors,
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            if !muted {
+            if !title.isEmpty {
                 Text(title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.headline)
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
                     .minimumScaleFactor(0.75)
                     .padding(16)
+                    .redacted(reason: muted ? .placeholder : [])
             }
         }
     }

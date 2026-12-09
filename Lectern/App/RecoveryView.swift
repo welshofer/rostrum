@@ -59,7 +59,13 @@ struct RecoveryView: View {
                         SlideContactSheet(records: candidate.previewRecords, total: candidate.slideCount)
                             .frame(minHeight: 280)
                     }
-                    if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+                    if let problem {
+                        Label {
+                            Text(problem).foregroundStyle(.secondary).textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(24)
@@ -67,10 +73,11 @@ struct RecoveryView: View {
             Divider()
             HStack {
                 Button("Cancel") { task?.cancel(); dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Preview Layout") { preview() }.disabled(busy || selected.isEmpty)
                 Button("Save Revised Copy") { save() }.disabled(busy || candidate == nil)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
@@ -104,7 +111,7 @@ struct RecoveryView: View {
                 scratch = dir
             } catch is CancellationError {
             } catch {
-                problem = String(describing: error)
+                problem = AppState.describe(error)
             }
         }
         .onDisappear {
@@ -131,7 +138,7 @@ struct RecoveryView: View {
                 try Task.checkCancellation()
                 candidate = result
             } catch is CancellationError { }
-            catch { problem = String(describing: error) }
+            catch { problem = AppState.describe(error) }
         }
     }
 
@@ -168,7 +175,7 @@ struct RecoveryView: View {
             } catch is CancellationError {
                 Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: destination) }
             } catch {
-                problem = String(describing: error)
+                problem = AppState.describe(error)
             }
         }
     }
