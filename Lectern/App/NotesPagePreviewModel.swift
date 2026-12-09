@@ -58,7 +58,7 @@ final class NotesPagePreviewModel {
                     }
                 }
             } catch {
-                let message = String(describing: error)
+                let message = AppState.describe(error)
                 let cancelled = Task.isCancelled || error is CancellationError
                 await MainActor.run {
                     guard runs.isCurrent(run) else { return }

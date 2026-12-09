@@ -7,6 +7,20 @@ import LecternCore
 /// supplied through the same dependency used by all AppState credential paths.
 @MainActor
 @Suite struct CredentialStateTests {
+    @Test func userFacingErrorsKeepProviderAndRenameExplanations() {
+        let message = "Access was denied for this model.\nVerify your organization and retry."
+        #expect(AppState.describe(LecternError.providerError(status: 401, message: message)) == message)
+        let refusal = DeckLibrary.RenameProblem.nameTaken("Q3 review")
+        #expect(AppState.describe(refusal) == refusal.description)
+    }
+
+    @Test func foundationAndUnwordedErrorsHaveReadableFallbacks() {
+        let error = CocoaError(.fileWriteNoPermission)
+        #expect(AppState.describe(error) == error.localizedDescription)
+        struct Unworded: Error {}
+        #expect(!AppState.describe(Unworded()).isEmpty)
+    }
+
     @Test func failedReplacementAndRemovalKeepKnownStoredKeys() throws {
         let context = try AppStateTestContext()
         defer { context.remove() }

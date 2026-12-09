@@ -129,6 +129,18 @@ import Testing
         #expect(scale2x != scale3x)
     }
 
+    @MainActor
+    @Test func deckThumbnailStoreReturnsNilWithoutCachingMissingFile() async {
+        let store = DeckThumbnailStore(capacity: 2)
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lectern-missing-\(UUID().uuidString).pptx")
+        let key = DeckThumbnailStore.key(url: missing, version: .distantPast, width: 64)
+        let image = await store.thumbnail(url: missing, key: key, width: 64, scale: 1)
+        #expect(image == nil)
+        #expect(store.cached(key) == nil)
+        #expect(store.cacheCount == 0)
+    }
+
     // MARK: - StyleThumbnailStore
 
     @MainActor

@@ -49,6 +49,10 @@ public enum LibraryLab {
         return LibraryDemoID.allCases.compactMap { id in recipes.first { $0.id == id } }
     }()
 
+    public static func recipe(for id: LibraryDemoID) -> LibraryLabRecipe? {
+        catalog.first { $0.id == id }
+    }
+
     /// Synchronous and CPU-bound; run off the main actor. Each invocation owns
     /// a fresh directory, and removes only that directory on error/cancellation.
     public static func run(_ id: LibraryDemoID, options: LibraryLabOptions = .init(),
@@ -60,7 +64,7 @@ public enum LibraryLab {
     }
 
     public static func effectiveOptions(_ options: LibraryLabOptions, for id: LibraryDemoID) -> LibraryLabOptions {
-        let inputs = catalog.first { $0.id == id }!.inputs
+        let inputs = recipe(for: id)?.inputs ?? []
         let defaults = LibraryLabOptions()
         return .init(text: inputs.contains(.text) ? options.text : defaults.text,
                      accentHex: inputs.contains(.accent) ? options.accentHex : defaults.accentHex,
@@ -70,6 +74,9 @@ public enum LibraryLab {
 
     static func perform(_ id: LibraryDemoID, options: LibraryLabOptions, in parent: URL,
                         build: () throws -> LibraryLabDraft) throws -> LibraryLabResult {
+        guard let recipe = recipe(for: id) else {
+            throw LibraryLabError.invalidOptions("No Library Lab recipe is registered for \(id.rawValue).")
+        }
         try validate(options)
         try Task.checkCancellation()
         let start = Date()
@@ -181,7 +188,6 @@ public enum LibraryLab {
                                 "Exported \(export.slideCount) slides, \(export.assetsWritten) assets and \(export.chartsWritten) chart datasets."))
             try Task.checkCancellation()
             let elapsed = Date().timeIntervalSince(start)
-            let recipe = catalog.first { $0.id == id }!
             let report = LibraryLabReport(recipe: id, title: recipe.title, options: options,
                 operations: recipe.operations, limitations: recipe.limitations, slideCount: inspection.slideCount,
                 checks: checks, findings: findings, elapsedSeconds: elapsed)

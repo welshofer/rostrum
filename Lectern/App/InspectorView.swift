@@ -56,6 +56,11 @@ struct InspectorView: View {
         .sheet(item: $notesPreviewRequest) { request in
             NotesPagePreviewView(request: request)
         }
+        // ⇧⌘E from the menu bar opens the same chooser as the button below.
+        .onChange(of: app.exportRequests) {
+            guard let inspection = app.inspection else { return }
+            chooseExportDestination(for: inspection)
+        }
     }
 
     private func content(for inspection: DeckInspection) -> some View {
@@ -499,7 +504,7 @@ struct InspectorView: View {
             }
             .padding(28)
             .frame(maxWidth: 300)
-            .background(.regularMaterial, in: .rect(cornerRadius: 18, style: .continuous))
+            .glassEffect(.regular, in: .rect(cornerRadius: 18, style: .continuous))
         }
         .transition(.opacity)
     }

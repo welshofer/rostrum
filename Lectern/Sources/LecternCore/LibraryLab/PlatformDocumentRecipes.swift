@@ -1,5 +1,6 @@
 import Foundation
 import Rostrum
+import RostrumLayout
 
 extension PlatformLabRecipes {
     static func layouts(_ options: LibraryLabOptions) throws -> LibraryLabDraft {
@@ -27,6 +28,16 @@ extension PlatformLabRecipes {
         let inherited = cloned.effectiveFrame(of: title)
         let explicit = try require(bound.title, "Builder title missing")
         explicit.markAsPlaceholder(type: options.alternative ? "title" : "ctrTitle")
+        let cycle = try deck.slides.add()
+        let cycleIndex = deck.slides.count - 1
+        let caption = options.alternative ? nil : "Review and repeat"
+        let items = ["Plan", "Build", "Measure", "Review"].map { StructuredItem($0) }
+        let region = LibraryLabSupport.frame(0.7, 1, 8.5, 5)
+        let engine = TemplateLayoutEngine(presentation: deck)
+        try StructuredLayout.validate(kind: .cycle, items: items, in: region, style: deck.style,
+                                      engine: engine, cycleReturnLabel: caption)
+        _ = try StructuredLayout.compose(kind: .cycle, items: items, in: region, on: cycle, style: deck.style,
+                                         engine: engine, cycleReturnLabel: caption)
         let kind = selected.type, name = selected.name
         return LibraryLabDraft(deck: deck, before: before, checks: [
             .init("Cloned versus bound", cloned.placeholders.count > bound.placeholders.count && builderHasOnlyAuthoredTitle, "The clone copies layout placeholders; the public slide builder binds the layout and authors only its own title placeholder."),
@@ -35,7 +46,12 @@ extension PlatformLabRecipes {
             .init("Ordered master selection", deck.theme.majorFont == "Georgia" && selected.master?.part.uri == deck.slideMasters.first?.part.uri, "Theme and layout selection follow the first declared master, independently of relationship stream order.")
         ], verify: { reopened in
             let clone = try reopened.slides[1], bound = try reopened.slides[2]
+            let cycleText = try reopened.slides[cycleIndex].shapes.all.compactMap { $0.textFrame?.text }
             return [
+                .init("Editable cycle caption reopened", items.allSatisfy { cycleText.contains($0.heading) }
+                    && !cycleText.contains("Repeat cycle")
+                    && cycleText.filter { $0 == "Review and repeat" }.count == (caption == nil ? 0 : 1),
+                    "All four labels survive; the custom caption is present only when requested."),
                 .init("Layout bindings reopened", clone.layout?.type == kind && bound.layout?.type == kind, "Both slides retain their selected layout relationship."),
                 .init("Placeholder content reopened", clone.title?.textFrame?.text == label(options) && bound.title?.textFrame?.text == "Bound canvas: " + label(options), "Cloned and explicitly marked titles remain discoverable."),
                 .init("Inherited geometry reopened", clone.title.flatMap { clone.effectiveFrame(of: $0) } == inherited, "The layout-provided frame survives serialization."),

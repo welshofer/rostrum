@@ -100,30 +100,22 @@ public actor DeckCardIndex {
             // concurrent callers for the same deck coalesce even while both
             // slots are busy.
             let task = Task<Void, Never> {
+                if !Task.isCancelled, let cached = await Task.detached(priority: .utility, operation: {
+                    Self.read(key: key, in: directory)
+                }).value {
+                    self.finish(key: key, id: taskID, cacheGeneration: gen, value: cached)
+                    return
+                }
                 guard await self.acquire() else {
                     self.abandonUnacquired(key: key, id: taskID)
                     return
                 }
-                let loaded: (card: DeckCard, shouldWrite: Bool)?
-                if Task.isCancelled {
-                    loaded = nil
-                } else if let onDisk = await Task.detached(priority: .utility, operation: {
-                    Self.read(key: key, in: directory)
-                }).value {
-                    loaded = (onDisk, false)
-                } else if let built = await builder(url) {
-                    loaded = (built, true)
-                } else {
-                    loaded = nil
-                }
-                let card = loaded?.card
-                let shouldPersist = self.finish(
-                    key: key, id: taskID, cacheGeneration: gen, value: card
-                )
-                if shouldPersist, loaded?.shouldWrite == true, let card {
-                    await Task.detached(priority: .utility) {
-                        Self.write(card, key: key, in: directory)
-                    }.value
+                let card = Task.isCancelled ? nil : await builder(url)
+                self.release()
+                if self.finish(key: key, id: taskID, cacheGeneration: gen, value: card), let card {
+                    // Keep the tiny cache write in this actor turn so removeAll
+                    // cannot invalidate it between the generation check and write.
+                    Self.write(card, key: key, in: directory)
                 }
             }
             let created = InFlightEntry(
@@ -193,8 +185,8 @@ public actor DeckCardIndex {
         entry.callers.forEach { $0.continuation.resume(returning: nil) }
     }
 
+    @discardableResult
     private func finish(key: String, id: UInt64, cacheGeneration gen: UInt64, value: DeckCard?) -> Bool {
-        release()
         let entry: InFlightEntry?
         if inFlight[key]?.id == id {
             entry = inFlight.removeValue(forKey: key)
@@ -401,8 +393,6 @@ public actor DeckCardIndex {
         return try? JSONDecoder().decode(DeckCard.self, from: data)
     }
 
-    /// Writes go through `FileManager.default` rather than the injected one:
-    /// this runs off the actor, and `FileManager` is not `Sendable`.
     static func write(_ card: DeckCard, key: String, in directory: URL) {
         guard let data = try? JSONEncoder().encode(card) else { return }
         let fileManager = FileManager.default
