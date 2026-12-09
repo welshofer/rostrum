@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare all 1,480 cell-fill probes against pinned PowerPoint PNGs.
 
-Requires resvg-py 0.5.0 and Pillow 12.3.0. This checks sampled fills only;
+Requires resvg-py 0.5.0 and Pillow 13.0.0. This checks sampled fills only;
 text, borders, effects, general gradients and whole-slide fidelity are separate.
 """
 import argparse
@@ -58,7 +58,7 @@ def compare(svg_directory, fixture_directory):
     return {'probes': count, 'passed': count-len(failures), 'failures': failures,
             'scope': manifest['scope'], 'candidateSHA256': candidate_hashes,
             'fixtureSHA256': manifest['sha256'],
-            'rasterizer': 'resvg-py 0.5.0', 'imageReader': 'Pillow 12.3.0',
+            'rasterizer': 'resvg-py 0.5.0', 'imageReader': 'Pillow 13.0.0',
             'viewport': [1200, 700], 'channelTolerance': manifest['channelTolerance']}
 
 
@@ -67,7 +67,7 @@ def main():
     parser.add_argument('svg_directory', type=Path)
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
-    for name, version in [('resvg-py','0.5.0'), ('Pillow','12.3.0')]:
+    for name, version in [('resvg-py','0.5.0'), ('Pillow','13.0.0')]:
         if importlib.metadata.version(name) != version: parser.error(f'requires {name}=={version}')
     fixtures = Path(__file__).resolve().parents[2]/'Tests/RostrumTests/Fixtures/NativeTableStyles'
     result = compare(args.svg_directory, fixtures)

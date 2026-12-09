@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check shared-border ownership against the 42-case PowerPoint reference.
 
-Requires resvg-py==0.5.0 and Pillow==12.3.0. Export the fixture's slides as
+Requires resvg-py==0.5.0 and Pillow==13.0.0. Export the fixture's slides as
 Slide1.svg ... Slide42.svg at any SVG viewport size, then run:
   python Tools/conformance/check_table_borders.py MANIFEST REFERENCES SVG_DIRECTORY
 REFERENCES is a PNG directory or zip (nested SlideN.png entries are supported).
@@ -20,7 +20,7 @@ import re
 import sys
 import zipfile
 
-VERSIONS = {"resvg-py": "0.5.0", "Pillow": "12.3.0"}
+VERSIONS = {"resvg-py": "0.5.0", "Pillow": "13.0.0"}
 
 
 def main():

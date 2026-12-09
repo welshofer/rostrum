@@ -2,7 +2,7 @@
 """Diagnose the pinned Office text corpus without changing its acceptance gate.
 
 Requires the baseline checker's pinned PyMuPDF/fonttools, HarfBuzz 14.4.0,
-resvg-py 0.5.0 and Pillow 12.3.0. Verifies capture/font identities, compares
+resvg-py 0.5.0 and Pillow 13.0.0. Verifies capture/font identities, compares
 declared widths or scalar positions with independent shaping and origins with the
 verified PDF, then applies the unchanged native PNG gate. Optional PDF raster
 and textLength ablations are diagnostics only, never candidate replacements.
@@ -95,7 +95,7 @@ def check(args):
     from PIL import Image, ImageChops
     from fontTools.ttLib import TTFont
     versions = {name: importlib.metadata.version(name) for name in ['resvg-py', 'Pillow']}
-    require(versions == {'resvg-py': '0.5.0', 'Pillow': '12.3.0'}, 'Pinned raster dependencies required')
+    require(versions == {'resvg-py': '0.5.0', 'Pillow': '13.0.0'}, 'Pinned raster dependencies required')
     hb = subprocess.check_output(['hb-shape', '--version'], text=True).splitlines()[0]
     require(hb == 'hb-shape (HarfBuzz) 14.4.0', 'Pinned shaping executable required')
     baseline = baselines(args)  # verifies all 268 PDF glyph outlines and source identity

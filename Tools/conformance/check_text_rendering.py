@@ -8,7 +8,7 @@ only those files. It never substitutes an unverified font. No fonts are copied.
 
 Manifest: {"fonts": [{"family": "Calibri", "path": "/local/Calibri.ttf",
                        "sha256": "<64 hex digits>"}, ...]}
-Paths may be relative to the manifest. Install resvg-py==0.5.0 and Pillow==12.3.0
+Paths may be relative to the manifest. Install resvg-py==0.5.0 and Pillow==13.0.0
 in an isolated development environment. Output contains PNGs and JSON evidence,
 not an embedded-font SVG. Exit 1 means the unchanged pixel gate failed; exit 2
 means inputs/dependencies could not be verified. This tool covers generated SVG
@@ -160,7 +160,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        for package, version in [('resvg-py', '0.5.0'), ('Pillow', '12.3.0')]:
+        for package, version in [('resvg-py', '0.5.0'), ('Pillow', '13.0.0')]:
             require(importlib.metadata.version(package) == version, f'{package}=={version} required')
         import resvg_py
         from PIL import Image, ImageChops
@@ -177,7 +177,7 @@ def main():
         without = resvg_py.svg_to_bytes(svg_string=stripped, **options)
         after = resvg_py.svg_to_bytes(svg_string=corrected, skip_system_fonts=True,
             font_files=sorted({record['path'] for record in aliases.values()}), **options)
-        report = {'rasterizer': 'resvg-py 0.5.0', 'imageReader': 'Pillow 12.3.0',
+        report = {'rasterizer': 'resvg-py 0.5.0', 'imageReader': 'Pillow 13.0.0',
             'svgSHA256': hashlib.sha256(args.svg.read_bytes()).hexdigest(),
             'referenceSHA256': hashlib.sha256(args.reference.read_bytes()).hexdigest(),
             'width': args.width, 'height': args.height, 'fontAliases': aliases,

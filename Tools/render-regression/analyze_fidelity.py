@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Diagnose the 1200x700 python-tables-v3 comparison without changing its gate.
 
-Requires Pillow==12.3.0 and resvg-py==0.5.0. The candidate must already have
+Requires Pillow==13.0.0 and resvg-py==0.5.0. The candidate must already have
 been rasterized using verified fonts (see conformance/check_text_rendering.py).
 The fixed border zones apply only to this fixture. The standalone stroke and
 its 2x area-sampled rendering are supplemental diagnostics, never acceptance.
@@ -58,8 +58,8 @@ def main():
     parser.add_argument('--candidate-revision', help='Revision that produced the supplied candidate')
     args = parser.parse_args()
     versions = {name: importlib.metadata.version(name) for name in ['Pillow', 'resvg-py']}
-    if versions != {'Pillow': '12.3.0', 'resvg-py': '0.5.0'}:
-        parser.error('Pillow==12.3.0 and resvg-py==0.5.0 are required')
+    if versions != {'Pillow': '13.0.0', 'resvg-py': '0.5.0'}:
+        parser.error('Pillow==13.0.0 and resvg-py==0.5.0 are required')
     # Match the unchanged comparator's white-background alpha policy.
     reference, candidate = on_white(args.reference), on_white(args.candidate)
     if reference.size != (1200, 700) or candidate.size != reference.size:

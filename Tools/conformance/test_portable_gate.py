@@ -119,7 +119,7 @@ class PortableGateTests(unittest.TestCase):
                     with self.assertRaises(SystemExit) as exited:
                         borders.main()
                     self.assertEqual(exited.exception.code, 2)
-                    self.assertIn('requires resvg-py0.5.0 and Pillow12.3.0', stderr.getvalue())
+                    self.assertIn('requires resvg-py0.5.0 and Pillow13.0.0', stderr.getvalue())
 
 
 if __name__ == '__main__':

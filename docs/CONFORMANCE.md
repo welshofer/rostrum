@@ -140,7 +140,7 @@ rasters remain under `.build/fidelity-checks/`. Font-dependent whole-slide
 comparisons and live PowerPoint acceptance remain separate.
 
 Image mappings also have an independent raster check. Install the pinned
-development-only `resvg-py==0.5.0` and `Pillow==12.3.0` in an isolated Python
+development-only `resvg-py==0.5.0` and `Pillow==13.0.0` in an isolated Python
 environment, then run:
 
 ```sh
