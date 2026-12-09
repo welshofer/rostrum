@@ -108,7 +108,7 @@ import LecternCore
 
         #expect(app.inspectStage == stage && app.inspectDone == done && app.inspectTotal == total)
         if fails {
-            #expect(app.phase == .failed("Couldn't open that deck: controlledFailure"))
+            #expect(app.phase == .failed("Couldn't open that deck: The slide data was unreadable."))
             #expect(app.inspection == nil)
         } else {
             #expect(app.phase == .inspected)
@@ -209,7 +209,10 @@ import LecternCore
     enum DirectCompletion: Sendable { case success, failure, cancellation }
 }
 
-private enum ControlledError: Error { case controlledFailure }
+private enum ControlledError: LocalizedError {
+    case controlledFailure
+    var errorDescription: String? { "The slide data was unreadable." }
+}
 
 private actor ControlledInspection {
     private var completion: CheckedContinuation<DeckInspection, Error>?

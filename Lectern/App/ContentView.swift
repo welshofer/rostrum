@@ -73,7 +73,7 @@ struct ContentView: View {
                     .font(.callout)
                     .padding(8)
                     .frame(maxWidth: .infinity)
-                    .background(.yellow.opacity(0.15))
+                    .background(.tint.opacity(0.12))
             }
         }
         // The window's own width, which — unlike the detail column's — does not
@@ -142,7 +142,8 @@ struct ContentView: View {
                     LibraryLabView(model: labModel)
                 } else {
                     DeckGridView(section: section, query: $query, layout: layout,
-                                 columnCount: deckColumnCount)
+                                 columnCount: deckColumnCount,
+                                 onSettings: { openSettings() })
                         .searchable(text: $query, placement: .toolbar, prompt: "Search")
                         .transition(phaseTransition)
                 }
@@ -319,6 +320,7 @@ struct InspectingView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             Button("Cancel", role: .cancel) { app.cancelInspection() }.buttonStyle(.glass)
+                .keyboardShortcut(.cancelAction)
         }
         .padding(48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -491,7 +493,14 @@ struct ComposeView: View {
                     }
                     .disabled(app.templateLoading)
                     if app.templateLoading { ProgressView("Reading template…") }
-                    if let error = app.templateError { Text(error).font(.caption).foregroundStyle(.red) }
+                    if let error = app.templateError {
+                        Label {
+                            Text(error).foregroundStyle(.secondary)
+                        } icon: {
+                            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                        }
+                        .font(.caption)
+                    }
                 }
 
                 groundingCard
@@ -648,6 +657,7 @@ struct GeneratingView: View {
                                     ? "\(app.stage). \(app.drafted) of \(app.total) \(app.progressNoun)."
                                     : app.stage)
                 Button("Cancel", role: .cancel) { app.cancel() }.buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(.bottom, 28)
         }
