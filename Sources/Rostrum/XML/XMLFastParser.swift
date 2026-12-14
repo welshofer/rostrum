@@ -32,14 +32,34 @@ enum XMLFastParser {
         }
     }
 
+    /// 256-byte classification table for ASCII XML names:
+    /// 0 = stop, 1 = start (`A-Z`, `a-z`, `_`), 2 = continue (`0-9`, `-`, `.`),
+    /// 3 = colon (`:`), 4 = non-ASCII (`>= 0x80`).
+    private static let nameTable: [UInt8] = {
+        var table = [UInt8](repeating: 0, count: 256)
+        for b in 0x41...0x5A { table[b] = 1 }
+        for b in 0x61...0x7A { table[b] = 1 }
+        table[0x5F] = 1
+        for b in 0x30...0x39 { table[b] = 2 }
+        table[0x2D] = 2
+        table[0x2E] = 2
+        table[0x3A] = 3
+        for b in 0x80...0xFF { table[b] = 4 }
+        return table
+    }()
+
     /// Well-formed UTF-8 whose scalars are all XML 1.0 `Char`s. Mirrors `XML.isXMLChar` on decoded scalars.
     private static func isPlainUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
         let count = bytes.count
         var i = 0
         while i < count {
             let byte = bytes[i]
+            if (byte &- 0x20) < 0x60 {
+                i += 1
+                continue
+            }
             if byte < 0x80 {
-                guard byte >= 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D else { return false }
+                guard byte == 0x09 || byte == 0x0A || byte == 0x0D else { return false }
                 i += 1
                 continue
             }
@@ -105,23 +125,25 @@ enum XMLFastParser {
             var index = start
             var colons = 0
             var segmentStart = true
+            let table = XMLFastParser.nameTable
             while index < count {
-                let byte = bytes[index]
-                let isLetter = (byte | 0x20) >= 0x61 && (byte | 0x20) <= 0x7A || byte == 0x5F
-                if isLetter {
+                let cls = table[Int(bytes[index])]
+                if cls == 1 {
                     segmentStart = false
-                } else if !segmentStart, (byte >= 0x30 && byte <= 0x39) || byte == 0x2D || byte == 0x2E {
-                    // digits, '-' and '.' may continue a name but not start one
-                } else if byte == 0x3A, !segmentStart, colons == 0 {
+                } else if cls == 2 {
+                    if segmentStart { break }
+                } else if cls == 3 {
+                    if segmentStart || colons != 0 { break }
                     colons = 1
                     segmentStart = true
+                } else if cls == 4 {
+                    // Non-ASCII names are legal XML but rare; XMLParser handles them.
+                    return nil
                 } else {
                     break
                 }
                 index += 1
             }
-            // Non-ASCII names are legal XML but rare; XMLParser handles them.
-            if index < count, bytes[index] >= 0x80 { return nil }
             return index > start && !segmentStart ? index : nil
         }
 
@@ -153,8 +175,22 @@ enum XMLFastParser {
                 digits += 1
                 index += 1
             }
-            guard index < count, digits > 0, XML.isXMLChar(value), let scalar = Unicode.Scalar(value) else { return false }
-            out.append(contentsOf: Array(String(scalar).utf8))
+            guard index < count, digits > 0, XML.isXMLChar(value), Unicode.Scalar(value) != nil else { return false }
+            if value < 0x80 {
+                out.append(UInt8(value))
+            } else if value < 0x800 {
+                out.append(UInt8(0xC0 | (value >> 6)))
+                out.append(UInt8(0x80 | (value & 0x3F)))
+            } else if value < 0x10000 {
+                out.append(UInt8(0xE0 | (value >> 12)))
+                out.append(UInt8(0x80 | ((value >> 6) & 0x3F)))
+                out.append(UInt8(0x80 | (value & 0x3F)))
+            } else {
+                out.append(UInt8(0xF0 | (value >> 18)))
+                out.append(UInt8(0x80 | ((value >> 12) & 0x3F)))
+                out.append(UInt8(0x80 | ((value >> 6) & 0x3F)))
+                out.append(UInt8(0x80 | (value & 0x3F)))
+            }
             i = index + 1
             return true
         }
@@ -280,13 +316,38 @@ enum XMLFastParser {
             return seen.first == "version"
         }
 
+        @inline(__always)
+        private static func sortAndValidateUnique(_ list: inout [(name: String, value: String)]) -> Bool {
+            let n = list.count
+            if n <= 1 { return true }
+            if n == 2 {
+                if list[0].name == list[1].name { return false }
+                if list[0].name > list[1].name { list.swapAt(0, 1) }
+                return true
+            }
+            var sorted = true
+            for k in 1..<n {
+                if list[k].name <= list[k - 1].name {
+                    if list[k].name == list[k - 1].name { return false }
+                    sorted = false
+                    break
+                }
+            }
+            if sorted { return true }
+            list.sort { $0.name < $1.name }
+            for k in 1..<n where list[k].name == list[k - 1].name { return false }
+            return true
+        }
+
         mutating func document() -> XML.Document? {
             guard declaration() else { return nil }
             skipSpace()
             var root: XML.Element?
             var stack: [XML.Element] = []
+            stack.reserveCapacity(16)
             // Start-tag name ranges, to match end tags without building strings.
             var names: [(start: Int, end: Int)] = []
+            names.reserveCapacity(16)
             var namespaces: [(name: String, value: String)] = []
             var others: [(name: String, value: String)] = []
 
@@ -335,36 +396,50 @@ enum XMLFastParser {
                         i += 1
                         skipSpace()
                         guard let value = attributeValue() else { return nil }
-                        let isNamespace = matches("xmlns", at: attributeStart)
-                            && (attributeEnd == attributeStart + 5 || bytes[attributeStart + 5] == 0x3A)
+                        let attrLen = attributeEnd - attributeStart
+                        let startsWithX = attrLen >= 4 && bytes[attributeStart] == 0x78
+                        let isNamespace = startsWithX && attrLen >= 5 && matches("xmlns", at: attributeStart)
+                            && (attrLen == 5 || bytes[attributeStart + 5] == 0x3A)
                         if isNamespace {
                             // Declaring the empty namespace for a prefix, or
                             // touching the reserved xml/xmlns prefixes, has
                             // rules XMLParser enforces; leave those to it.
-                            let prefixed = attributeEnd > attributeStart + 5
+                            let prefixed = attrLen > 5
                             if prefixed && value.isEmpty { return nil }
-                            if matches("xmlns:xml", at: attributeStart) { return nil }
+                            if attrLen >= 9 && matches("xmlns:xml", at: attributeStart) { return nil }
                             namespaces.append((string(attributeStart, attributeEnd), value))
                         } else {
-                            if matches("xml:", at: attributeStart) {
+                            if startsWithX && matches("xml:", at: attributeStart) {
                                 // xml:space in its two defined values is an
                                 // ordinary attribute; other xml: names are not.
-                                guard attributeEnd - attributeStart == 9, matches("xml:space", at: attributeStart),
+                                guard attrLen == 9, matches("xml:space", at: attributeStart),
                                       value == "preserve" || value == "default" else { return nil }
                             }
                             others.append((string(attributeStart, attributeEnd), value))
                         }
                     }
-                    if matches("xml:", at: nameStart) || matches("xmlns:", at: nameStart) { return nil }
+                    if end - nameStart >= 4 && bytes[nameStart] == 0x78
+                        && (matches("xml:", at: nameStart) || matches("xmlns:", at: nameStart)) {
+                        return nil
+                    }
                     guard stack.count < XML.maxDepth else { return nil }
                     // The order XMLParser's attribute dictionary is given:
                     // namespace declarations, then the rest, each sorted.
-                    if namespaces.count > 1 { namespaces.sort { $0.name < $1.name } }
-                    if others.count > 1 { others.sort { $0.name < $1.name } }
-                    for list in [namespaces, others] where list.count > 1 {
-                        for index in 1..<list.count where list[index].name == list[index - 1].name { return nil }
+                    guard Self.sortAndValidateUnique(&namespaces),
+                          Self.sortAndValidateUnique(&others) else { return nil }
+                    let attributes: [(name: String, value: String)]
+                    if namespaces.isEmpty {
+                        attributes = others.isEmpty ? [] : Array(others)
+                    } else if others.isEmpty {
+                        attributes = Array(namespaces)
+                    } else {
+                        var combined: [(name: String, value: String)] = []
+                        combined.reserveCapacity(namespaces.count + others.count)
+                        combined.append(contentsOf: namespaces)
+                        combined.append(contentsOf: others)
+                        attributes = combined
                     }
-                    let element = XML.Element(string(nameStart, end), attributes: namespaces + others)
+                    let element = XML.Element(string(nameStart, end), attributes: attributes)
                     if let parent = stack.last {
                         parent.children.append(.element(element))
                     } else {
@@ -377,6 +452,7 @@ enum XMLFastParser {
                         names.append((nameStart, end))
                     }
                 }
+                if i < count, bytes[i] == 0x3C { continue }
                 var text: String?
                 guard characterData(&text) else { return nil }
                 if let text, let parent = stack.last { parent.children.append(.text(text)) }

@@ -259,65 +259,75 @@ public enum XML {
 
         /// Serialize this element (and subtree) without an XML declaration.
         ///
-        /// Iterative for the reason given on `deinit`. Output is byte-for-byte
-        /// what the recursive form produced: a `.close` step is pushed beneath
-        /// an element's children so it emits after them, and children are
-        /// pushed in reverse so they pop in document order.
+        /// Iterative for the reason given on `deinit`, writing UTF-8 bytes
+        /// directly with an `O(depth)` child-index frame stack. Output is
+        /// byte-for-byte identical to the recursive form.
         public func serialized() -> String {
-            var out = ""
-            var stack: [SerializationStep] = [.open(self)]
-            while let step = stack.popLast() {
-                switch step {
-                case .text(let text):
-                    out += XML.escapeText(text)
-                case .verbatim(let markup):
-                    out += markup
-                case .close(let name):
-                    out += "</"
-                    out += name
-                    out += ">"
-                case .open(let element):
-                    out += "<"
-                    out += element.name
-                    for attribute in element.attributes {
-                        out += " "
-                        out += attribute.name
-                        out += "=\""
-                        out += XML.escapeAttributeValue(attribute.value)
-                        out += "\""
-                    }
-                    if element.children.isEmpty {
-                        out += "/>"
-                        continue
-                    }
-                    out += ">"
-                    stack.append(.close(element.name))
-                    for node in element.children.reversed() {
-                        switch node {
-                        case .element(let child): stack.append(.open(child))
-                        case .text(let text): stack.append(.text(text))
-                        case .comment(let body):
-                            stack.append(.verbatim(XML.commentMarkup(body)))
-                        case .processingInstruction(let target, let data):
-                            stack.append(.verbatim(
-                                XML.processingInstructionMarkup(target: target, data: data)))
-                        }
-                    }
-                }
-            }
-            return out
+            var out: [UInt8] = []
+            out.reserveCapacity(256)
+            appendSerialized(into: &out)
+            return String(decoding: out, as: UTF8.self)
         }
 
-        /// One unit of pending serialization work. `close` carries the name
-        /// rather than the element so the step cannot keep a subtree alive.
-        /// `verbatim` carries already-rendered markup (a comment or processing
-        /// instruction), which is emitted as-is — XML defines no escaping
-        /// inside either, so escaping one would change what it says.
-        private enum SerializationStep {
-            case open(Element)
-            case text(String)
-            case verbatim(String)
-            case close(String)
+        private struct SerializationFrame {
+            let element: Element
+            var nextChild: Int
+        }
+
+        fileprivate func appendSerialized(into out: inout [UInt8]) {
+            var stack: [SerializationFrame] = []
+            stack.reserveCapacity(16)
+
+            @inline(__always)
+            func emitOpen(_ element: Element) -> Bool {
+                out.append(0x3C) // <
+                out.append(contentsOf: element.name.utf8)
+                for attribute in element.attributes {
+                    out.append(0x20) // space
+                    out.append(contentsOf: attribute.name.utf8)
+                    out.append(0x3D) // =
+                    out.append(0x22) // "
+                    XML.appendEscapedAttributeValue(attribute.value, into: &out)
+                    out.append(0x22) // "
+                }
+                if element.children.isEmpty {
+                    out.append(0x2F) // /
+                    out.append(0x3E) // >
+                    return false
+                }
+                out.append(0x3E) // >
+                return true
+            }
+
+            if emitOpen(self) {
+                stack.append(SerializationFrame(element: self, nextChild: 0))
+            }
+            while !stack.isEmpty {
+                let top = stack.count - 1
+                let element = stack[top].element
+                let childIndex = stack[top].nextChild
+                if childIndex < element.children.count {
+                    stack[top].nextChild = childIndex + 1
+                    switch element.children[childIndex] {
+                    case .element(let child):
+                        if emitOpen(child) {
+                            stack.append(SerializationFrame(element: child, nextChild: 0))
+                        }
+                    case .text(let text):
+                        XML.appendEscapedText(text, into: &out)
+                    case .comment(let body):
+                        out.append(contentsOf: XML.commentMarkup(body).utf8)
+                    case .processingInstruction(let target, let data):
+                        out.append(contentsOf: XML.processingInstructionMarkup(target: target, data: data).utf8)
+                    }
+                } else {
+                    out.append(0x3C) // <
+                    out.append(0x2F) // /
+                    out.append(contentsOf: element.name.utf8)
+                    out.append(0x3E) // >
+                    stack.removeLast()
+                }
+            }
         }
     }
 
@@ -724,6 +734,15 @@ public enum XML {
         }
     }
 
+    private static let xmlDeclarationBytes: [UInt8] = Array("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n".utf8)
+    private static let ampBytes: [UInt8] = Array("&amp;".utf8)
+    private static let ltBytes: [UInt8] = Array("&lt;".utf8)
+    private static let gtBytes: [UInt8] = Array("&gt;".utf8)
+    private static let quotBytes: [UInt8] = Array("&quot;".utf8)
+    private static let tabEntityBytes: [UInt8] = Array("&#9;".utf8)
+    private static let lfEntityBytes: [UInt8] = Array("&#10;".utf8)
+    private static let crEntityBytes: [UInt8] = Array("&#13;".utf8)
+
     /// Serialize a root element into a complete UTF-8 document, with the
     /// Office-style XML declaration.
     public static func document(_ root: Element) -> Data {
@@ -733,11 +752,13 @@ public enum XML {
     /// Serialize a whole document — prologue markup, root, epilogue markup —
     /// with the Office-style XML declaration.
     public static func document(_ document: Document) -> Data {
-        var out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
-        for markup in document.prologue { out += self.markup(markup) }
-        out += document.root.serialized()
-        for markup in document.epilogue { out += self.markup(markup) }
-        return Data(out.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(1024)
+        out.append(contentsOf: xmlDeclarationBytes)
+        for markup in document.prologue { out.append(contentsOf: self.markup(markup).utf8) }
+        document.root.appendSerialized(into: &out)
+        for markup in document.epilogue { out.append(contentsOf: self.markup(markup).utf8) }
+        return Data(out)
     }
 
     // MARK: - Comments and processing instructions
@@ -811,6 +832,26 @@ public enum XML {
 
     // MARK: - Escaping
 
+    @inline(__always)
+    private static func appendUTF8(_ scalar: Unicode.Scalar, into out: inout [UInt8]) {
+        let v = scalar.value
+        if v < 0x80 {
+            out.append(UInt8(v))
+        } else if v < 0x800 {
+            out.append(UInt8(0xC0 | (v >> 6)))
+            out.append(UInt8(0x80 | (v & 0x3F)))
+        } else if v < 0x10000 {
+            out.append(UInt8(0xE0 | (v >> 12)))
+            out.append(UInt8(0x80 | ((v >> 6) & 0x3F)))
+            out.append(UInt8(0x80 | (v & 0x3F)))
+        } else {
+            out.append(UInt8(0xF0 | (v >> 18)))
+            out.append(UInt8(0x80 | ((v >> 12) & 0x3F)))
+            out.append(UInt8(0x80 | ((v >> 6) & 0x3F)))
+            out.append(UInt8(0x80 | (v & 0x3F)))
+        }
+    }
+
     /// Escape `& < >` (and CR, which XML line-ending normalization would turn
     /// into LF on any reparse) for use inside text content, omitting scalars
     /// outside XML 1.0 `Char`. Non-ASCII passes through verbatim (the output is UTF-8).
@@ -818,28 +859,29 @@ public enum XML {
     /// Escaping MUST iterate Unicode scalars, not Characters: a `&` followed by
     /// a combining mark forms a single grapheme cluster that `== "&"` misses,
     /// which would emit a bare ampersand no parser can reopen.
-    fileprivate static func escapeText(_ string: String) -> String {
-        // Fast path: nothing to escape or strip.
-        guard string.utf8.contains(where: {
-            $0 == UInt8(ascii: "&") || $0 == UInt8(ascii: "<")
-                || $0 == UInt8(ascii: ">") || $0 == 0x0D
-                || mayContainDisallowedXMLByte($0)
-        }) else {
-            return string
-        }
-        var out = String.UnicodeScalarView()
-        out.reserveCapacity(string.unicodeScalars.count + 16)
-        for scalar in string.unicodeScalars {
-            guard isXMLChar(scalar.value) else { continue }
-            switch scalar {
-            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
-            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
-            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
-            case "\r": out.append(contentsOf: "&#13;".unicodeScalars)
-            default: out.append(scalar)
+    fileprivate static func appendEscapedText(_ string: String, into out: inout [UInt8]) {
+        guard !string.isEmpty else { return }
+        var needsSlowPath = false
+        for b in string.utf8 {
+            if b == 0x26 || b == 0x3C || b == 0x3E || b == 0x0D || mayContainDisallowedXMLByte(b) {
+                needsSlowPath = true
+                break
             }
         }
-        return String(out)
+        if !needsSlowPath {
+            out.append(contentsOf: string.utf8)
+            return
+        }
+        for scalar in string.unicodeScalars {
+            guard isXMLChar(scalar.value) else { continue }
+            switch scalar.value {
+            case 0x26: out.append(contentsOf: ampBytes)
+            case 0x3C: out.append(contentsOf: ltBytes)
+            case 0x3E: out.append(contentsOf: gtBytes)
+            case 0x0D: out.append(contentsOf: crEntityBytes)
+            default: appendUTF8(scalar, into: &out)
+            }
+        }
     }
 
     /// Escape `& < > "` plus TAB/LF/CR for use inside a double-quoted attribute
@@ -847,32 +889,32 @@ public enum XML {
     /// must be character references: XML attribute-value normalization replaces
     /// literal tab/newline bytes with spaces on every conforming reparse,
     /// silently corrupting round-trips (e.g. multi-line alt text) if written bare.
-    fileprivate static func escapeAttributeValue(_ string: String) -> String {
-        // Fast path: nothing to escape or strip.
-        guard string.utf8.contains(where: {
-            $0 == UInt8(ascii: "&") || $0 == UInt8(ascii: "<")
-                || $0 == UInt8(ascii: ">") || $0 == UInt8(ascii: "\"")
-                || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D
-                || mayContainDisallowedXMLByte($0)
-        }) else {
-            return string
-        }
-        var out = String.UnicodeScalarView()
-        out.reserveCapacity(string.unicodeScalars.count + 16)
-        for scalar in string.unicodeScalars {
-            guard isXMLChar(scalar.value) else { continue }
-            switch scalar {
-            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
-            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
-            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
-            case "\"": out.append(contentsOf: "&quot;".unicodeScalars)
-            case "\t": out.append(contentsOf: "&#9;".unicodeScalars)
-            case "\n": out.append(contentsOf: "&#10;".unicodeScalars)
-            case "\r": out.append(contentsOf: "&#13;".unicodeScalars)
-            default: out.append(scalar)
+    fileprivate static func appendEscapedAttributeValue(_ string: String, into out: inout [UInt8]) {
+        guard !string.isEmpty else { return }
+        var needsSlowPath = false
+        for b in string.utf8 {
+            if b < 0x20 || b == 0x22 || b == 0x26 || b == 0x3C || b == 0x3E || b == 0xEF {
+                needsSlowPath = true
+                break
             }
         }
-        return String(out)
+        if !needsSlowPath {
+            out.append(contentsOf: string.utf8)
+            return
+        }
+        for scalar in string.unicodeScalars {
+            guard isXMLChar(scalar.value) else { continue }
+            switch scalar.value {
+            case 0x26: out.append(contentsOf: ampBytes)
+            case 0x3C: out.append(contentsOf: ltBytes)
+            case 0x3E: out.append(contentsOf: gtBytes)
+            case 0x22: out.append(contentsOf: quotBytes)
+            case 0x09: out.append(contentsOf: tabEntityBytes)
+            case 0x0A: out.append(contentsOf: lfEntityBytes)
+            case 0x0D: out.append(contentsOf: crEntityBytes)
+            default: appendUTF8(scalar, into: &out)
+            }
+        }
     }
 
     // MARK: - SAX bridge
