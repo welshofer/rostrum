@@ -107,8 +107,13 @@ public final class Table {
     /// Set row heights (top to bottom) and resize the frame to match.
     @discardableResult
     public func rowHeights(_ heights: [EMU]) -> Table {
-        let rows = TableGridSnapshot(tbl).rows
-        for (i, h) in heights.enumerated() where i < rows.count { rows[i][attribute: "h"] = String(max(0, h.rawValue)) }
+        var i = 0
+        for node in tbl.children {
+            guard case .element(let row) = node, row.name == "a:tr" else { continue }
+            if i >= heights.count { break }
+            row[attribute: "h"] = String(max(0, heights[i].rawValue))
+            i += 1
+        }
         syncFrameExtent()
         part.markDirty()
         return self
@@ -117,13 +122,30 @@ public final class Table {
     /// Fill cell text row-major; tolerant of size mismatch.
     @discardableResult
     public func setContents(_ grid: [[String]]) -> Table {
-        let snapshot = TableGridSnapshot(tbl)
-        for (r, rowValues) in grid.enumerated() where r < snapshot.rows.count {
-            for (c, value) in rowValues.enumerated()
-            where c < snapshot.columns.count && c < snapshot.cells[r].count {
-                TableCell(tc: snapshot.cells[r][c], part: part, package: package).text = value
+        let colCount = columnCount
+        guard colCount > 0, !grid.isEmpty else { return self }
+        var r = 0
+        var mutated = false
+        for node in tbl.children {
+            guard case .element(let tr) = node, tr.name == "a:tr" else { continue }
+            if r >= grid.count { break }
+            let rowValues = grid[r]
+            let limit = Swift.min(colCount, rowValues.count)
+            var c = 0
+            for child in tr.children {
+                guard case .element(let tc) = child, tc.name == "a:tc" else { continue }
+                if c >= limit { break }
+                let txBody = tc.getOrAddChild("a:txBody", beforeAnyOf: ["a:tcPr"])
+                txBody.removeChildren(named: "a:p")
+                let t = XML.Element("a:t", children: [.text(rowValues[c])])
+                let run = XML.Element("a:r", children: [.element(t)])
+                txBody.appendElement(XML.Element("a:p", children: [.element(run)]))
+                c += 1
+                mutated = true
             }
+            r += 1
         }
+        if mutated { part.markDirty() }
         return self
     }
 
@@ -146,9 +168,20 @@ public final class Table {
         // Bounded: these are file-supplied on an opened deck, and a running
         // Int sum over unbounded widths overflows — which is a crash, not an
         // error the caller can handle.
-        let cx = (tbl.firstChild(named: "a:tblGrid")?.children(named: "a:gridCol") ?? [])
-            .reduce(0) { $0 + max(0, $1.coordinate("w") ?? 0) }
-        let cy = rows.reduce(0) { $0 + max(0, $1.coordinate("h") ?? 0) }
+        var cx = 0
+        if let grid = tbl.firstChild(named: "a:tblGrid") {
+            for node in grid.children {
+                if case .element(let col) = node, col.name == "a:gridCol" {
+                    cx += max(0, col.coordinate("w") ?? 0)
+                }
+            }
+        }
+        var cy = 0
+        for node in tbl.children {
+            if case .element(let row) = node, row.name == "a:tr" {
+                cy += max(0, row.coordinate("h") ?? 0)
+            }
+        }
         ext[attribute: "cx"] = String(cx)
         ext[attribute: "cy"] = String(cy)
     }
@@ -166,11 +199,21 @@ public final class Table {
         return tc
     }
 
-    private var rows: [XML.Element] { tbl.children(named: "a:tr") }
+    public var rowCount: Int {
+        var count = 0
+        for node in tbl.children {
+            if case .element(let child) = node, child.name == "a:tr" { count += 1 }
+        }
+        return count
+    }
 
-    public var rowCount: Int { rows.count }
     public var columnCount: Int {
-        tbl.firstChild(named: "a:tblGrid")?.children(named: "a:gridCol").count ?? 0
+        guard let grid = tbl.firstChild(named: "a:tblGrid") else { return 0 }
+        var count = 0
+        for node in grid.children {
+            if case .element(let child) = node, child.name == "a:gridCol" { count += 1 }
+        }
+        return count
     }
 
     /// The cell at `row`, `column`.
@@ -204,19 +247,33 @@ public final class Table {
     }
 
     public func setColumnWidth(_ column: Int, _ width: EMU) {
-        guard let cols = tbl.firstChild(named: "a:tblGrid")?.children(named: "a:gridCol"),
-              cols.indices.contains(column) else { return }
-        cols[column][attribute: "w"] = String(max(0, width.rawValue))
-        syncFrameExtent()
-        part.markDirty()
+        guard column >= 0, let grid = tbl.firstChild(named: "a:tblGrid") else { return }
+        var remaining = column
+        for node in grid.children {
+            guard case .element(let col) = node, col.name == "a:gridCol" else { continue }
+            if remaining == 0 {
+                col[attribute: "w"] = String(max(0, width.rawValue))
+                syncFrameExtent()
+                part.markDirty()
+                return
+            }
+            remaining -= 1
+        }
     }
 
     public func setRowHeight(_ row: Int, _ height: EMU) {
-        let rows = TableGridSnapshot(tbl).rows
-        guard rows.indices.contains(row) else { return }
-        rows[row][attribute: "h"] = String(max(0, height.rawValue))
-        syncFrameExtent()
-        part.markDirty()
+        guard row >= 0 else { return }
+        var remaining = row
+        for node in tbl.children {
+            guard case .element(let candidate) = node, candidate.name == "a:tr" else { continue }
+            if remaining == 0 {
+                candidate[attribute: "h"] = String(max(0, height.rawValue))
+                syncFrameExtent()
+                part.markDirty()
+                return
+            }
+            remaining -= 1
+        }
     }
 
     /// Header-row and banded-row style flags (rendering follows the table
@@ -329,10 +386,17 @@ public final class TableCell {
         tc.getOrAddChild("a:tcPr")
     }
 
+    private static let fillChoiceNameSet = Set(Fill.choiceNames)
+    private static let tcPrFillSuccessors = ["a:headers", "a:extLst"]
+
     public func setFill(_ fill: Fill) throws {
         let element = try fill.fillElement(embeddingInto: part, package: package)
-        for name in Fill.choiceNames { tcPr.removeChildren(named: name) }
-        tcPr.insertChild(element, beforeAnyOf: ["a:headers", "a:extLst"])
+        let pr = tcPr
+        pr.children.removeAll {
+            if case .element(let child) = $0 { return Self.fillChoiceNameSet.contains(child.name) }
+            return false
+        }
+        pr.insertChild(element, beforeAnyOf: Self.tcPrFillSuccessors)
         part.markDirty()
     }
 

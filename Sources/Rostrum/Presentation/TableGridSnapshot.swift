@@ -53,11 +53,15 @@ struct TableMergeTopology {
             guard let value = Int(raw), value > 0 else { throw invalid() }
             return value
         }
+        var sawMergeFlag = false
         for (r, cells) in grid.cells.enumerated() {
             if requireRectangular && cells.count != grid.columns.count { throw invalid() }
             for (c, cell) in cells.enumerated() {
                 let rs = try span(cell, "rowSpan"), cs = try span(cell, "gridSpan")
-                if Self.flag(cell, "hMerge") || Self.flag(cell, "vMerge") { continue }
+                if Self.flag(cell, "hMerge") || Self.flag(cell, "vMerge") {
+                    sawMergeFlag = true
+                    continue
+                }
                 guard rs > 1 || cs > 1 else { continue }
                 // Subtraction avoids an overflow from hostile span attributes.
                 guard c < grid.columns.count, rs <= grid.rows.count - r,
@@ -73,6 +77,11 @@ struct TableMergeTopology {
                 }
                 regions.append(region)
             }
+        }
+        if regions.isEmpty {
+            if sawMergeFlag { throw invalid() }
+            self.regions = regions; self.owners = owners
+            return
         }
         for (r, cells) in grid.cells.enumerated() {
             for (c, cell) in cells.enumerated() {
