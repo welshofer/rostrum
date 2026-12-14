@@ -148,11 +148,13 @@ public enum StructuredLayout {
         // 22 pt: a single 14-pt line at the body line height can measure taller
         // than the band (the shipped default does), and its output is unchanged.
         if kind == .cycle, let label = cycleReturnLabel, !label.isEmpty {
+            guard !label.contains(where: \.isNewline) else {
+                throw LayoutError.cannotFit("The cycle caption would wrap past its single line in this template region.")
+            }
             let caption = cycleCaptionStyle(style, scale: scale).type(.body)
             let wrapped = engine.measuredHeight(label, style: caption, width: region.width.points)
             let unwrapped = engine.measuredHeight(label, style: caption, width: cycleCaptionUnwrappedWidth)
-            guard !label.contains(where: \.isNewline), wrapped.isFinite,
-                  wrapped <= max(cycleCaptionHeight * scale, unwrapped) else {
+            guard wrapped.isFinite, wrapped <= max(cycleCaptionHeight * scale, unwrapped) else {
                 throw LayoutError.cannotFit("The cycle caption would wrap past its single line in this template region.")
             }
         }
@@ -184,9 +186,59 @@ public enum StructuredLayout {
             var hs = baseHeadingStyle
             hs.sizePt = startHeadingSize
             var hh = engine.measuredHeight(item.heading, style: hs, width: width)
-            while hh + dh > available && hs.sizePt > floorSize {
-                hs.sizePt = max(floorSize, hs.sizePt - 1)
-                hh = engine.measuredHeight(item.heading, style: hs, width: width)
+            if hh + dh > available, hs.sizePt > floorSize {
+                let monotoneTracking = hs.trackingPt.isFinite
+                    && (hs.trackingPt >= 0 || (floorSize - 0.005) * 0.25 + hs.trackingPt >= 0.01)
+                let canBinarySearch = !engine.hasHostMeasurer
+                    && engine.presentation.fonts.isEmpty
+                    && engine.presentation.fonts.previewAdvance == nil
+                    && monotoneTracking
+                    && !item.heading.utf8.contains(where: { $0 == 9 || $0 == 10 || $0 == 13 })
+                if canBinarySearch {
+                    var maxSteps = Int(ceil(startHeadingSize - floorSize))
+                    while startHeadingSize - Double(maxSteps) > floorSize { maxSteps += 1 }
+                    while maxSteps > 1, startHeadingSize - Double(maxSteps - 1) <= floorSize { maxSteps -= 1 }
+                    if maxSteps > 2 {
+                        hs.sizePt = floorSize
+                        let minH = engine.measuredHeight(item.heading, style: hs, width: width)
+                        if minH + dh <= available {
+                            var bestSize = floorSize
+                            var bestHeight = minH
+                            var low = 1
+                            var high = maxSteps - 1
+                            while low <= high {
+                                try Task.checkCancellation()
+                                let mid = (low + high) / 2
+                                let candidateSize = max(floorSize, startHeadingSize - Double(mid))
+                                hs.sizePt = candidateSize
+                                let candidateH = engine.measuredHeight(item.heading, style: hs, width: width)
+                                if candidateH + dh <= available {
+                                    bestSize = candidateSize
+                                    bestHeight = candidateH
+                                    high = mid - 1
+                                } else {
+                                    low = mid + 1
+                                }
+                            }
+                            hs.sizePt = bestSize
+                            hh = bestHeight
+                        } else {
+                            hh = minH
+                        }
+                    } else {
+                        while hh + dh > available && hs.sizePt > floorSize {
+                            try Task.checkCancellation()
+                            hs.sizePt = max(floorSize, hs.sizePt - 1)
+                            hh = engine.measuredHeight(item.heading, style: hs, width: width)
+                        }
+                    }
+                } else {
+                    while hh + dh > available && hs.sizePt > floorSize {
+                        try Task.checkCancellation()
+                        hs.sizePt = max(floorSize, hs.sizePt - 1)
+                        hh = engine.measuredHeight(item.heading, style: hs, width: width)
+                    }
+                }
             }
             guard hh + dh <= available else { throw LayoutError.cannotFit("Structured item ‘\(item.heading)’ needs a roomier template layout.") }
             typography.append((hs.sizePt, hh, dh))

@@ -409,6 +409,22 @@ public struct TableStyleResolver {
         return false
     }
 
+    private static func needsColorResolution(_ element: XML.Element, depth: Int = 0) -> Bool {
+        if element.name == "a:srgbClr" {
+            return hasChildElement(element)
+        }
+        if DrawingColor.colorElementSet.contains(element.name) {
+            return true
+        }
+        guard depth < 8 else { return true }
+        for child in element.children {
+            if case .element(let sub) = child, needsColorResolution(sub, depth: depth + 1) {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func removeFillChildren(from element: XML.Element) {
         element.children.removeAll {
             if case .element(let child) = $0 { return fillChoiceNameSet.contains(child.name) }
@@ -416,20 +432,27 @@ public struct TableStyleResolver {
         }
     }
 
-    private func applyingCell(direct: XML.Element?, to base: Effective, resolvedBase: Bool = false) -> Effective {
+    private func applyingCell(direct: XML.Element?, to base: Effective,
+                              resolvedBase: Bool = false, readOnlyDirect: Bool = false) -> Effective {
         let properties = base.properties, text = base.text
         var fillOwner = base.fillOwner
         if let direct {
             for attribute in direct.attributes { properties[attribute: attribute.name] = attribute.value }
             for node in direct.children {
                 guard case .element(let child) = node else { continue }
-                let copy = child.deepCopy()
-                if resolvedBase { resolveColors(in: copy) }
+                let overlay: XML.Element
+                if resolvedBase && readOnlyDirect && !Self.needsColorResolution(child) {
+                    overlay = child
+                } else {
+                    let copy = child.deepCopy()
+                    if resolvedBase { resolveColors(in: copy) }
+                    overlay = copy
+                }
                 if Self.fillChoiceNameSet.contains(child.name) {
                     Self.removeFillChildren(from: properties)
-                    properties.appendElement(copy); fillOwner = table.part
+                    properties.appendElement(overlay); fillOwner = table.part
                 } else {
-                    properties.removeChildren(named: child.name); properties.appendElement(copy)
+                    properties.removeChildren(named: child.name); properties.appendElement(overlay)
                 }
             }
         }
@@ -543,12 +566,14 @@ public struct TableStyleResolver {
             }
             if let direct = resolver.grid.cells[row][column].firstChild(named: "a:tcPr"),
                !direct.attributes.isEmpty || TableStyleResolver.hasChildElement(direct) {
-                // Overlay only replaces root attributes/children. Resolve copied
-                // direct children separately; cached descendants stay read-only.
+                // Overlay only replaces root attributes/children. Direct children
+                // without theme/transform colors are reused read-only; others are
+                // copied and resolved separately so cached/DOM subtrees stay intact.
                 return resolver.applyingCell(direct: direct,
                     to: Effective(properties: XML.Element(base.properties.name,
                         attributes: base.properties.attributes, children: base.properties.children),
-                        text: base.text, fillOwner: base.fillOwner), resolvedBase: true)
+                        text: base.text, fillOwner: base.fillOwner),
+                    resolvedBase: true, readOnlyDirect: true)
             }
             return base
         }
@@ -583,17 +608,28 @@ public struct TableStyleResolver {
         Self.mergeText(source, into: target, theme: theme)
     }
 
+    private static func firstColorChild(in element: XML.Element) -> XML.Element? {
+        for child in element.children {
+            if case .element(let node) = child, DrawingColor.colorElementSet.contains(node.name) {
+                return node
+            }
+        }
+        return nil
+    }
+
     private static func mergeText(_ source: XML.Element, into target: XML.Element, theme: Theme) {
         for name in ["b", "i"] {
             if let value = source[attribute: name], value != "def" { target[attribute: name] = value == "on" ? "1" : value == "off" ? "0" : value }
         }
-        if let color = source.childElements.first(where: { $0.name.hasSuffix("Clr") }) {
+        let font = source.firstChild(named: "a:font")
+        let fontRef = font == nil ? source.firstChild(named: "a:fontRef") : nil
+        if let color = firstColorChild(in: source) ?? fontRef.flatMap(firstColorChild(in:)) {
             let fill = XML.Element("a:solidFill", children: [.element(color.deepCopy())])
             target.removeChildren(named: "a:solidFill"); target.appendElement(fill)
         }
-        if let font = source.firstChild(named: "a:font") {
+        if let font {
             for child in font.childElements { target.removeChildren(named: child.name); target.appendElement(child.deepCopy()) }
-        } else if let font = source.firstChild(named: "a:fontRef"), let index = font[attribute: "idx"] {
+        } else if let fontRef, let index = fontRef[attribute: "idx"] {
             let name: String?
             switch index {
             case "major": name = theme.majorFont
@@ -660,10 +696,8 @@ public struct TableStyleResolver {
                 }
                 continue
             }
-            let wrapper = XML.Element("color", children: [.element(node)])
-            let result = DrawingColor.resolve(in: wrapper, theme: theme)
-            let resolved = result?.color
-            if let resolved {
+            let result = DrawingColor.resolve(colorNode: node, theme: theme)
+            if let resolved = result?.color {
                 node.name = "a:srgbClr"; node.attributes = [("val", resolved.hex)]
                 node.children = node.children.filter { if case .element = $0 { return false }; return true }
                 if let alpha = result?.alpha, alpha < 1 {

@@ -70,12 +70,22 @@ struct SVGPaint {
     }
 
     static func isRenderableColorContainer(_ container: XML.Element?, theme: Theme? = nil) -> Bool {
-        guard let container,
-              let color = container.childElements.first(where: { colorElements.contains($0.name) }) else {
-            return false
+        guard let container else { return false }
+        for child in container.children {
+            if case .element(let color) = child, DrawingColor.colorElementSet.contains(color.name) {
+                return isRenderableColorNode(color, theme: theme)
+            }
         }
-        if color.childElements.contains(where: { $0.name != "a:extLst" && !DrawingColor.supportedTransforms.contains($0.name) }) {
-            return false
+        return false
+    }
+
+    static func isRenderableColorNode(_ color: XML.Element, theme: Theme? = nil) -> Bool {
+        for child in color.children {
+            if case .element(let transform) = child,
+               transform.name != "a:extLst",
+               !DrawingColor.supportedTransforms.contains(transform.name) {
+                return false
+            }
         }
         switch color.name {
         case "a:srgbClr":
@@ -261,10 +271,10 @@ struct SVGPaint {
         for child in blip.childElements {
             if !supportedBlipEffects.contains(child.name) { return true }
             if child.name == "a:duotone" {
-                let colors = child.childElements.filter { colorElements.contains($0.name) }
+                let colors = child.childElements.filter { DrawingColor.colorElementSet.contains($0.name) }
                 if colors.count < 2 { return true }
-                if !isRenderableColorContainer(XML.Element("c", children: [.element(colors[0])]), theme: theme)
-                    || !isRenderableColorContainer(XML.Element("c", children: [.element(colors[1])]), theme: theme) {
+                if !isRenderableColorNode(colors[0], theme: theme)
+                    || !isRenderableColorNode(colors[1], theme: theme) {
                     return true
                 }
             }
@@ -310,10 +320,10 @@ struct SVGPaint {
                     + "<feFuncB type=\"linear\" slope=\"\(s)\" intercept=\"\(ic)\"/>"
                     + "</feComponentTransfer>"
             case "a:duotone":
-                let colorNodes = child.childElements.filter { colorElements.contains($0.name) }
+                let colorNodes = child.childElements.filter { DrawingColor.colorElementSet.contains($0.name) }
                 guard colorNodes.count >= 2,
-                      let c0 = DrawingColor.resolve(in: XML.Element("c", children: [.element(colorNodes[0])]), theme: theme)?.color,
-                      let c1 = DrawingColor.resolve(in: XML.Element("c", children: [.element(colorNodes[1])]), theme: theme)?.color else {
+                      let c0 = DrawingColor.resolve(colorNode: colorNodes[0], theme: theme)?.color,
+                      let c1 = DrawingColor.resolve(colorNode: colorNodes[1], theme: theme)?.color else {
                     break
                 }
                 let r0 = SVGNumber.decimal(Double(c0.red) / 255), r1 = SVGNumber.decimal(Double(c1.red) / 255)
