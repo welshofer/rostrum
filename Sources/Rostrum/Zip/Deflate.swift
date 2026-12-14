@@ -49,10 +49,14 @@ public enum Deflate {
 
     public static func deflate(_ input: Data) -> Data {
         let n = input.count
-        var writer = BitWriter()
-        writer.reserve(n / 2 + 16)
+        var writer = BitWriter(initialCapacity: n / 2 + 16)
+        var literalFrequency = [Int](repeating: 0, count: 286)
+        var distanceFrequency = [Int](repeating: 0, count: 30)
+        literalFrequency[256] = 1
+        var extraPayloadBits = 0
         if n == 0 {
-            writeBlock([], [], rawBase: nil, rawCount: 0, isFinal: true, into: &writer)
+            writeBlock([], [], literalFrequency: literalFrequency, distanceFrequency: distanceFrequency,
+                       extraPayloadBits: 0, rawBase: nil, rawCount: 0, isFinal: true, into: &writer)
             return writer.finish()
         }
 
@@ -76,7 +80,8 @@ public enum Deflate {
         input.withUnsafeBytes { rawInput in
             let bytes = rawInput.bindMemory(to: UInt8.self)
             guard let base = bytes.baseAddress else {
-                writeBlock([], [], rawBase: nil, rawCount: 0, isFinal: true, into: &writer)
+                writeBlock([], [], literalFrequency: literalFrequency, distanceFrequency: distanceFrequency,
+                           extraPayloadBits: 0, rawBase: nil, rawCount: 0, isFinal: true, into: &writer)
                 return
             }
             let rawPtr = UnsafeRawPointer(base)
@@ -91,6 +96,20 @@ public enum Deflate {
                         prev[i & prevMask] = head[h]
                         head[h] = Int32(truncatingIfNeeded: i)
                     }
+                    @inline(__always) func appendLiteral(_ byte: UInt8) {
+                        tokenValues.append(UInt16(byte))
+                        tokenDistances.append(0)
+                        literalFrequency[Int(byte)] += 1
+                    }
+                    @inline(__always) func appendMatch(length: Int, distance: Int) {
+                        tokenValues.append(UInt16(length))
+                        tokenDistances.append(UInt16(distance))
+                        let li = lengthCodeIndex[length]
+                        let di = distanceCode(distance)
+                        literalFrequency[257 + li] += 1
+                        distanceFrequency[di] += 1
+                        extraPayloadBits += lengthExtra[li] + distExtra[di]
+                    }
                     /// Longest match at `pos` that beats `floor` bytes.
                     @inline(__always) func longestMatch(_ pos: Int, floor: Int, chain maxSteps: Int) -> (length: Int, distance: Int) {
                         guard pos + 2 < n else { return (0, 0) }
@@ -101,9 +120,14 @@ public enum Deflate {
                         var cand = Int(head[hash(pos)])
                         var chain = maxSteps
                         let minPos = pos - windowSize
+                        let b0 = base[pos]
+                        let b1 = base[pos + 1]
+                        let b2 = base[pos + 2]
+                        var targetEnd = base[pos + bestLen]
                         while cand >= 0 && cand > minPos && chain > 0 {
-                            // Quick reject: candidate must beat the current best at bestLen.
-                            if base[cand + bestLen] == base[pos + bestLen] {
+                            // Quick reject: candidate must beat the current best at bestLen and match prefix.
+                            if base[cand + bestLen] == targetEnd
+                                && base[cand] == b0 && base[cand + 1] == b1 && base[cand + 2] == b2 {
                                 var len = 0
                                 var mismatched = false
                                 while len + 8 <= maxLen {
@@ -124,6 +148,7 @@ public enum Deflate {
                                     bestLen = len
                                     bestDist = pos - cand
                                     if len >= maxLen || len >= niceMatch { break }
+                                    targetEnd = base[pos + bestLen]
                                 }
                             }
                             cand = Int(prev[cand & prevMask])
@@ -140,12 +165,19 @@ public enum Deflate {
                         if tokenValues.count >= blockTokens {
                             writeBlock(
                                 tokenValues, tokenDistances,
+                                literalFrequency: literalFrequency,
+                                distanceFrequency: distanceFrequency,
+                                extraPayloadBits: extraPayloadBits,
                                 rawBase: base + blockByteStart, rawCount: pos - blockByteStart,
                                 isFinal: false, into: &writer
                             )
                             blockByteStart = pos
                             tokenValues.removeAll(keepingCapacity: true)
                             tokenDistances.removeAll(keepingCapacity: true)
+                            for i in 0..<286 { literalFrequency[i] = 0 }
+                            for i in 0..<30 { distanceFrequency[i] = 0 }
+                            literalFrequency[256] = 1
+                            extraPayloadBits = 0
                         }
                         let match = pending ?? longestMatch(pos, floor: minMatch - 1, chain: maxChain)
                         pending = nil
@@ -156,34 +188,33 @@ public enum Deflate {
                             let next = longestMatch(pos + 1, floor: match.length,
                                                     chain: match.length >= goodMatch ? maxChain / 4 : maxChain)
                             if next.length > match.length {
-                                tokenValues.append(UInt16(base[pos]))
-                                tokenDistances.append(0)
+                                appendLiteral(base[pos])
                                 pos += 1
                                 pending = next
                                 continue
                             }
-                            tokenValues.append(UInt16(match.length))
-                            tokenDistances.append(UInt16(match.distance))
+                            appendMatch(length: match.length, distance: match.distance)
                             let end = pos + match.length
                             pos += 1                      // already inserted
                             while pos < end { insert(pos); pos += 1 }
                             continue
                         }
                         if match.length >= minMatch {
-                            tokenValues.append(UInt16(match.length))
-                            tokenDistances.append(UInt16(match.distance))
+                            appendMatch(length: match.length, distance: match.distance)
                             // Insert hashes for every covered position so later matches see them.
                             let end = pos + match.length
                             while pos < end { insert(pos); pos += 1 }
                         } else {
-                            tokenValues.append(UInt16(base[pos]))
-                            tokenDistances.append(0)
+                            appendLiteral(base[pos])
                             insert(pos)
                             pos += 1
                         }
                     }
                     writeBlock(
                         tokenValues, tokenDistances,
+                        literalFrequency: literalFrequency,
+                        distanceFrequency: distanceFrequency,
+                        extraPayloadBits: extraPayloadBits,
                         rawBase: base + blockByteStart, rawCount: n - blockByteStart,
                         isFinal: true, into: &writer
                     )
@@ -233,28 +264,14 @@ public enum Deflate {
     private static func writeBlock(
         _ values: [UInt16],
         _ distances: [UInt16],
+        literalFrequency: [Int],
+        distanceFrequency: [Int],
+        extraPayloadBits: Int,
         rawBase: UnsafePointer<UInt8>?,
         rawCount: Int,
         isFinal: Bool,
         into writer: inout BitWriter
     ) {
-        var literalFrequency = [Int](repeating: 0, count: 286)
-        var distanceFrequency = [Int](repeating: 0, count: 30)
-        literalFrequency[256] = 1
-        var extraPayloadBits = 0
-        for i in values.indices {
-            let distance = Int(distances[i])
-            if distance == 0 {
-                literalFrequency[Int(values[i])] += 1
-            } else {
-                let li = lengthCodeIndex[Int(values[i])]
-                let di = distanceCode(distance)
-                literalFrequency[257 + li] += 1
-                distanceFrequency[di] += 1
-                extraPayloadBits += lengthExtra[li] + distExtra[di]
-            }
-        }
-
         // Every decoder accepts a complete code; not all accept a one-symbol
         // one. Like zlib, make sure each tree has at least two symbols.
         var literalCounts = literalFrequency
@@ -443,6 +460,15 @@ public enum Deflate {
         return lengths
     }
 
+    /// Precomputed 8-bit bit-reversal table for canonical code emission.
+    private static let reverseByte: [UInt8] = (0..<256).map { value in
+        var v = UInt8(value)
+        v = ((v & 0xF0) >> 4) | ((v & 0x0F) << 4)
+        v = ((v & 0xCC) >> 2) | ((v & 0x33) << 2)
+        v = ((v & 0xAA) >> 1) | ((v & 0x55) << 1)
+        return v
+    }
+
     /// Canonical codes for `lengths`, each bit-reversed so it can be written
     /// LSB-first in one call, packed as `code << 4 | length`.
     static func reversedCodes(_ lengths: [UInt8]) -> [UInt32] {
@@ -455,14 +481,14 @@ public enum Deflate {
             nextCode[length] = code
         }
         var codes = [UInt32](repeating: 0, count: lengths.count)
+        let revTable = Self.reverseByte
         for (symbol, length) in lengths.enumerated() where length != 0 {
-            let canonical = nextCode[Int(length)]
-            nextCode[Int(length)] += 1
-            var reversed = 0
-            for bit in 0..<Int(length) where canonical & (1 << bit) != 0 {
-                reversed |= 1 << (Int(length) - 1 - bit)
-            }
-            codes[symbol] = UInt32(reversed << 4 | Int(length))
+            let len = Int(length)
+            let canonical = nextCode[len]
+            nextCode[len] += 1
+            let rev16 = (Int(revTable[canonical & 0xFF]) << 8) | Int(revTable[(canonical >> 8) & 0xFF])
+            let reversed = rev16 >> (16 - len)
+            codes[symbol] = UInt32(reversed << 4 | len)
         }
         return codes
     }
@@ -507,77 +533,96 @@ public enum Deflate {
     }
 }
 
-/// A bit writer that packs into bytes LSB-first (RFC 1951 bit order).
-struct BitWriter {
-    private var out: [UInt8] = []
+/// A manually grown, zero-copy bit writer that packs into bytes LSB-first
+/// (RFC 1951 bit order). Ownership of `buffer` transfers to `Data` in `finish()`.
+private struct BitWriter {
+    private var buffer: UnsafeMutablePointer<UInt8>
+    private var count: Int = 0
+    private var capacity: Int
     private var bitBuffer: UInt64 = 0
     private var bitCount: Int = 0
 
+    init(initialCapacity: Int = 64) {
+        let cap = Swift.max(64, initialCapacity)
+        self.capacity = cap
+        self.buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: cap)
+    }
+
     var pendingBitCount: Int { bitCount }
 
-    mutating func reserve(_ bytes: Int) { out.reserveCapacity(bytes) }
-
-    /// Write the low `count` (0…32) bits of `value`, least-significant bit first.
     @inline(__always)
-    mutating func writeBits(_ value: Int, _ count: Int) {
-        guard count > 0 else { return }
-        bitBuffer |= (UInt64(truncatingIfNeeded: value) & ((UInt64(1) << UInt64(count)) - 1)) << UInt64(bitCount)
-        bitCount += count
+    private mutating func ensureCapacity(_ extra: Int) {
+        let needed = count + extra
+        guard needed > capacity else { return }
+        let newCapacity = Swift.max(needed, capacity * 2)
+        let grown = UnsafeMutablePointer<UInt8>.allocate(capacity: newCapacity)
+        if count > 0 {
+            grown.update(from: buffer, count: count)
+        }
+        buffer.deallocate()
+        buffer = grown
+        capacity = newCapacity
+    }
+
+    /// Write the low `bits` (0…32) bits of `value`, least-significant bit first.
+    @inline(__always)
+    mutating func writeBits(_ value: Int, _ bits: Int) {
+        guard bits > 0 else { return }
+        bitBuffer |= (UInt64(truncatingIfNeeded: value) & ((UInt64(1) << UInt64(bits)) - 1)) << UInt64(bitCount)
+        bitCount += bits
         if bitCount >= 32 {
-            let word = UInt32(truncatingIfNeeded: bitBuffer)
-            out.append(UInt8(truncatingIfNeeded: word))
-            out.append(UInt8(truncatingIfNeeded: word >> 8))
-            out.append(UInt8(truncatingIfNeeded: word >> 16))
-            out.append(UInt8(truncatingIfNeeded: word >> 24))
+            ensureCapacity(4)
+            let word = UInt32(truncatingIfNeeded: bitBuffer).littleEndian
+            UnsafeMutableRawPointer(buffer + count).storeBytes(of: word, as: UInt32.self)
+            count += 4
             bitBuffer >>= 32
             bitCount -= 32
         }
     }
 
-    /// Emit an RFC 1951 `BTYPE=00` uncompressed stored block (`count <= 65535`).
-    mutating func writeStoredBlock(base: UnsafePointer<UInt8>, count: Int, isFinal: Bool) {
+    /// Emit an RFC 1951 `BTYPE=00` uncompressed stored block (`blockCount <= 65535`).
+    mutating func writeStoredBlock(base: UnsafePointer<UInt8>, count blockCount: Int, isFinal: Bool) {
         writeBits(isFinal ? 1 : 0, 1)
         writeBits(0, 2) // BTYPE = 00
         let rem = bitCount & 7
         if rem != 0 { bitCount += 8 - rem }
+        ensureCapacity(8 + 4 + blockCount)
         while bitCount >= 8 {
-            out.append(UInt8(truncatingIfNeeded: bitBuffer))
+            buffer[count] = UInt8(truncatingIfNeeded: bitBuffer)
+            count += 1
             bitBuffer >>= 8
             bitCount -= 8
         }
         bitBuffer = 0
-        let len = UInt16(count)
+        let len = UInt16(blockCount)
         let nlen = ~len
-        out.append(UInt8(len & 0xFF))
-        out.append(UInt8(len >> 8))
-        out.append(UInt8(nlen & 0xFF))
-        out.append(UInt8(nlen >> 8))
-        out.append(contentsOf: UnsafeBufferPointer(start: base, count: count))
-    }
-
-    /// Write a Huffman code of `count` bits, most-significant bit first (the
-    /// codes themselves are MSB-first, but each bit still enters the byte
-    /// stream LSB-first).
-    mutating func writeHuffman(_ code: Int, _ count: Int) {
-        var i = count - 1
-        while i >= 0 {
-            writeBits((code >> i) & 1, 1)
-            i -= 1
+        buffer[count] = UInt8(len & 0xFF)
+        buffer[count + 1] = UInt8(len >> 8)
+        buffer[count + 2] = UInt8(nlen & 0xFF)
+        buffer[count + 3] = UInt8(nlen >> 8)
+        count += 4
+        if blockCount > 0 {
+            (buffer + count).update(from: base, count: blockCount)
+            count += blockCount
         }
     }
 
-    /// Flush any partial byte and return the stream.
+    /// Flush any partial byte and transfer ownership of the buffer to `Data`.
     mutating func finish() -> Data {
+        ensureCapacity(8)
         while bitCount >= 8 {
-            out.append(UInt8(truncatingIfNeeded: bitBuffer))
+            buffer[count] = UInt8(truncatingIfNeeded: bitBuffer)
+            count += 1
             bitBuffer >>= 8
             bitCount -= 8
         }
         if bitCount > 0 {
-            out.append(UInt8(truncatingIfNeeded: bitBuffer))
+            buffer[count] = UInt8(truncatingIfNeeded: bitBuffer)
+            count += 1
             bitBuffer = 0
             bitCount = 0
         }
-        return Data(out)
+        let ptr = buffer
+        return Data(bytesNoCopy: ptr, count: count, deallocator: .custom { _, _ in ptr.deallocate() })
     }
 }

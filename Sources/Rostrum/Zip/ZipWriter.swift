@@ -90,7 +90,7 @@ public struct ZipWriter {
             return note("entry \(name): \(overflow)")
         }
 
-        addFile(name: name, payload: Self.prepare(data: data, compress: compress))
+        addFile(name: name, nameBytes: nameBytes, payload: Self.prepare(data: data, compress: compress))
     }
 
     struct Payload {
@@ -111,7 +111,10 @@ public struct ZipWriter {
     }
 
     mutating func addFile(name: String, payload: Payload) {
-        let nameBytes = Data(name.utf8)
+        addFile(name: name, nameBytes: Data(name.utf8), payload: payload)
+    }
+
+    private mutating func addFile(name: String, nameBytes: Data, payload: Payload) {
         if let overflow = Self.entryOverflow(
             nameByteCount: nameBytes.count,
             uncompressedSize: UInt64(payload.size),
@@ -259,50 +262,46 @@ public struct ZipWriter {
 
     private func bytes(centralDirectoryOffset: UInt32, centralDirectorySize: UInt32,
                        write: (Data) throws -> Void) throws {
-        var out = Data()
+        var headerBytes: [UInt8] = []
+        headerBytes.reserveCapacity(128)
+        @inline(__always) func u16(_ p: UnsafeMutableRawPointer, _ o: Int, _ v: UInt16) { p.storeBytes(of: v.littleEndian, toByteOffset: o, as: UInt16.self) }
+        @inline(__always) func u32(_ p: UnsafeMutableRawPointer, _ o: Int, _ v: UInt32) { p.storeBytes(of: v.littleEndian, toByteOffset: o, as: UInt32.self) }
+        @inline(__always) func u64(_ p: UnsafeMutableRawPointer, _ o: Int, _ v: UInt64) { p.storeBytes(of: v.littleEndian, toByteOffset: o, as: UInt64.self) }
 
         // Local file headers + data, in insertion order.
+        var fixedLocal = [UInt8](repeating: 0, count: 30)
         for entry in entries {
-            out.appendLE(Self.localHeaderSignature)
-            out.appendLE(Self.versionNeeded)
-            out.appendLE(Self.generalPurposeFlag)
-            out.appendLE(entry.method)
-            out.appendLE(Self.dosEpochTime)
-            out.appendLE(Self.dosEpochDate)
-            out.appendLE(entry.crc)
-            out.appendLE(UInt32(entry.payload.count))  // compressed size
-            out.appendLE(entry.uncompressedSize)
-            out.appendLE(UInt16(entry.nameBytes.count))
-            out.appendLE(UInt16(0))  // extra field length
-            out.append(entry.nameBytes)
-            try write(out)
-            out.removeAll(keepingCapacity: true)
+            fixedLocal.withUnsafeMutableBytes { buf in
+                let p = buf.baseAddress!
+                u32(p, 0, Self.localHeaderSignature); u16(p, 4, Self.versionNeeded); u16(p, 6, Self.generalPurposeFlag)
+                u16(p, 8, entry.method); u16(p, 10, Self.dosEpochTime); u16(p, 12, Self.dosEpochDate)
+                u32(p, 14, entry.crc); u32(p, 18, UInt32(entry.payload.count)); u32(p, 22, entry.uncompressedSize)
+                u16(p, 26, UInt16(entry.nameBytes.count)); u16(p, 28, 0)
+            }
+            headerBytes.removeAll(keepingCapacity: true)
+            headerBytes.append(contentsOf: fixedLocal)
+            headerBytes.append(contentsOf: entry.nameBytes)
+            try write(Data(headerBytes))
             try write(entry.payload)
         }
 
         // Central directory. Its offset is where the local blocks ended, which
         // `finalize()` bounded and passed in.
+        var fixedCentral = [UInt8](repeating: 0, count: 46)
         for entry in entries {
-            out.appendLE(Self.centralHeaderSignature)
-            out.appendLE(Self.versionMadeBy)
-            out.appendLE(Self.versionNeeded)
-            out.appendLE(Self.generalPurposeFlag)
-            out.appendLE(entry.method)
-            out.appendLE(Self.dosEpochTime)
-            out.appendLE(Self.dosEpochDate)
-            out.appendLE(entry.crc)
-            out.appendLE(UInt32(entry.payload.count))  // compressed size
-            out.appendLE(entry.uncompressedSize)
-            out.appendLE(UInt16(entry.nameBytes.count))
-            out.appendLE(UInt16(0))  // extra field length
-            out.appendLE(UInt16(0))  // file comment length
-            out.appendLE(UInt16(0))  // disk number start
-            out.appendLE(UInt16(0))  // internal file attributes
-            out.appendLE(UInt32(0))  // external file attributes
-            out.appendLE(entry.localHeaderOffset)
-            out.append(entry.nameBytes)
-            try write(out)
-            out.removeAll(keepingCapacity: true)
+            fixedCentral.withUnsafeMutableBytes { buf in
+                let p = buf.baseAddress!
+                u32(p, 0, Self.centralHeaderSignature); u16(p, 4, Self.versionMadeBy); u16(p, 6, Self.versionNeeded)
+                u16(p, 8, Self.generalPurposeFlag); u16(p, 10, entry.method); u16(p, 12, Self.dosEpochTime)
+                u16(p, 14, Self.dosEpochDate); u32(p, 16, entry.crc); u32(p, 20, UInt32(entry.payload.count))
+                u32(p, 24, entry.uncompressedSize); u16(p, 28, UInt16(entry.nameBytes.count))
+                u16(p, 30, 0); u16(p, 32, 0); u16(p, 34, 0); u16(p, 36, 0); u32(p, 38, 0)
+                u32(p, 42, entry.localHeaderOffset)
+            }
+            headerBytes.removeAll(keepingCapacity: true)
+            headerBytes.append(contentsOf: fixedCentral)
+            headerBytes.append(contentsOf: entry.nameBytes)
+            try write(Data(headerBytes))
         }
 
         // Zip64, but ONLY for the entry count, and only when it is needed.
@@ -321,56 +320,23 @@ public struct ZipWriter {
         // before is byte-identical to what it was — the corpus gate and the
         // determinism gate both depend on that.
         let needsZip64 = entries.count > 0xFFFF
-        if needsZip64 {
-            let zip64EOCDOffset = UInt64(centralDirectoryOffset) + UInt64(centralDirectorySize)
-            out.appendLE(Self.zip64EOCDSignature)
-            out.appendLE(UInt64(44))                     // size of the rest of this record
-            out.appendLE(UInt16(45))                     // version made by
-            out.appendLE(UInt16(45))                     // version needed (4.5 = zip64)
-            out.appendLE(UInt32(0))                      // this disk
-            out.appendLE(UInt32(0))                      // disk with central directory
-            out.appendLE(UInt64(entries.count))          // entries on this disk
-            out.appendLE(UInt64(entries.count))          // total entries
-            out.appendLE(UInt64(centralDirectorySize))
-            out.appendLE(UInt64(centralDirectoryOffset))
-
-            out.appendLE(Self.zip64LocatorSignature)
-            out.appendLE(UInt32(0))                      // disk with the zip64 EOCD
-            out.appendLE(zip64EOCDOffset)
-            out.appendLE(UInt32(1))                      // total disks
+        var tail = [UInt8](repeating: 0, count: needsZip64 ? 98 : 22)
+        tail.withUnsafeMutableBytes { buf in
+            let p = buf.baseAddress!
+            var off = 0
+            if needsZip64 {
+                let zip64EOCDOffset = UInt64(centralDirectoryOffset) + UInt64(centralDirectorySize)
+                u32(p, 0, Self.zip64EOCDSignature); u64(p, 4, 44); u16(p, 12, 45); u16(p, 14, 45)
+                u32(p, 16, 0); u32(p, 20, 0); u64(p, 24, UInt64(entries.count)); u64(p, 32, UInt64(entries.count))
+                u64(p, 40, UInt64(centralDirectorySize)); u64(p, 48, UInt64(centralDirectoryOffset))
+                u32(p, 56, Self.zip64LocatorSignature); u32(p, 60, 0); u64(p, 64, zip64EOCDOffset); u32(p, 72, 1)
+                off = 76
+            }
+            let countField: UInt16 = needsZip64 ? 0xFFFF : UInt16(entries.count)
+            u32(p, off, Self.eocdSignature); u16(p, off + 4, 0); u16(p, off + 6, 0)
+            u16(p, off + 8, countField); u16(p, off + 10, countField)
+            u32(p, off + 12, centralDirectorySize); u32(p, off + 16, centralDirectoryOffset); u16(p, off + 20, 0)
         }
-
-        // End of central directory record.
-        let countField: UInt16 = needsZip64 ? 0xFFFF : UInt16(entries.count)
-        out.appendLE(Self.eocdSignature)
-        out.appendLE(UInt16(0))  // number of this disk
-        out.appendLE(UInt16(0))  // disk where central directory starts
-        out.appendLE(countField)  // entries on this disk
-        out.appendLE(countField)  // total entries
-        out.appendLE(centralDirectorySize)
-        out.appendLE(centralDirectoryOffset)
-        out.appendLE(UInt16(0))  // comment length
-
-        try write(out)
-    }
-}
-
-extension Data {
-    fileprivate mutating func appendLE(_ value: UInt16) {
-        append(UInt8(truncatingIfNeeded: value))
-        append(UInt8(truncatingIfNeeded: value >> 8))
-    }
-
-    fileprivate mutating func appendLE(_ value: UInt64) {
-        for shift in stride(from: 0, through: 56, by: 8) {
-            append(UInt8(truncatingIfNeeded: value >> UInt64(shift)))
-        }
-    }
-
-    fileprivate mutating func appendLE(_ value: UInt32) {
-        append(UInt8(truncatingIfNeeded: value))
-        append(UInt8(truncatingIfNeeded: value >> 8))
-        append(UInt8(truncatingIfNeeded: value >> 16))
-        append(UInt8(truncatingIfNeeded: value >> 24))
+        try write(Data(tail))
     }
 }

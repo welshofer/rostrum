@@ -63,9 +63,20 @@ private struct HuffmanTable: Sendable {
     /// is `symbol << 4 | length`; 0 means "longer code or no code — decode
     /// bit by bit".
     let fast: [UInt16]
-    static let fastBits = 10
+    let fastBits: Int
+    let fastMask: UInt64
+    static let defaultFastBits = 10
 
-    init(lengths: [Int]) throws {
+    /// Precomputed 8-bit bit-reversal table for fast canonical Huffman construction.
+    private static let reverseByte: [UInt8] = (0..<256).map { value in
+        var v = UInt8(value)
+        v = ((v & 0xF0) >> 4) | ((v & 0x0F) << 4)
+        v = ((v & 0xCC) >> 2) | ((v & 0x33) << 2)
+        v = ((v & 0xAA) >> 1) | ((v & 0x55) << 1)
+        return v
+    }
+
+    init(lengths: [Int], fastBits: Int = HuffmanTable.defaultFastBits) throws {
         var count = [Int](repeating: 0, count: 16)
         for len in lengths {
             count[len] += 1
@@ -91,23 +102,27 @@ private struct HuffmanTable: Sendable {
         self.count = count
         self.symbol = symbol
         self.left = left
+        self.fastBits = fastBits
+        self.fastMask = UInt64((1 << fastBits) - 1)
 
         // Assign canonical codes in the same order `decode` walks them and
         // replicate each short code across every index sharing its prefix.
-        var fast = [UInt16](repeating: 0, count: 1 << Self.fastBits)
+        let tableSize = 1 << fastBits
+        var fast = [UInt16](repeating: 0, count: tableSize)
         var code = 0
         var index = 0
-        for len in 1...Self.fastBits {
+        let revTable = Self.reverseByte
+        for len in 1...fastBits {
+            let step = 1 << len
+            let shift = 16 - len
             for _ in 0..<count[len] {
-                var reversed = 0
-                for bit in 0..<len where code & (1 << bit) != 0 {
-                    reversed |= 1 << (len - 1 - bit)
-                }
+                let rev16 = (Int(revTable[code & 0xFF]) << 8) | Int(revTable[(code >> 8) & 0xFF])
+                let reversed = rev16 >> shift
                 let entry = UInt16(symbol[index] << 4 | len)
                 var slot = reversed
-                while slot < fast.count {
+                while slot < tableSize {
                     fast[slot] = entry
-                    slot += 1 << len
+                    slot += step
                 }
                 code += 1
                 index += 1
@@ -158,13 +173,23 @@ private struct BitStream {
         for i in 256...279 { litLengths[i] = 7 }
         // These are well-formed by construction; failure is impossible.
         let literals = try! HuffmanTable(lengths: litLengths)
-        let distances = try! HuffmanTable(lengths: [Int](repeating: 5, count: 30))
+        let distances = try! HuffmanTable(lengths: [Int](repeating: 5, count: 30), fastBits: 5)
         return (literals, distances)
     }()
 
     /// Top up the bit buffer to at least 56 bits, or to the end of input.
+    /// Maintains the invariant that all bits at or above `bitCount` are 0.
     @inline(__always)
     mutating func refill() {
+        if bitCount < 56, let base = input.baseAddress, pos + 8 <= input.count {
+            let word = UInt64(littleEndian: UnsafeRawPointer(base).loadUnaligned(fromByteOffset: pos, as: UInt64.self))
+            let addedBits = (63 - bitCount) & ~7
+            let mask = (UInt64(1) << UInt64(addedBits)) &- 1
+            bitBuffer |= (word & mask) << UInt64(bitCount)
+            pos += addedBits >> 3
+            bitCount += addedBits
+            return
+        }
         while bitCount <= 56, pos < input.count {
             bitBuffer |= UInt64(input[pos]) << UInt64(bitCount)
             pos += 1
@@ -187,14 +212,14 @@ private struct BitStream {
         return value
     }
 
-    /// Decode one symbol. Codes of at most `HuffmanTable.fastBits` bits take
+    /// Decode one symbol. Codes of at most `table.fastBits` bits take
     /// one table lookup; anything else — longer codes, unassigned prefixes and
     /// the last few bits of the stream — falls back to `decodeSlowly`, which
     /// also owns every error.
     @inline(__always)
     mutating func decode(_ table: HuffmanTable) throws -> Int {
-        if bitCount < HuffmanTable.fastBits { refill() }
-        let entry = Int(table.fast[Int(bitBuffer & UInt64((1 << HuffmanTable.fastBits) - 1))])
+        if bitCount < table.fastBits { refill() }
+        let entry = Int(table.fast[Int(bitBuffer & table.fastMask)])
         let length = entry & 15
         if length != 0, length <= bitCount {
             bitBuffer >>= UInt64(length)
@@ -263,7 +288,7 @@ private struct BitStream {
         for i in 0..<hclen {
             clLengths[order[i]] = try bits(3)
         }
-        let clTable = try HuffmanTable(lengths: clLengths)
+        let clTable = try HuffmanTable(lengths: clLengths, fastBits: 7)
         guard clTable.left == 0 else {
             throw RostrumError.deflateCorrupt("incomplete code-length Huffman code")
         }
@@ -401,6 +426,32 @@ private struct InflateDecoder {
         } while !isFinal
     }
 
+    /// Fast LZ77 match copy handling non-overlapping, RLE (`distance == 1`),
+    /// and overlapping (`1 < distance < length`) copies via doubling `update(from:)`.
+    @inline(__always)
+    static func copyMatch(destination: UnsafeMutablePointer<UInt8>, distance: Int, length: Int) {
+        let source = destination - distance
+        if distance >= length {
+            if length <= 8 {
+                for i in 0..<length { destination[i] = source[i] }
+            } else {
+                destination.update(from: source, count: length)
+            }
+        } else if distance == 1 {
+            destination.update(repeating: source[0], count: length)
+        } else {
+            destination.update(from: source, count: distance)
+            var copied = distance
+            while copied * 2 <= length {
+                (destination + copied).update(from: destination, count: copied)
+                copied *= 2
+            }
+            if copied < length {
+                (destination + copied).update(from: destination, count: length - copied)
+            }
+        }
+    }
+
     /// Decode literals and length/distance pairs until end-of-block (symbol 256).
     mutating func codes(literals: HuffmanTable, distances: HuffmanTable) throws {
         while true {
@@ -428,16 +479,7 @@ private struct InflateDecoder {
                         "distance \(distance) reaches before the start of output (\(outputCount) bytes so far)")
                 }
                 try reserveOutput(length)
-                // A non-overlapping match (the common case) collapses to one
-                // memcpy. An overlapping match MUST copy sequentially — byte i
-                // reads a byte this same match wrote.
-                let destination = output + outputCount
-                let source = destination - distance
-                if distance >= length {
-                    destination.update(from: source, count: length)
-                } else {
-                    for i in 0..<length { destination[i] = source[i] }
-                }
+                Self.copyMatch(destination: output + outputCount, distance: distance, length: length)
                 outputCount += length
             }
         }
@@ -551,11 +593,21 @@ private struct InflateVerifier {
 
     mutating func codes(literals: HuffmanTable, distances: HuffmanTable) throws {
         let ceiling = expectedOutputSize ?? Inflate.defaultOutputCeiling
+        @inline(__always)
+        func computeFastLimit(_ fill: Int, _ emitted: Int) -> Int {
+            let remaining = Swift.max(0, ceiling - emitted)
+            let byBudget = remaining >= Self.flushThreshold - fill ? Self.flushThreshold : fill + remaining
+            return Swift.min(Self.flushThreshold, byBudget)
+        }
+        var fastLimit = computeFastLimit(windowFill, totalEmitted)
         while true {
             let sym = try stream.decode(literals)
             if sym < 256 {
-                if totalEmitted >= ceiling { try checkAllowance(1) }
-                if windowFill >= Self.flushThreshold { flushAtThreshold() }
+                if windowFill >= fastLimit {
+                    if totalEmitted >= ceiling { try checkAllowance(1) }
+                    if windowFill >= Self.flushThreshold { flushAtThreshold() }
+                    fastLimit = computeFastLimit(windowFill, totalEmitted)
+                }
                 window[windowFill] = UInt8(sym)
                 windowFill += 1
                 totalEmitted += 1
@@ -579,15 +631,10 @@ private struct InflateVerifier {
                 }
                 try checkAllowance(length)
                 if windowFill >= Self.flushThreshold { flushAtThreshold() }
-                let destination = window + windowFill
-                let source = destination - distance
-                if distance >= length {
-                    destination.update(from: source, count: length)
-                } else {
-                    for i in 0..<length { destination[i] = source[i] }
-                }
+                InflateDecoder.copyMatch(destination: window + windowFill, distance: distance, length: length)
                 windowFill += length
                 totalEmitted += length
+                fastLimit = computeFastLimit(windowFill, totalEmitted)
             }
         }
     }
