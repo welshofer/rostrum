@@ -116,7 +116,7 @@ struct DeckPreviews {
         do {
             try Task.checkCancellation()
             let presentation = try PipelineTrace.measure("preview.reopen") {
-                try Presentation(data: Data(contentsOf: url),
+                try Presentation(data: Data(contentsOf: url, options: .mappedIfSafe),
                     limits: .init(totalUncompressedBytes: DeckInspector.defaultReadLimit))
             }
             _ = PipelineTrace.measure("preview.embeddedFonts") { presentation.registerEmbeddedFonts() }

@@ -83,13 +83,7 @@ public actor DeckRenderer {
         guard var input = saved.deck.slides.first(where: { $0.id == slideID }) else {
             throw RenderError.renderFailed(underlying: "This slide is not in the saved content.")
         }
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        let designURL = try saved.design.map { design -> URL in
-            let url = temporary.appendingPathComponent("design.md")
-            try Data(design.utf8).write(to: url); return url
-        }
+        let designSource = saved.design.map(DesignSource.markdown)
         let template = try saved.template()
         if template == nil, variant > 0, input.kind == .bullets, let bullets = input.body?.bullets, bullets.count > 1 {
             let lines = bullets.map { ([$0.text] + ($0.subBullets ?? [])).joined(separator: "\n") }
@@ -101,12 +95,15 @@ public actor DeckRenderer {
         }
         if let position = saved.deck.slides.firstIndex(where: { $0.id == slideID }) { saved.deck.slides[position] = input }
         guard let sourceURL else {
-            var result = try render(saved.deck, designURL: designURL, notesEnabled: saved.notesEnabled,
-                into: directory, images: saved.images, useSmartArt: saved.useSmartArt, template: template,
+            var result = try render(saved.deck, design: designSource, notesEnabled: saved.notesEnabled,
+                into: directory, warnings: [], images: saved.images, useSmartArt: saved.useSmartArt, template: template,
                 layoutVariants: [slideID: variant])
             result.recoveryURL = snapshotURL
             return result
         }
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: temporary) }
         let presentation = try Presentation(data: Data(contentsOf: sourceURL, options: .mappedIfSafe), limits: Self.deckReadLimits)
         let missingFonts = Self.registerInstalledFonts(for: presentation)
         guard let index = (0..<presentation.slides.count).first(where: { (try? presentation.slides[$0].part.dom().firstChild(named: "p:cSld")?[attribute: "name"]) == "Lectern:" + slideID }) else {
@@ -119,9 +116,9 @@ public actor DeckRenderer {
         // Preserve running furniture when recovering an authored non-opener.
         let needsOpener = template == nil && index > 0
         if needsOpener { one.slides.insert(IRSlide(id: "recovery-opener", layout: "title", title: ""), at: 0) }
-        let result = try render(one, designURL: designURL, notesEnabled: saved.notesEnabled,
-            into: temporary, images: saved.images, useSmartArt: saved.useSmartArt, template: template,
-            layoutVariants: [slideID: variant])
+        let result = try render(one, design: designSource, notesEnabled: saved.notesEnabled,
+            into: temporary, warnings: [], images: saved.images, useSmartArt: saved.useSmartArt, template: template,
+            layoutVariants: [slideID: variant], renderPreviews: false)
         let rendered = try Presentation(data: Data(contentsOf: result.url, options: .mappedIfSafe), limits: Self.deckReadLimits)
         if needsOpener { try rendered.slides.remove(at: 0) }
         try Self.replaceAuthoredPages(in: presentation, startingAt: index, with: rendered,
@@ -277,7 +274,8 @@ public actor DeckRenderer {
 
     func render(_ deck: DeckIR, design: DesignSource?, notesEnabled: Bool,
                 into directory: URL, warnings: [String], images: [String: Data], useSmartArt: Bool,
-                template: PowerPointTemplate?, layoutVariants: [String: Int] = [:]) throws -> DeckResult {
+                template: PowerPointTemplate?, layoutVariants: [String: Int] = [:],
+                renderPreviews: Bool = true) throws -> DeckResult {
         do {
             // Rendering is now the slowest phase — font registration, package
             // deflate, the schema lint, N SVG renders — so Cancel has to reach
@@ -306,7 +304,9 @@ public actor DeckRenderer {
             defer { layout?.end(outcome: "interrupted") }
             var dropped: [String] = []
             var layoutWarnings: [String] = []
-            let templateEngine = TemplateLayoutEngine(presentation: presentation, measure: TemplateRendering.measurer)
+            let measurer = TemplateRendering.measurer
+            let templateEngine = TemplateLayoutEngine(presentation: presentation, measure: measurer)
+            let authoredEngine = AuthoredLayoutEngine(presentation: presentation, measure: measurer)
             var deck = try PipelineTrace.measure("layout.templatePreparation") {
                 try template.map { try TemplateRendering.prepare(deck, in: presentation, template: $0, warnings: &layoutWarnings, engine: templateEngine, layoutVariants: layoutVariants) } ?? deck
             }
@@ -319,7 +319,7 @@ public actor DeckRenderer {
             var images = images
             if template == nil {
                 let prepared = try PipelineTrace.measure("layout.authoredPagination") {
-                    try Self.paginate(deck, images: images, in: presentation, useSmartArt: useSmartArt)
+                    try Self.paginate(deck, images: images, in: presentation, useSmartArt: useSmartArt, fitter: authoredEngine)
                 }
                 deck = prepared.deck; images = prepared.images; layoutWarnings += prepared.warnings
             }
@@ -350,7 +350,9 @@ public actor DeckRenderer {
                     built = try templateEngine.compose(notes.plan, title: slide.title ?? "", columns: notes.columns)
                 } else if let template {
                     built = try TemplateRendering.build(slide, in: presentation, template: template,
-                                                        image: images[slide.id], warnings: &layoutWarnings, engine: templateEngine, variant: layoutVariants[slide.id] ?? 0)
+                                                        image: images[slide.id], warnings: &layoutWarnings,
+                                                        engine: templateEngine, authoredEngine: authoredEngine,
+                                                        variant: layoutVariants[slide.id] ?? 0)
                 } else {
                     built = try Self.build(slide, in: presentation, useSmartArt: useSmartArt,
                                       hasSideImage: sideImage, dropped: &dropped)
@@ -363,7 +365,7 @@ public actor DeckRenderer {
                 // layout can carry it without threading it through a builder.
                 if template == nil, slide.kind != .table, let source = slide.body?.source, !source.isEmpty {
                     try Self.addAuthoredSource(source, input: slide, to: built, in: presentation,
-                        hasImage: sideImage, fitter: AuthoredLayoutEngine(presentation: presentation, measure: TemplateRendering.measurer))
+                        hasImage: sideImage, fitter: authoredEngine)
                 }
                 if template == nil, let data = images[slide.id] {
                     switch slide.kind.imagePlacement {
@@ -423,8 +425,7 @@ public actor DeckRenderer {
                         }
                     }
                 }
-                let engine = AuthoredLayoutEngine(presentation: presentation, measure: TemplateRendering.measurer)
-                for warning in try Self.finishAuthoredSlides(presentation, deck: deck, engine: engine)
+                for warning in try Self.finishAuthoredSlides(presentation, deck: deck, engine: authoredEngine)
                     where !layoutWarnings.contains(warning) { layoutWarnings.append(warning) }
             }
             composition?.end()
@@ -443,7 +444,7 @@ public actor DeckRenderer {
             try PipelineTrace.measure("generation.save") { try presentation.save(to: url) }
             // Previews are the tail cost and pure convenience; the deck is
             // already saved, so a cancel here skips them rather than undoing it.
-            let previews = DeckPreviews.savedDeck(at: url, failureContext: presentation)
+            let previews = renderPreviews ? DeckPreviews.savedDeck(at: url, failureContext: presentation) : DeckPreviews()
             return DeckResult(url: url, slideCount: presentation.slides.count,
                               warnings: warnings + layoutWarnings, schemaIssues: schemaIssues,
                               unmeasuredFonts: registration.missing, previewWarnings: previews.warnings,
@@ -493,8 +494,8 @@ public actor DeckRenderer {
     }
 
     private static func paginate(_ deck: DeckIR, images: [String: Data],
-                                 in presentation: Presentation, useSmartArt: Bool) throws -> AuthoredPagination.Result {
-        let fitter = AuthoredLayoutEngine(presentation: presentation, measure: TemplateRendering.measurer)
+                                 in presentation: Presentation, useSmartArt: Bool,
+                                 fitter: AuthoredLayoutEngine) throws -> AuthoredPagination.Result {
         var preparedDeck = deck
         var sourceWarnings: [String] = []
         var sourceIDs: [String: String] = [:]
@@ -969,22 +970,22 @@ public actor DeckRenderer {
     private static func sampledLuminances(of img: CGImage) -> [Double] {
         let w = 32, h = 18
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = pixels.withUnsafeMutableBytes({ raw in
-            CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
-                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        }) else { return [] }
-        ctx.interpolationQuality = .medium
-        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
-        guard let data = ctx.data else { return [] }
-        let buffer = data.assumingMemoryBound(to: UInt8.self)
+        let drew = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drew else { return [] }
         func linear(_ c: UInt8) -> Double {
             let s = Double(c) / 255
             return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
         }
         return (0..<(w * h)).map { i in
-            0.2126 * linear(buffer[i * 4]) + 0.7152 * linear(buffer[i * 4 + 1])
-                + 0.0722 * linear(buffer[i * 4 + 2])
+            0.2126 * linear(pixels[i * 4]) + 0.7152 * linear(pixels[i * 4 + 1])
+                + 0.0722 * linear(pixels[i * 4 + 2])
         }
     }
     #endif
