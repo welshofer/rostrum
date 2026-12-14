@@ -81,9 +81,9 @@ public enum DeckExporter {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         try Task.checkCancellation()
-        try TableTextExtractor.preflight(presentation)
+        let extractedTables = try extractTables(from: presentation)
         let outline = presentation.outline()
-        let metadata = metadataMarkdown(from: presentation, outline: outline)
+        let metadata = try metadataMarkdown(from: presentation, outline: outline, extractedTables: extractedTables)
         // Retain the base export's assets and all other outline fields while
         // reusing the single precomputed outline and writing Markdown once.
         let markdown = outline.markdown(title: name, tableOverrides: metadata.tableOverrides) + metadata.text
@@ -100,25 +100,54 @@ public enum DeckExporter {
                        chartsWritten: summary.chartsWritten,
                        warnings: summary.warnings + metadata.warnings)
     }
-    private static func metadataMarkdown(from deck: Presentation, outline: Rostrum.DeckOutline)
+
+    private static func extractTables(from deck: Presentation) throws -> [Int: TableTextExtractor.Result] {
+        var semanticCells = TableTextExtractor.maximumTotalCells
+        var lexicalCells = TableTextExtractor.maximumTotalCells
+        var extracted: [Int: TableTextExtractor.Result] = [:]
+        for index in 0..<deck.slides.count {
+            try Task.checkCancellation()
+            guard let slide = try? deck.slides.slide(at: index) else { continue }
+            for shape in DeckDetailExtractor.flatten(slide.shapes.all) {
+                guard let table = (shape as? TableFrame)?.table else { continue }
+                let rows = table.rowCount, columns = table.columnCount
+                guard columns > 0 else { continue }
+                guard rows <= lexicalCells / columns else { throw TableTextExtractor.BudgetError() }
+                lexicalCells -= rows * columns
+            }
+            if let root = try? slide.part.dom() {
+                let result = TableTextExtractor.extract(in: root, remainingCells: &semanticCells)
+                if result.budgetExceeded { throw TableTextExtractor.BudgetError() }
+                extracted[index] = result
+            }
+        }
+        return extracted
+    }
+
+    private static func metadataMarkdown(from deck: Presentation,
+                                         outline: Rostrum.DeckOutline,
+                                         extractedTables: [Int: TableTextExtractor.Result]) throws
         -> (text: String, warnings: [String], tableOverrides: [Int: [OutlineTable]]) {
         var lines: [String] = []
         var warnings: [String] = []
-        var remainingTableCells = TableTextExtractor.maximumTotalCells
         var tableOverrides: [Int: [OutlineTable]] = [:]
         let ordinaryTableCounts = Dictionary(uniqueKeysWithValues: outline.slides.map { ($0.number, $0.tables.count) })
         let sections = Array(deck.sections)
         if !sections.isEmpty {
             lines += ["", "## Sections", ""]
             for section in sections {
-                let slides = section.slideIndices.map { String($0 + 1) }.joined(separator: ", ")
-                lines.append("- \(inline(section.name)) — slides \(slides)")
+                if section.slideIndices.isEmpty {
+                    lines.append("- \(inline(section.name))")
+                } else {
+                    let slides = section.slideIndices.map { String($0 + 1) }.joined(separator: ", ")
+                    lines.append("- \(inline(section.name)) — slides \(slides)")
+                }
             }
         }
         for index in 0..<deck.slides.count {
+            try Task.checkCancellation()
             guard let slide = try? deck.slides.slide(at: index) else { continue }
-            if let root = try? slide.part.dom() {
-                let extraction = TableTextExtractor.extract(in: root, remainingCells: &remainingTableCells)
+            if let extraction = extractedTables[index] {
                 warnings += extraction.warnings.map { "slide \(index + 1): " + $0 }
                 // Keys use the outline's one-based slide numbers. Empty overrides
                 // also remove lexical namespace lookalikes from the artifact.
@@ -146,17 +175,56 @@ public enum DeckExporter {
     }
 
     private static func inline(_ text: String) -> String {
-        var result = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\n", with: " ")
-        for character in ["\\", "`", "*", "_", "[", "]", "<", ">", "#", "|"] {
-            result = result.replacingOccurrences(of: character, with: "\\" + character)
+        var result = ""
+        result.reserveCapacity(text.utf8.count)
+        let scalars = text.unicodeScalars
+        var i = scalars.startIndex
+        while i < scalars.endIndex {
+            let s = scalars[i]
+            let next = scalars.index(after: i)
+            switch s.value {
+            case 13: // '\r' (collapse \r\n as one space)
+                result.append(" ")
+                if next < scalars.endIndex && scalars[next].value == 10 {
+                    i = scalars.index(after: next)
+                    continue
+                }
+            case 10: // '\n'
+                result.append(" ")
+            case 92, 96, 42, 95, 91, 93, 60, 62, 35, 124:
+                // \, `, *, _, [, ], <, >, #, |
+                result.append("\\")
+                result.unicodeScalars.append(s)
+            default:
+                result.unicodeScalars.append(s)
+            }
+            i = next
         }
         return result
     }
 
     private static func quoted(_ text: String) -> [String] {
-        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n").map { "> " + inline($0) }
+        var result: [String] = []
+        let scalars = text.unicodeScalars
+        var lineStart = scalars.startIndex
+        var i = lineStart
+        while i < scalars.endIndex {
+            let value = scalars[i].value
+            if value == 13 || value == 10 {
+                result.append("> " + inline(String(scalars[lineStart..<i])))
+                let next = scalars.index(after: i)
+                if value == 13 && next < scalars.endIndex && scalars[next].value == 10 {
+                    i = scalars.index(after: next)
+                } else {
+                    i = next
+                }
+                lineStart = i
+            } else {
+                i = scalars.index(after: i)
+            }
+        }
+        result.append("> " + inline(String(scalars[lineStart..<scalars.endIndex])))
+        return result
     }
 
 }
