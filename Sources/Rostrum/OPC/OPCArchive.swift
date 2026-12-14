@@ -36,12 +36,21 @@ public final class OPCArchive {
     private var retained = 0
     private var hits = 0
     private var misses = 0
+    private let entryNameByLower: [String: String]
     public let contentTypes: ContentTypesMap
     public let relationships: Relationships
     public let partURIs: [PackURI]
 
     deinit {
         unlinkAllNodes()
+    }
+
+    private static func asciiLowercased(_ value: String) -> String {
+        guard value.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return value }
+        return String(
+            decoding: value.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 + 0x20) : $0 },
+            as: UTF8.self
+        )
     }
 
     public init(data: Data, validation: Validation = .strict,
@@ -58,22 +67,50 @@ public final class OPCArchive {
         for entry in reader.allEntries where entry.uncompressedSize > self.maximumEntryBytes || entry.compressedSize > self.maximumEntryBytes {
             throw RostrumError.packageInvalid("entry \(entry.name) exceeds the lazy archive per-entry budget")
         }
-        contentTypes = try ContentTypesMap.parse(reader.data(forEntry: PackURI.contentTypes.memberName))
-        relationships = reader.contains(PackURI.packageRels.memberName)
-            ? try Relationships.parse(reader.data(forEntry: PackURI.packageRels.memberName)) : Relationships()
-        for name in reader.entryNames where !name.hasSuffix("/") && !name.hasSuffix(".rels") {
+        // ECMA-376 Part 2 M1.12: a package must not contain two distinct
+        // non-directory entries whose names differ only in ASCII case.
+        var seenLower: [String: String] = [:]
+        seenLower.reserveCapacity(reader.entryNames.count)
+        for name in reader.entryNames where !name.hasSuffix("/") {
+            let lower = Self.asciiLowercased(name)
+            if let existing = seenLower[lower], existing != name {
+                throw RostrumError.packageInvalid(
+                    "package contains case-colliding entries \"\(existing)\" and \"\(name)\"")
+            }
+            seenLower[lower] = name
+        }
+        entryNameByLower = seenLower
+
+        guard let contentTypesName = seenLower[Self.asciiLowercased(PackURI.contentTypes.memberName)] else {
+            throw RostrumError.packageInvalid("missing [Content_Types].xml — not an OPC package")
+        }
+        contentTypes = try ContentTypesMap.parse(reader.data(forEntry: contentTypesName))
+        let packageRelsName = seenLower[Self.asciiLowercased(PackURI.packageRels.memberName)]
+        relationships = if let packageRelsName {
+            try Relationships.parse(reader.data(forEntry: packageRelsName))
+        } else {
+            Relationships()
+        }
+
+        var uris: [PackURI] = []
+        uris.reserveCapacity(reader.entryNames.count)
+        for name in reader.entryNames {
+            if name.hasSuffix("/") { continue }
+            let lower = Self.asciiLowercased(name)
+            if lower.hasSuffix(".rels") || name == contentTypesName { continue }
             guard !PackURI.hasEmptySegment(name) else {
                 throw RostrumError.packageInvalid("part name \(name) has an empty segment")
             }
             guard !PackURI.hasDotSegment(name) else {
                 throw RostrumError.packageInvalid("part name \(name) contains a dot segment")
             }
+            uris.append(PackURI("/" + name))
         }
-        partURIs = reader.entryNames.filter {
-            !$0.hasSuffix("/") && !$0.hasSuffix(".rels") && $0 != PackURI.contentTypes.memberName
-        }.map { PackURI("/" + $0) }.sorted { $0.value < $1.value }
+        partURIs = uris.sorted { $0.value < $1.value }
         if validation == .strict {
-            for name in reader.entryNames { _ = try reader.verifiedRawPayload(forEntry: name) }
+            for name in reader.entryNames where name != contentTypesName && name != packageRelsName {
+                _ = try reader.verifiedRawPayload(forEntry: name)
+            }
         }
     }
 
@@ -92,9 +129,22 @@ public final class OPCArchive {
         retained = 0
     }
 
+    private func resolveMemberName(for uri: PackURI) -> String? {
+        let member = uri.memberName
+        if reader.contains(member) { return member }
+        let decoded = uri.percentDecoded
+        if let decoded, reader.contains(decoded.memberName) { return decoded.memberName }
+        if let canonical = entryNameByLower[Self.asciiLowercased(member)] { return canonical }
+        if let decoded, let canonical = entryNameByLower[Self.asciiLowercased(decoded.memberName)] {
+            return canonical
+        }
+        return nil
+    }
+
     public func data(forPart uri: PackURI) throws -> Data {
-        if reader.contains(uri.memberName) { return try read(uri.memberName) }
-        if let decoded = uri.percentDecoded, reader.contains(decoded.memberName) { return try read(decoded.memberName) }
+        if let member = resolveMemberName(for: uri) {
+            return try read(member)
+        }
         return try read(uri.memberName)
     }
     public func xml(forPart uri: PackURI) throws -> XML.Element { try XML.parse(data(forPart: uri)) }
@@ -110,8 +160,9 @@ public final class OPCArchive {
         guard let rel = relationships.first(ofType: RelType.officeDocument, includeExternal: false),
               !rel.isExternal else { return nil }
         let resolved = PackURI.resolve(target: rel.target, relativeTo: "/")
-        if reader.contains(resolved.memberName) { return resolved }
-        if let decoded = resolved.percentDecoded, reader.contains(decoded.memberName) { return decoded }
+        if let member = resolveMemberName(for: resolved) {
+            return PackURI("/" + member)
+        }
         return resolved
     }
 
