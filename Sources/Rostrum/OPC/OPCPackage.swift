@@ -308,13 +308,84 @@ public final class OPCPackage {
     /// ASCII-lowercased part URI → canonical key in `parts`, enabling O(1)
     /// ECMA-376 Part 2 M1.12 case-insensitive fallback in `part(at:)`.
     private var partURIByLower: [String: PackURI] = [:]
+    /// Additional case-colliding URIs for a lowercased key (empty on normal decks),
+    /// keeping `removePart(at:)` O(1) without scanning all `parts.keys`.
+    private var caseCollidingURIs: [String: [PackURI]] = [:]
+    /// Lazily built ASCII-lowercased leading-slash entry names for `untypedEntries`.
+    private var untypedLowerSet: Set<String>?
+    /// Per-extension high-water number for `/ppt/media/image<N>.<ext>` allocation.
+    private var nextMediaNumberByExt: [String: Int] = [:]
 
-    private static func asciiLowercased(_ value: String) -> String {
+    static func asciiLowercased(_ value: String) -> String {
         guard value.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return value }
         return String(
             decoding: value.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 + 0x20) : $0 },
             as: UTF8.self
         )
+    }
+
+    private func registerPartURI(_ uri: PackURI) {
+        let lower = Self.asciiLowercased(uri.value)
+        if let existing = partURIByLower[lower] {
+            if existing != uri {
+                var list = caseCollidingURIs[lower] ?? []
+                if !list.contains(uri) {
+                    list.append(uri)
+                    caseCollidingURIs[lower] = list
+                }
+            }
+        } else {
+            partURIByLower[lower] = uri
+        }
+    }
+
+    private func unregisterPartURI(_ uri: PackURI, lower: String) {
+        if partURIByLower[lower] == uri {
+            if var others = caseCollidingURIs[lower], !others.isEmpty {
+                partURIByLower[lower] = others.removeFirst()
+                caseCollidingURIs[lower] = others.isEmpty ? nil : others
+            } else {
+                partURIByLower.removeValue(forKey: lower)
+            }
+        } else if var others = caseCollidingURIs[lower] {
+            others.removeAll { $0 == uri }
+            caseCollidingURIs[lower] = others.isEmpty ? nil : others
+        }
+    }
+
+    /// Non-throwing O(1) ECMA-376 Part 2 M1.12 case-insensitive part existence check.
+    func hasPartCaseInsensitive(_ uri: PackURI) -> Bool {
+        if parts[uri] != nil { return true }
+        if partURIByLower[Self.asciiLowercased(uri.value)] != nil { return true }
+        if let decoded = uri.percentDecoded {
+            if parts[decoded] != nil { return true }
+            if partURIByLower[Self.asciiLowercased(decoded.value)] != nil { return true }
+        }
+        return false
+    }
+
+    /// Non-throwing O(1) case-insensitive check across both typed `parts` and `untypedEntries`.
+    func hasEntryCaseInsensitive(_ uri: PackURI) -> Bool {
+        if hasPartCaseInsensitive(uri) { return true }
+        guard !untypedEntries.isEmpty else { return false }
+        let set: Set<String>
+        if let cached = untypedLowerSet {
+            set = cached
+        } else {
+            var built = Set<String>()
+            built.reserveCapacity(untypedEntries.count)
+            for entry in untypedEntries {
+                let raw = entry.name.hasPrefix("/") ? entry.name : "/" + entry.name
+                built.insert(Self.asciiLowercased(raw))
+            }
+            untypedLowerSet = built
+            set = built
+        }
+        if set.contains(Self.asciiLowercased(uri.value)) { return true }
+        if let decoded = uri.percentDecoded, set.contains(Self.asciiLowercased(decoded.value)) {
+            return true
+        }
+        return false
     }
 
     // Indexed by size plus CRC, with exact-byte verification for collisions.
@@ -357,6 +428,41 @@ public final class OPCPackage {
             if let part = parts[uri], (try? part.decodedData()) == data { return part }
         }
         return nil
+    }
+
+    /// Single-CRC content-deduplicated media insertion under `/ppt/media/image<N>.<ext>`,
+    /// avoiding case collisions with both `parts` and `untypedEntries` and registering
+    /// extension-level Defaults without creating a throwaway per-part Override.
+    func getOrAddMediaPart(data: Data, contentType: String, fileExtension ext: String) -> Part {
+        ensureMediaIndex()
+        let key = mediaKey(data)
+        if let candidates = mediaIndex?[key] {
+            for uri in candidates {
+                if let part = parts[uri], (try? part.decodedData()) == data { return part }
+            }
+        }
+        var n = nextMediaNumberByExt[ext] ?? 1
+        var uri = PackURI("/ppt/media/image\(n).\(ext)")
+        while hasEntryCaseInsensitive(uri) {
+            n += 1
+            uri = PackURI("/ppt/media/image\(n).\(ext)")
+        }
+        nextMediaNumberByExt[ext] = n + 1
+        discardCachedPayload(at: uri)
+        let part = Part(uri: uri, contentType: contentType, blob: data)
+        parts[uri] = part
+        registerPartURI(uri)
+        watchPart(part)
+        if var list = mediaIndex?[key] {
+            list.append(uri)
+            list.sort { $0.value < $1.value }
+            mediaIndex?[key] = list
+        } else {
+            mediaIndex?[key] = [uri]
+        }
+        contentTypes.setDefault(extension: ext, contentType: contentType)
+        contentTypes.removeOverride(partName: uri)
+        return part
     }
 
     func matchingMedia(for sourcePart: Part) throws -> Part? {
@@ -558,7 +664,7 @@ public final class OPCPackage {
                 }
             }
             package.parts[uri] = part
-            package.partURIByLower[Self.asciiLowercased(uri.value)] = uri
+            package.registerPartURI(uri)
         }
 
         // Second pass: attach relationships to the package and to each part,
@@ -621,8 +727,7 @@ public final class OPCPackage {
         let part = Part(uri: uri, contentType: contentType, blob: blob)
         if let old = parts[uri], old.uri.value.hasPrefix("/ppt/media/") { mediaIndex = nil }
         parts[uri] = part
-        let lower = Self.asciiLowercased(uri.value)
-        if partURIByLower[lower] == nil { partURIByLower[lower] = uri }
+        registerPartURI(uri)
         if uri.value.hasPrefix("/ppt/media/") {
             watchPart(part)
             if mediaIndex != nil {
@@ -661,8 +766,7 @@ public final class OPCPackage {
         }
         if let old = parts[staged.uri], old.uri.value.hasPrefix("/ppt/media/") { mediaIndex = nil }
         parts[staged.uri] = part
-        let lower = Self.asciiLowercased(staged.uri.value)
-        if partURIByLower[lower] == nil { partURIByLower[lower] = staged.uri }
+        registerPartURI(staged.uri)
         if staged.uri.value.hasPrefix("/ppt/media/") {
             watchPart(part)
             if mediaIndex != nil, let key = mediaKey(for: part) {
@@ -677,11 +781,12 @@ public final class OPCPackage {
     public func removePart(at uri: PackURI) {
         let removed = parts.removeValue(forKey: uri)
         let lower = Self.asciiLowercased(uri.value)
-        if partURIByLower[lower] == uri {
-            partURIByLower[lower] = parts.keys.first { Self.asciiLowercased($0.value) == lower }
-        }
+        unregisterPartURI(uri, lower: lower)
         if let old = compressionCache.removeValue(forKey: uri) { compressionCacheBytes -= old.cost }
-        if uri.value.hasPrefix("/ppt/media/") { mediaIndex = nil }
+        if uri.value.hasPrefix("/ppt/media/") {
+            mediaIndex = nil
+            nextMediaNumberByExt.removeAll()
+        }
         if let remainingURI = partURIByLower[lower], let remainingPart = parts[remainingURI] {
             if removed != nil {
                 contentTypes.setOverride(partName: remainingURI, contentType: remainingPart.contentType)
@@ -742,6 +847,7 @@ public final class OPCPackage {
         }
         orphanRelationshipStreams.removeAll()
         untypedEntries.removeAll()
+        untypedLowerSet = nil
         return orphans
     }
 
