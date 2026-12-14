@@ -16,7 +16,7 @@ public struct PictureCrop: Equatable, Sendable {
 
     static func read(_ element: XML.Element?) -> PictureCrop {
         func fraction(_ name: String) -> Double {
-            Double(element?.boundedInt(name, in: Int(Int32.min)...Int(Int32.max)) ?? 0) / 100000
+            DrawingColor.percentage(element?[attribute: name]) ?? 0
         }
         return PictureCrop(left: fraction("l"), top: fraction("t"), right: fraction("r"), bottom: fraction("b"))
     }
@@ -104,7 +104,7 @@ public extension Picture {
         }
         let embedAttributes = blip.attributes.filter { isRelationshipsAttribute($0.name, localName: "embed") }
         let currentImageData: Data? = embedAttributes.first.flatMap { attr in
-            guard let rel = part.rels.relationship(withId: attr.value) else { return nil }
+            guard let rel = part.rels.relationship(withId: attr.value), !rel.isExternal else { return nil }
             let uri = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
             return try? package.part(at: uri).decodedData()
         }

@@ -147,20 +147,25 @@ public extension Shape {
                 guard let srgb = gs.firstChild(named: "a:srgbClr"),
                       let hex = srgb[attribute: "val"],
                       let color = Color(validating: hex) else { return nil }
-                let position = gs[attribute: "pos"].flatMap { Int($0) }
-                    .map { Double($0) / 100_000 } ?? 0
-                let alpha = srgb.firstChild(named: "a:alpha")?[attribute: "val"]
-                    .flatMap { Int($0) }.map { Double($0) / 100_000 } ?? 1
+                let position = DrawingColor.percentage(gs[attribute: "pos"])
+                    .map { min(1, max(0, $0)) } ?? 0
+                let alpha = DrawingColor.percentage(srgb.firstChild(named: "a:alpha")?[attribute: "val"])
+                    .map { min(1, max(0, $0)) } ?? 1
                 return GradientStop(position: position, color: color, alpha: alpha)
             }
         guard stops.count >= 2 else { return nil }
         if let path = grad.firstChild(named: "a:path") {
             if let rect = path.firstChild(named: "a:fillToRect") {
                 // Per ECMA-376 Part 1 §20.1.8.30 (CT_RelativeRect), omitted edges default to 0.
-                let l = Double(rect.boundedInt("l", in: -100_000...200_000) ?? 0) / 100_000.0
-                let r = Double(rect.boundedInt("r", in: -100_000...200_000) ?? 0) / 100_000.0
-                let t = Double(rect.boundedInt("t", in: -100_000...200_000) ?? 0) / 100_000.0
-                let b = Double(rect.boundedInt("b", in: -100_000...200_000) ?? 0) / 100_000.0
+                func edge(_ name: String) -> Double {
+                    guard let value = DrawingColor.percentage(rect[attribute: name]),
+                          (-1.0...2.0).contains(value) else { return 0 }
+                    return value
+                }
+                let l = edge("l")
+                let r = edge("r")
+                let t = edge("t")
+                let b = edge("b")
                 let fx = (l + (1.0 - r)) * 0.5
                 let fy = (t + (1.0 - b)) * 0.5
                 return GradientFill(stops: stops, isRadial: true, focalCenterX: fx, focalCenterY: fy)

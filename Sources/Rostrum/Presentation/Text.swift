@@ -296,7 +296,7 @@ public final class Paragraph {
                 part.markDirty()
                 return
             }
-            let list = pPr.getOrAddChild("a:tabLst")
+            let list = pPr.getOrAddChild("a:tabLst", beforeAnyOf: ["a:defRPr", "a:extLst"])
             list.removeChildren(named: "a:tab")
             for stop in newValue.sorted(by: { $0.position < $1.position }) {
                 list.insertChild(XML.Element("a:tab", attributes: [
@@ -366,8 +366,11 @@ public final class Paragraph {
 
     /// Paragraph indentation, independent of the outline level.
     public func setIndentation(left: EMU, hanging: EMU = .zero) {
-        pPr[attribute: "marL"] = String(left.rawValue)
-        pPr[attribute: "indent"] = String(-hanging.rawValue)
+        // ECMA-376 ST_TextMargin (0...51_206_400) and ST_TextIndent (-51_206_400...51_206_400).
+        let clampedLeft = Swift.min(Swift.max(left.rawValue, 0), 51_206_400)
+        let clampedHanging = Swift.min(Swift.max(hanging.rawValue, -51_206_400), 51_206_400)
+        pPr[attribute: "marL"] = String(clampedLeft)
+        pPr[attribute: "indent"] = String(-clampedHanging)
         part.markDirty()
     }
 
@@ -375,7 +378,8 @@ public final class Paragraph {
     public var indentLevel: Int {
         get { p.firstChild(named: "a:pPr")?[attribute: "lvl"].flatMap { Int($0) } ?? 0 }
         set {
-            pPr[attribute: "lvl"] = newValue == 0 ? nil : String(newValue)
+            let clamped = Swift.min(Swift.max(newValue, 0), 8)
+            pPr[attribute: "lvl"] = clamped == 0 ? nil : String(clamped)
             part.markDirty()
         }
     }
@@ -384,7 +388,7 @@ public final class Paragraph {
     private static let bulletSuccessors = ["a:tabLst", "a:defRPr", "a:extLst"]
 
     private func clearBulletChildren() {
-        for name in ["a:buNone", "a:buAutoNum", "a:buChar", "a:buBlip", "a:buFont"] {
+        for name in ["a:buNone", "a:buAutoNum", "a:buChar", "a:buBlip", "a:buFontTx", "a:buFont"] {
             pPr.removeChildren(named: name)
         }
     }
@@ -556,7 +560,10 @@ public final class Run {
     }
 
     public var bold: Bool {
-        get { existingRPr?[attribute: "b"] == "1" }
+        get {
+            let v = existingRPr?[attribute: "b"]
+            return v == "1" || v == "true"
+        }
         set {
             rPr[attribute: "b"] = newValue ? "1" : nil
             part.markDirty()
@@ -564,7 +571,10 @@ public final class Run {
     }
 
     public var italic: Bool {
-        get { existingRPr?[attribute: "i"] == "1" }
+        get {
+            let v = existingRPr?[attribute: "i"]
+            return v == "1" || v == "true"
+        }
         set {
             rPr[attribute: "i"] = newValue ? "1" : nil
             part.markDirty()

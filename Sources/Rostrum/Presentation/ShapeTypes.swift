@@ -24,7 +24,7 @@ public final class Picture: Shape {
     /// owning part's relationships.
     public var imagePart: Part? {
         guard let rId = imageRelationshipID,
-              let rel = part.rels.relationship(withId: rId),
+              let rel = part.rels.relationship(withId: rId), !rel.isExternal,
               let package else { return nil }
         let uri = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
         return try? package.part(at: uri)
@@ -49,7 +49,7 @@ public final class Picture: Shape {
     /// The package part holding this picture's vector SVG bytes (`asvg:svgBlip`), when present.
     public var svgPart: Part? {
         guard let rId = svgRelationshipID,
-              let rel = part.rels.relationship(withId: rId),
+              let rel = part.rels.relationship(withId: rId), !rel.isExternal,
               let package else { return nil }
         let uri = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
         return try? package.part(at: uri)
@@ -60,11 +60,12 @@ public final class Picture: Shape {
 
     /// Picture opacity (`a:alphaModFix@amt`), expressed in `0.0...1.0`, or `nil` when unmodified.
     public var opacity: Double? {
-        guard let amt = element.firstChild(named: "p:blipFill")?
+        guard let alpha = element.firstChild(named: "p:blipFill")?
             .firstChild(named: "a:blip")?
-            .firstChild(named: "a:alphaModFix")?
-            .boundedInt("amt", in: 0...100_000) else { return nil }
-        return Double(amt) / 100_000.0
+            .firstChild(named: "a:alphaModFix") else { return nil }
+        guard let raw = alpha[attribute: "amt"] else { return 1.0 }
+        guard let value = DrawingColor.percentage(raw), (0.0...1.0).contains(value) else { return nil }
+        return value
     }
 
     /// Set or clear picture opacity (`a:alphaModFix@amt`, clamped to `0.0...1.0`).
@@ -99,11 +100,12 @@ public final class Picture: Shape {
 
     /// Bi-level threshold (`a:biLevel@thresh`), expressed in `0.0...1.0`, or `nil` when absent.
     public var biLevelThreshold: Double? {
-        guard let thresh = element.firstChild(named: "p:blipFill")?
+        guard let biLevel = element.firstChild(named: "p:blipFill")?
             .firstChild(named: "a:blip")?
-            .firstChild(named: "a:biLevel")?
-            .boundedInt("thresh", in: 0...100_000) else { return nil }
-        return Double(thresh) / 100_000.0
+            .firstChild(named: "a:biLevel"),
+              let value = DrawingColor.percentage(biLevel[attribute: "thresh"]),
+              (0.0...1.0).contains(value) else { return nil }
+        return value
     }
 
     /// Set or clear a bi-level threshold effect (`a:biLevel@thresh`, clamped to `0.0...1.0`).
@@ -123,9 +125,12 @@ public final class Picture: Shape {
         guard let lum = element.firstChild(named: "p:blipFill")?
             .firstChild(named: "a:blip")?
             .firstChild(named: "a:lum") else { return nil }
-        let b = Double(lum.boundedInt("bright", in: -100_000...100_000) ?? 0) / 100_000.0
-        let c = Double(lum.boundedInt("contrast", in: -100_000...100_000) ?? 0) / 100_000.0
-        return (b, c)
+        func fixedPct(_ name: String) -> Double {
+            guard let value = DrawingColor.percentage(lum[attribute: name]),
+                  (-1.0...1.0).contains(value) else { return 0 }
+            return value
+        }
+        return (fixedPct("bright"), fixedPct("contrast"))
     }
 
     /// Set or clear brightness and contrast adjustments (`a:lum`, each clamped to `-1.0...1.0`).
@@ -253,7 +258,7 @@ public final class ChartFrame: GraphicFrame {
     /// escape hatch to the `chartSpace` XML.
     public var chartPart: Part? {
         guard let rId = chartRelationshipID,
-              let rel = part.rels.relationship(withId: rId),
+              let rel = part.rels.relationship(withId: rId), !rel.isExternal,
               let package else { return nil }
         let uri = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
         return try? package.part(at: uri)
@@ -267,7 +272,7 @@ public final class DiagramFrame: GraphicFrame {
     public var dataPart: Part? {
         guard let relIds = graphicData?.firstChild(named: "dgm:relIds"),
               let rId = relIds[attribute: "r:dm"],
-              let rel = part.rels.relationship(withId: rId),
+              let rel = part.rels.relationship(withId: rId), !rel.isExternal,
               let package else { return nil }
         let uri = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
         return try? package.part(at: uri)
@@ -320,11 +325,13 @@ public final class GroupShape: Shape {
         let xfrm = ShapeTransform.element(of: element)
         var localX = Double(rect.x.rawValue)
         var localY = Double(rect.y.rawValue)
-        if xfrm?[attribute: "flipH"] == "1" {
+        let flipH = xfrm?[attribute: "flipH"]
+        if flipH == "1" || flipH == "true" {
             localX = 2 * Double(child.x.rawValue) + Double(child.width.rawValue)
                 - (localX + Double(rect.width.rawValue))
         }
-        if xfrm?[attribute: "flipV"] == "1" {
+        let flipV = xfrm?[attribute: "flipV"]
+        if flipV == "1" || flipV == "true" {
             localY = 2 * Double(child.y.rawValue) + Double(child.height.rawValue)
                 - (localY + Double(rect.height.rawValue))
         }

@@ -31,7 +31,7 @@ enum ShapeTransform {
 
     private static let shapePropertyFollowers = ["p:style", "p:txBody", "p:extLst"]
     private static let groupPropertyFollowers = [
-        "p:sp", "p:grpSp", "p:graphicFrame", "p:cxnSp", "p:pic", "p:contentPart", "p:extLst",
+        "p:sp", "p:grpSp", "p:graphicFrame", "p:cxnSp", "p:pic", "p:contentPart", "mc:AlternateContent", "p:extLst",
     ]
     private static let groupTransformFollowers = [
         "a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill",
