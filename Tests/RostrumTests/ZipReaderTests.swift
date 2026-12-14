@@ -383,11 +383,9 @@ import Testing
         }
     }
 
-    @Test func zip64SentinelThrowsUnsupported() throws {
-        // Sentinel values are only zip64 markers when a zip64 EOCD locator
-        // (0x07064B50, 20 bytes) immediately precedes the EOCD; without one,
-        // 0xFFFF… fields are literal values (see RegressionTests for the
-        // 65535-entry case). Build locator + EOCD-with-sentinel: unsupported.
+    @Test func zip64SentinelWithoutRecordThrowsCorrupt() throws {
+        // A Zip64 locator + EOCD carrying 0xFFFFFFFF sentinels with no Zip64
+        // EOCD record behind it is structurally malformed (zipCorrupt).
         var tail = [UInt8]()
         tail += [0x50, 0x4B, 0x06, 0x07]           // zip64 EOCD locator sig
         tail += [0, 0, 0, 0]                       // disk with zip64 EOCD
@@ -399,12 +397,12 @@ import Testing
         tail += [0xFF, 0xFF, 0xFF, 0xFF]           // cd size sentinel
         tail += [0xFF, 0xFF, 0xFF, 0xFF]           // cd offset sentinel
         tail += [0, 0]                             // no comment
-        expectError("zip64 EOCD sentinel", isZipUnsupported) {
+        expectError("zip64 EOCD sentinel without Zip64 EOCD record", isZipCorrupt) {
             _ = try ZipReader(data: Data(tail))
         }
     }
 
-    @Test func zip64EntrySentinelThrowsUnsupported() throws {
+    @Test func zip64EntrySentinelWithoutExtraFieldThrowsCorrupt() throws {
         let payload = Data("normal payload".utf8)
         let archive = buildZip([
             TestEntry(
@@ -412,7 +410,7 @@ import Testing
                 uncompressedSize: 0xFFFF_FFFF,
                 localUncompressedSize: UInt32(payload.count))
         ])
-        expectError("zip64 entry sentinel", isZipUnsupported) {
+        expectError("zip64 entry sentinel without 0x0001 extra field", isZipCorrupt) {
             _ = try ZipReader(data: archive)
         }
     }

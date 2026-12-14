@@ -14,14 +14,12 @@ import Foundation
 ///   from the central directory's).
 /// - Supported methods: 0 (STORED) and 8 (DEFLATE, via `Inflate`). Anything else
 ///   → `RostrumError.zipUnsupported`. Encrypted entries (bit 0) → unsupported.
-/// - Zip64, partially: the ENTRY COUNT is supported, so an archive with more
-///   than 65535 entries reads (and `ZipWriter` writes one). A 0xFFFF count in
-///   the EOCD sends us to the zip64 EOCD record only when a locator (0x07064b50)
-///   precedes the EOCD — 0xFFFF alone is a legal literal (APPNOTE 4.4.1.4).
-///   Zip64 SIZES and OFFSETS are NOT supported: a 0xFFFFFFFF sentinel in a
-///   central-directory entry, or in the EOCD's size/offset fields, throws
-///   `zipUnsupported`. Those need the per-entry zip64 extra field, and nothing
-///   in this project can exercise them without a four-gigabyte archive.
+/// - Zip64: entry count, sizes, offsets, and disk numbers are supported via the
+///   Zip64 EOCD record (0x06064b50), Zip64 EOCD locator (0x07064b50), and
+///   per-entry Zip64 Extended Information extra field (0x0001, APPNOTE 4.5.3).
+///   A 0xFFFF count in the classic EOCD sends us to the zip64 EOCD record only
+///   when a locator precedes the EOCD — 0xFFFF alone is a legal literal
+///   (APPNOTE 4.4.1.4).
 /// - Verify the CRC-32 of every decoded entry against the central directory and
 ///   throw `zipCorrupt` on mismatch.
 /// - Duplicate entry names: last one wins (matches other tooling).
@@ -145,10 +143,11 @@ public struct ZipReader {
     /// - Throws: `RostrumError.readBudgetExceeded` when the archive declares
     ///   more uncompressed bytes than `limits` allows; `RostrumError.zipCorrupt`
     ///   for a malformed archive — no end-of-central-directory record, a
-    ///   truncated or mis-signed central directory, or entries claiming more
+    ///   truncated or mis-signed central directory, a missing or truncated
+    ///   Zip64 record or `0x0001` extra field, or entries claiming more
     ///   compressed bytes in total than the archive contains; and
-    ///   `RostrumError.zipUnsupported` for multi-disk archives and for zip64
-    ///   SIZES/OFFSETS. A zip64 entry COUNT reads normally.
+    ///   `RostrumError.zipUnsupported` for multi-disk archives.
+    ///   Zip64 entry counts, sizes, and offsets read normally.
     ///   All of them fire before anything is inflated.
     public init(data: Data, limits: Limits = .default) throws {
         let bytes = data.startIndex == 0 ? data : Data(data)
@@ -171,38 +170,28 @@ public struct ZipReader {
         /// locator took the zip64 path and was rejected, and a hostile locator
         /// could aim the count read anywhere in the file.
         var zip64EOCD = -1
-        var sawUnsupportedZip64Sizes = false
+        var resolvedCDOffset = 0
+        var resolvedCDEnd = 0
         let lowestCandidate = max(0, size - 22 - 65535)
         var candidate = size - 22
         scan: while candidate >= lowestCandidate {
             if Self.u32(bytes, candidate) == Self.eocdSignature {
                 let commentLength = Self.u16(bytes, candidate + 20)
                 if candidate + 22 + commentLength == size {
-                    let totalEntries = Self.u16(bytes, candidate + 10)
                     let cdSize = Self.u32(bytes, candidate + 12)
                     let cdOffset = Self.u32(bytes, candidate + 16)
-                    // 0xFFFF/0xFFFFFFFF are zip64 sentinels ONLY when a zip64
-                    // EOCD locator (0x07064b50, 20 bytes) precedes the EOCD;
-                    // otherwise they are legal literal values (e.g. an archive
-                    // with exactly 65535 entries) per APPNOTE 4.4.1.4.
-                    if totalEntries == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF {
-                        let hasZip64Locator = candidate >= 20
-                            && Self.u32(bytes, candidate - 20) == 0x0706_4B50
-                        if hasZip64Locator {
-                            // Only the entry COUNT is supported, matching what
-                            // `ZipWriter` emits. A size or offset sentinel means
-                            // an archive past 4 GB, which needs the per-entry
-                            // zip64 extra field this reader does not parse —
-                            // reporting that is honest, guessing at it is not.
-                            // Defer throwing until the scan finishes so a fake
-                            // locator + EOCD inside a valid archive's trailing
-                            // comment cannot mask the real earlier EOCD.
-                            if cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF {
-                                sawUnsupportedZip64Sizes = true
-                                candidate -= 1
-                                continue
-                            }
+                    if cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF {
+                        if let z64 = Self.resolveZip64SentinelEOCD(
+                            bytes: bytes, candidate: candidate, rawCDSize: cdSize, rawCDOffset: cdOffset
+                        ) {
+                            eocd = candidate
+                            zip64EOCD = z64.record
+                            resolvedCDOffset = z64.cdOffset
+                            resolvedCDEnd = z64.record
+                            break scan
                         }
+                        candidate -= 1
+                        continue
                     }
                     // The central directory must end where the EOCD begins —
                     // or, in a zip64 archive, exactly 76 bytes earlier, with
@@ -235,6 +224,8 @@ public struct ZipReader {
                     if adjacent || record >= 0 {
                         eocd = candidate
                         zip64EOCD = record
+                        resolvedCDOffset = Int(cdOffset)
+                        resolvedCDEnd = record >= 0 ? record : candidate
                         break scan
                     }
                 }
@@ -242,21 +233,25 @@ public struct ZipReader {
             candidate -= 1
         }
         guard eocd >= 0 else {
-            if sawUnsupportedZip64Sizes {
-                throw RostrumError.zipUnsupported(
-                    "zip64 sizes/offsets (only the entry count is supported)")
-            }
             throw RostrumError.zipCorrupt("end-of-central-directory record not found")
         }
-        let cdEnd = zip64EOCD >= 0 ? zip64EOCD : eocd
+        let cdEnd = resolvedCDEnd
 
         let diskNumber = Self.u16(bytes, eocd + 4)
         let cdStartDisk = Self.u16(bytes, eocd + 6)
         let entriesOnDisk = Self.u16(bytes, eocd + 8)
         let totalEntries = Self.u16(bytes, eocd + 10)
-        let cdOffset = Int(Self.u32(bytes, eocd + 16))
-        guard diskNumber == 0, cdStartDisk == 0, entriesOnDisk == totalEntries else {
-            throw RostrumError.zipUnsupported("multi-disk archive")
+        let cdOffset = resolvedCDOffset
+        if zip64EOCD >= 0 {
+            guard (diskNumber == 0 || diskNumber == 0xFFFF),
+                  (cdStartDisk == 0 || cdStartDisk == 0xFFFF),
+                  (totalEntries == 0xFFFF || entriesOnDisk == 0xFFFF || entriesOnDisk == totalEntries) else {
+                throw RostrumError.zipUnsupported("multi-disk archive")
+            }
+        } else {
+            guard diskNumber == 0, cdStartDisk == 0, entriesOnDisk == totalEntries else {
+                throw RostrumError.zipUnsupported("multi-disk archive")
+            }
         }
 
         // A 0xFFFF count means the real count lives in the zip64 EOCD record —
@@ -276,8 +271,9 @@ public struct ZipReader {
                 throw RostrumError.zipUnsupported("multi-disk archive")
             }
             // Note: the locator's claimed offset (`locator + 8`) is deliberately
-            // not followed or required — the scan already anchored `zip64EOCD`
-            // structurally to `cdEnd` (see `FuzzTests.aForgedZip64RecordCannotDictateTheEntryCount`).
+            // not followed or required when classic CD fields are non-sentinel —
+            // the scan already anchored `zip64EOCD` structurally to `cdEnd`
+            // (see `FuzzTests.aForgedZip64RecordCannotDictateTheEntryCount`).
             let zip64CDSize = Self.u64(bytes, zip64EOCD + 40)
             let zip64CDOffset = Self.u64(bytes, zip64EOCD + 48)
             guard zip64CDSize == UInt64(max(0, cdEnd - cdOffset)),
@@ -285,7 +281,7 @@ public struct ZipReader {
                 throw RostrumError.zipCorrupt("zip64 central directory geometry disagrees with EOCD")
             }
         }
-        if totalEntries == 0xFFFF, zip64EOCD >= 0 {
+        if (totalEntries == 0xFFFF || entriesOnDisk == 0xFFFF), zip64EOCD >= 0 {
             // The record's position came from the scan, which proved its
             // signature and that it ends exactly where the locator begins. What
             // is still file-derived is the count, and `Int(someUInt64)` is a
@@ -302,6 +298,10 @@ public struct ZipReader {
                     "zip64 record disagrees with itself: \(onDisk) entries on this disk "
                         + "but \(count) in total")
             }
+            guard (entriesOnDisk == 0xFFFF || onDisk == UInt64(entriesOnDisk)),
+                  (totalEntries == 0xFFFF || count == UInt64(totalEntries)) else {
+                throw RostrumError.zipCorrupt("zip64 entry count disagrees with EOCD")
+            }
             // The count bounds an allocation and a loop, and it came from the
             // file. One central-directory record is at least 46 bytes, so a
             // count that cannot fit between the directory's start and the EOCD
@@ -316,16 +316,31 @@ public struct ZipReader {
         } else if realTotalEntries > maxDirectoryEntries {
             throw RostrumError.zipCorrupt(
                 "end-of-central-directory claims \(realTotalEntries) entries, more than the central directory holds")
+        } else if zip64EOCD >= 0 {
+            let onDisk = Self.u64(bytes, zip64EOCD + 24)
+            let count = Self.u64(bytes, zip64EOCD + 32)
+            guard onDisk == count else {
+                throw RostrumError.zipUnsupported(
+                    "zip64 record disagrees with itself: \(onDisk) entries on this disk "
+                        + "but \(count) in total")
+            }
+            guard count == UInt64(realTotalEntries) else {
+                throw RostrumError.zipCorrupt("zip64 entry count disagrees with EOCD")
+            }
         }
 
         var entries: [Entry] = []
         var entryFlags: [UInt16] = []
         var indexByName: [String: Int] = [:]
-        /// The raw bytes each decoded name came from, so a collision between
-        /// two DIFFERENT byte sequences can be told from an honest duplicate.
-        var rawNameByName: [String: [UInt8]] = [:]
+        /// The raw byte ranges each decoded name came from, so a collision between
+        /// two DIFFERENT byte sequences can be told from an honest duplicate without
+        /// allocating a `[UInt8]` copy per entry.
+        var rawNameRanges: [(start: Int, count: Int)] = []
+        var hasDuplicates = false
         entries.reserveCapacity(realTotalEntries)
         entryFlags.reserveCapacity(realTotalEntries)
+        indexByName.reserveCapacity(realTotalEntries)
+        rawNameRanges.reserveCapacity(realTotalEntries)
 
         var offset = cdOffset
         for _ in 0..<realTotalEntries {
@@ -338,23 +353,31 @@ public struct ZipReader {
             let flags = UInt16(Self.u16(bytes, offset + 8))
             let method = UInt16(Self.u16(bytes, offset + 10))
             let crc = Self.u32(bytes, offset + 16)
-            let compressedSize = Self.u32(bytes, offset + 20)
-            let uncompressedSize = Self.u32(bytes, offset + 24)
+            let rawCompressedSize = Self.u32(bytes, offset + 20)
+            let rawUncompressedSize = Self.u32(bytes, offset + 24)
             let nameLength = Self.u16(bytes, offset + 28)
             let extraLength = Self.u16(bytes, offset + 30)
             let commentLength = Self.u16(bytes, offset + 32)
-            let localHeaderOffset = Self.u32(bytes, offset + 42)
+            let rawDiskStart = Self.u16(bytes, offset + 34)
+            let rawLocalHeaderOffset = Self.u32(bytes, offset + 42)
 
-            if compressedSize == 0xFFFF_FFFF || uncompressedSize == 0xFFFF_FFFF
-                || localHeaderOffset == 0xFFFF_FFFF {
-                throw RostrumError.zipUnsupported("zip64 sentinel in central directory entry")
-            }
-            guard offset + 46 + nameLength + extraLength + commentLength <= cdEnd else {
+            let entryEnd = offset + 46 + nameLength + extraLength + commentLength
+            guard entryEnd <= cdEnd else {
                 throw RostrumError.zipCorrupt("truncated central directory entry")
             }
 
-            let rawName = [UInt8](bytes[offset + 46..<offset + 46 + nameLength])
-            let name = Self.decodeName(rawName, flags: flags)
+            let resolved = try Self.resolveEntryGeometry(
+                bytes: bytes,
+                extraStart: offset + 46 + nameLength,
+                extraLength: extraLength,
+                rawCompressedSize: rawCompressedSize,
+                rawUncompressedSize: rawUncompressedSize,
+                rawLocalHeaderOffset: rawLocalHeaderOffset,
+                rawDiskStart: rawDiskStart
+            )
+
+            let nameStart = offset + 46
+            let name = Self.decodeName(in: bytes, start: nameStart, count: nameLength, flags: flags)
             // Member names are BYTES; `indexByName` keys them by Swift String,
             // and Swift compares strings by canonical equivalence. Two records
             // whose names differ as bytes can therefore be `==` as Strings —
@@ -365,40 +388,33 @@ public struct ZipReader {
             //
             // Genuine duplicates — the same bytes twice — stay last-wins, which
             // is what other tooling does and what this type documents.
-            if let previous = indexByName[name], rawNameByName[name] != rawName {
-                throw RostrumError.zipCorrupt(
-                    "entries \(previous) and \(entries.count) have different names that decode "
-                        + "to the same text (\"\(name)\"), so one would silently replace the other")
+            if let previous = indexByName[name] {
+                let prevRange = rawNameRanges[previous]
+                if prevRange.count != nameLength
+                    || bytes[prevRange.start..<(prevRange.start + prevRange.count)]
+                        != bytes[nameStart..<(nameStart + nameLength)] {
+                    throw RostrumError.zipCorrupt(
+                        "entries \(previous) and \(entries.count) have different names that decode "
+                            + "to the same text (\"\(name)\"), so one would silently replace the other")
+                }
+                hasDuplicates = true
             }
-            rawNameByName[name] = rawName
             let entry = Entry(
                 name: name,
                 method: method,
-                compressedSize: Int(compressedSize),
-                uncompressedSize: Int(uncompressedSize),
+                compressedSize: resolved.compressedSize,
+                uncompressedSize: resolved.uncompressedSize,
                 crc32: crc,
-                localHeaderOffset: Int(localHeaderOffset)
+                localHeaderOffset: resolved.localHeaderOffset
             )
             indexByName[name] = entries.count
             entries.append(entry)
             entryFlags.append(flags)
-            offset += 46 + nameLength + extraLength + commentLength
+            rawNameRanges.append((nameStart, nameLength))
+            offset = entryEnd
         }
 
-        // Sum over the entries a name RESOLVES to, not over every record.
-        // Duplicate names are last-wins, so a shadowed record can never be
-        // decoded: charging for it would reject archives that cost nothing,
-        // and — more to the point — the sum has to describe the same set the
-        // caller will iterate, or the budget bounds the wrong thing.
-        //
-        // UInt64 because that is the natural width for a sum of 32-bit zip size
-        // fields: it cannot overflow for any archive the format can express
-        // (65535 records x just under 4 GB is ~2.8e14), so there is no width
-        // question to reason about at the call site. Rostrum's platforms are
-        // all 64-bit, where a plain Int would also hold it — this is about not
-        // having to make that argument, not about rescuing a 32-bit build.
-        let reachable = indexByName.values.sorted()
-        let declared = reachable.reduce(UInt64(0)) { $0 + UInt64(entries[$1].uncompressedSize) }
+        let reachable = hasDuplicates ? indexByName.values.sorted() : Array(0..<entries.count)
 
         // The budget bounds bytes PRODUCED. It does not bound the work of
         // producing them, which is O(compressedSize) per name: the payload
@@ -417,11 +433,34 @@ public struct ZipReader {
         // caller policy — it holds under `.unlimited` too, and it bounds a full
         // read's work at O(archive size), which is what the budget was wrongly
         // assumed to give.
-        let compressed = reachable.reduce(UInt64(0)) { $0 + UInt64(entries[$1].compressedSize) }
-        if compressed > UInt64(size) {
-            throw RostrumError.zipCorrupt(
-                "entries claim \(compressed) compressed bytes in a \(size)-byte archive, so "
-                    + "their payloads cannot all be distinct")
+        var compressed: UInt64 = 0
+        for idx in reachable {
+            let (nextCompressed, compOverflow) = compressed.addingReportingOverflow(UInt64(entries[idx].compressedSize))
+            if compOverflow || nextCompressed > UInt64(size) {
+                throw RostrumError.zipCorrupt(
+                    "entries claim \(compOverflow ? UInt64.max : nextCompressed) compressed bytes in a \(size)-byte archive, so "
+                        + "their payloads cannot all be distinct")
+            }
+            compressed = nextCompressed
+        }
+
+        // Sum over the entries a name RESOLVES to, not over every record.
+        // Duplicate names are last-wins, so a shadowed record can never be
+        // decoded: charging for it would reject archives that cost nothing,
+        // and — more to the point — the sum has to describe the same set the
+        // caller will iterate, or the budget bounds the wrong thing.
+        //
+        // Zip64 entries can declare 64-bit uncompressed sizes, so accumulate in
+        // UInt64 with overflow checking; an overflowing total is structurally
+        // unrepresentable and throws `zipCorrupt` rather than retryable
+        // `readBudgetExceeded`.
+        var declared: UInt64 = 0
+        for idx in reachable {
+            let (nextDeclared, declOverflow) = declared.addingReportingOverflow(UInt64(entries[idx].uncompressedSize))
+            if declOverflow {
+                throw RostrumError.zipCorrupt("declared uncompressed total overflows UInt64")
+            }
+            declared = nextDeclared
         }
         if let ceiling = limits.totalUncompressedBytes {
             // `Limits.init` clamps a negative ceiling to zero, so the number
@@ -502,7 +541,7 @@ public struct ZipReader {
         // Seek to the local header; its own name/extra lengths (which can differ
         // from the central directory's) locate the start of the entry data.
         let local = entry.localHeaderOffset
-        guard local + 30 <= archive.count else {
+        guard local >= 0, local <= archive.count - 30 else {
             throw RostrumError.zipCorrupt("local file header out of range for \"\(name)\"")
         }
         guard Self.u32(archive, local) == Self.localSignature else {
@@ -510,8 +549,10 @@ public struct ZipReader {
         }
         let nameLength = Self.u16(archive, local + 26)
         let extraLength = Self.u16(archive, local + 28)
-        let dataStart = local + 30 + nameLength + extraLength
-        guard dataStart + entry.compressedSize <= archive.count else {
+        let (dataStart, startOverflow) = local.addingReportingOverflow(30 + nameLength + extraLength)
+        guard !startOverflow, dataStart >= 0,
+              entry.compressedSize >= 0,
+              dataStart <= archive.count - entry.compressedSize else {
             throw RostrumError.zipCorrupt("entry data out of range for \"\(name)\"")
         }
         let raw = archive[dataStart..<dataStart + entry.compressedSize]
@@ -597,6 +638,90 @@ public struct ZipReader {
         return (decoded: decoded, raw: raw, entry: entry)
     }
 
+    // MARK: - Zip64 resolution helpers
+
+    private static func resolveZip64SentinelEOCD(
+        bytes: Data, candidate: Int, rawCDSize: UInt32, rawCDOffset: UInt32
+    ) -> (record: Int, cdOffset: Int)? {
+        guard candidate >= 20, Self.u32(bytes, candidate - 20) == 0x0706_4B50 else { return nil }
+        let locatorOffset = Self.u64(bytes, candidate - 20 + 8)
+        let maxRecordStart = candidate - 20 - 56
+        guard maxRecordStart >= 0, locatorOffset <= UInt64(maxRecordStart) else { return nil }
+        let z64 = Int(locatorOffset)
+        guard Self.u32(bytes, z64) == 0x0606_4B50 else { return nil }
+        let declared = Self.u64(bytes, z64 + 4)
+        let room = UInt64(candidate - 20 - z64 - 12)
+        guard declared >= 44, declared <= room, z64 + 12 + Int(declared) == candidate - 20 else { return nil }
+        let z64CDSize = Self.u64(bytes, z64 + 40)
+        let z64CDOffset = Self.u64(bytes, z64 + 48)
+        let (z64End, overflow) = z64CDOffset.addingReportingOverflow(z64CDSize)
+        guard !overflow, z64End == UInt64(z64) else { return nil }
+        guard rawCDSize == 0xFFFF_FFFF || z64CDSize == UInt64(rawCDSize),
+              rawCDOffset == 0xFFFF_FFFF || z64CDOffset == UInt64(rawCDOffset) else { return nil }
+        return (record: z64, cdOffset: Int(z64CDOffset))
+    }
+
+    private static func resolveEntryGeometry(
+        bytes: Data, extraStart: Int, extraLength: Int,
+        rawCompressedSize: UInt32, rawUncompressedSize: UInt32,
+        rawLocalHeaderOffset: UInt32, rawDiskStart: Int
+    ) throws -> (compressedSize: Int, uncompressedSize: Int, localHeaderOffset: Int) {
+        var comp64 = UInt64(rawCompressedSize)
+        var uncomp64 = UInt64(rawUncompressedSize)
+        var localOff64 = UInt64(rawLocalHeaderOffset)
+        var diskStart32 = UInt32(rawDiskStart)
+        if rawUncompressedSize == 0xFFFF_FFFF || rawCompressedSize == 0xFFFF_FFFF
+            || rawLocalHeaderOffset == 0xFFFF_FFFF || rawDiskStart == 0xFFFF {
+            let extraEnd = extraStart + extraLength
+            var found = false
+            var ep = extraStart
+            while ep + 4 <= extraEnd {
+                let headerID = Self.u16(bytes, ep)
+                let dataSize = Self.u16(bytes, ep + 2)
+                ep += 4
+                guard ep + dataSize <= extraEnd else {
+                    if headerID == 0x0001 {
+                        throw RostrumError.zipCorrupt("truncated zip64 extra field in central directory")
+                    }
+                    break
+                }
+                if headerID == 0x0001 {
+                    var fp = ep
+                    let fieldEnd = ep + dataSize
+                    if rawUncompressedSize == 0xFFFF_FFFF {
+                        guard fp + 8 <= fieldEnd else { throw RostrumError.zipCorrupt("truncated zip64 extra field") }
+                        uncomp64 = Self.u64(bytes, fp); fp += 8
+                    }
+                    if rawCompressedSize == 0xFFFF_FFFF {
+                        guard fp + 8 <= fieldEnd else { throw RostrumError.zipCorrupt("truncated zip64 extra field") }
+                        comp64 = Self.u64(bytes, fp); fp += 8
+                    }
+                    if rawLocalHeaderOffset == 0xFFFF_FFFF {
+                        guard fp + 8 <= fieldEnd else { throw RostrumError.zipCorrupt("truncated zip64 extra field") }
+                        localOff64 = Self.u64(bytes, fp); fp += 8
+                    }
+                    if rawDiskStart == 0xFFFF {
+                        guard fp + 4 <= fieldEnd else { throw RostrumError.zipCorrupt("truncated zip64 extra field") }
+                        diskStart32 = Self.u32(bytes, fp); fp += 4
+                    }
+                    found = true
+                    break
+                }
+                ep += dataSize
+            }
+            guard found else {
+                throw RostrumError.zipCorrupt("zip64 sentinel in central directory entry missing 0x0001 extra field")
+            }
+        }
+        guard diskStart32 == 0 else { throw RostrumError.zipUnsupported("multi-disk archive") }
+        guard let uncompressedSize = Int(exactly: uncomp64),
+              let compressedSize = Int(exactly: comp64),
+              let localHeaderOffset = Int(exactly: localOff64) else {
+            throw RostrumError.zipCorrupt("zip64 entry field exceeds platform Int range")
+        }
+        return (compressedSize, uncompressedSize, localHeaderOffset)
+    }
+
     // MARK: - Entry-name decoding
 
     /// Decode an entry name per APPNOTE Appendix D: bit 11 of the
@@ -605,23 +730,24 @@ public struct ZipReader {
     /// for the flag-clear case we accept valid UTF-8 first (ASCII is identical
     /// in both encodings) and fall back to the CP437 table only for byte
     /// sequences that are not valid UTF-8.
-    private static func decodeName(_ bytes: [UInt8], flags: UInt16) -> String {
-        if flags & 0x0800 != 0 {
-            return String(decoding: bytes, as: UTF8.self)
-        }
-        if let utf8 = String(bytes: bytes, encoding: .utf8) {
-            return utf8
-        }
-        var scalars = String.UnicodeScalarView()
-        scalars.reserveCapacity(bytes.count)
-        for byte in bytes {
-            if byte < 0x80 {
-                scalars.append(Unicode.Scalar(byte))
-            } else {
-                scalars.append(Self.cp437HighHalf[Int(byte) - 0x80])
+    private static func decodeName(in data: Data, start: Int, count: Int, flags: UInt16) -> String {
+        guard count > 0 else { return "" }
+        return data.withUnsafeBytes { raw in
+            let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self) + start
+            let buffer = UnsafeBufferPointer(start: base, count: count)
+            if flags & 0x0800 != 0 { return String(decoding: buffer, as: UTF8.self) }
+            var asciiOnly = true
+            for i in 0..<count where base[i] >= 0x80 { asciiOnly = false; break }
+            if asciiOnly { return String(decoding: buffer, as: UTF8.self) }
+            if let utf8 = String(bytes: buffer, encoding: .utf8) { return utf8 }
+            var scalars = String.UnicodeScalarView()
+            scalars.reserveCapacity(count)
+            for i in 0..<count {
+                let byte = base[i]
+                scalars.append(byte < 0x80 ? Unicode.Scalar(byte) : Self.cp437HighHalf[Int(byte) - 0x80])
             }
+            return String(scalars)
         }
-        return String(scalars)
     }
 
     /// CP437 code points 0x80–0xFF.
