@@ -5,34 +5,11 @@ extension OPCPackage {
     /// identical bytes are stored once no matter how many slides use them
     /// (python-pptx's SHA-1 registry, done with direct comparison).
     func imagePart(for data: Data, info: ImageInfo) -> Part {
-        if let existing = matchingMedia(for: data) { return existing }
-        let untypedLower = Set(untypedEntries.map { "/" + $0.name.lowercased() })
-        var n = 1
-        var uri = PackURI("/ppt/media/image\(n).\(info.format.fileExtension)")
-        while (try? part(at: uri)) != nil || untypedLower.contains(uri.value.lowercased()) {
-            n += 1
-            uri = PackURI("/ppt/media/image\(n).\(info.format.fileExtension)")
-        }
-        contentTypes.setDefault(extension: info.format.fileExtension, contentType: info.format.contentType)
-        // Image content types ride on extension Defaults, not per-part
-        // Overrides — undo addPart's override to keep [Content_Types].xml lean.
-        let part = addPart(uri: uri, contentType: info.format.contentType, blob: data)
-        contentTypes.removeOverride(partName: uri)
-        return part
+        getOrAddMediaPart(data: data, contentType: info.format.contentType, fileExtension: info.format.fileExtension)
     }
+
     func svgPart(for data: Data) -> Part {
-        if let existing = matchingMedia(for: data) { return existing }
-        let untypedLower = Set(untypedEntries.map { "/" + $0.name.lowercased() })
-        var n = 1
-        var uri = PackURI("/ppt/media/image\(n).svg")
-        while (try? part(at: uri)) != nil || untypedLower.contains(uri.value.lowercased()) {
-            n += 1
-            uri = PackURI("/ppt/media/image\(n).svg")
-        }
-        contentTypes.setDefault(extension: "svg", contentType: ContentType.svg)
-        let part = addPart(uri: uri, contentType: ContentType.svg, blob: data)
-        contentTypes.removeOverride(partName: uri)
-        return part
+        getOrAddMediaPart(data: data, contentType: ContentType.svg, fileExtension: "svg")
     }
 
     static let fallbackTransparentPNG = Data(
@@ -52,13 +29,20 @@ public enum PictureFit: Sendable {
 }
 
 extension ShapeCollection {
+    private static func isValidPictureFrame(_ frame: Rect) -> Bool {
+        frame.width.rawValue > 0 && frame.height.rawValue > 0
+            && OOXMLBounds.coordinate.contains(frame.x.rawValue)
+            && OOXMLBounds.coordinate.contains(frame.y.rawValue)
+            && OOXMLBounds.coordinate.contains(frame.width.rawValue)
+            && OOXMLBounds.coordinate.contains(frame.height.rawValue)
+    }
+
     /// Add a picture at an explicit frame. With `fit: .fill`, the image covers
     /// the frame with no distortion by cropping (source-rect), so the shape
     /// never extends past its frame.
     @discardableResult
     public func addPicture(_ data: Data, frame: Rect, fit: PictureFit = .stretch) throws -> Picture {
-        guard frame.width.rawValue > 0, frame.height.rawValue > 0,
-              [frame.x.rawValue, frame.y.rawValue, frame.width.rawValue, frame.height.rawValue].allSatisfy(OOXMLBounds.coordinate.contains) else {
+        guard Self.isValidPictureFrame(frame) else {
             throw RostrumError.packageInvalid("picture frame must have positive bounded dimensions")
         }
         guard let info = ImageSniffer.sniff(data) else {
@@ -73,8 +57,7 @@ extension ShapeCollection {
         guard let package else {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
-        guard frame.width.rawValue > 0, frame.height.rawValue > 0,
-              [frame.x.rawValue, frame.y.rawValue, frame.width.rawValue, frame.height.rawValue].allSatisfy(OOXMLBounds.coordinate.contains) else {
+        guard Self.isValidPictureFrame(frame) else {
             throw RostrumError.packageInvalid("picture frame must have positive bounded dimensions")
         }
         guard SVGEmbeddedImage.size(svgData) != nil else {
@@ -137,8 +120,7 @@ extension ShapeCollection {
         guard let package else {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
-        guard frame.width.rawValue > 0, frame.height.rawValue > 0,
-              [frame.x.rawValue, frame.y.rawValue, frame.width.rawValue, frame.height.rawValue].allSatisfy(OOXMLBounds.coordinate.contains) else {
+        guard Self.isValidPictureFrame(frame) else {
             throw RostrumError.packageInvalid("picture frame must have positive bounded dimensions")
         }
         let id = try Slide.nextShapeID(of: part)

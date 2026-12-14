@@ -441,10 +441,18 @@ public class Shape {
     /// facade. Narrow to a typed subclass with `as?` when you need its API.
     public var kind: ShapeKind { ShapeKind(element: element) }
 
+    private var cNvPr: XML.Element? {
+        for node in element.children {
+            if case .element(let first) = node {
+                return first.firstChild(named: "p:cNvPr")
+            }
+        }
+        return nil
+    }
+
     /// The shape id (`p:cNvPr@id`), unique within the slide.
     public var shapeID: Int? {
-        element.childElements.first?.firstChild(named: "p:cNvPr")?[attribute: "id"]
-            .flatMap { Int($0) }
+        cNvPr?[attribute: "id"].flatMap { Int($0) }
     }
 
     /// The `p:spPr` this shape can legally carry, created on demand — nil for
@@ -458,9 +466,9 @@ public class Shape {
     /// container this element kind uses — `p:nvSpPr` for an autoshape,
     /// `p:nvPicPr` for a picture, and so on. It is always the first child.
     public var name: String {
-        get { element.childElements.first?.firstChild(named: "p:cNvPr")?[attribute: "name"] ?? "" }
+        get { cNvPr?[attribute: "name"] ?? "" }
         set {
-            element.childElements.first?.firstChild(named: "p:cNvPr")?[attribute: "name"] = newValue
+            cNvPr?[attribute: "name"] = newValue
             part.markDirty()
         }
     }
@@ -596,8 +604,10 @@ public class Shape {
     /// Set or remove a literal adjustment guide (`fmla="val N"`) on `a:prstGeom/a:avLst`.
     /// Passing `nil` removes the named guide so PowerPoint's preset default applies.
     public func setAdjustment(_ name: String, value: Int?) {
-        guard let spPr = mutableSpPr,
-              let prstGeom = spPr.firstChild(named: "a:prstGeom") else { return }
+        // Only shape kinds that legally carry p:spPr can hold adjustments, and shapes
+        // without an existing p:spPr/a:prstGeom (such as inherited placeholders) must no-op.
+        guard element.name == "p:sp" || element.name == "p:pic" || element.name == "p:cxnSp",
+              let prstGeom = element.firstChild(named: "p:spPr")?.firstChild(named: "a:prstGeom") else { return }
         let avLst = prstGeom.getOrAddChild("a:avLst")
         if let value {
             if let existing = avLst.children(named: "a:gd").first(where: { $0[attribute: "name"] == name }) {
@@ -619,8 +629,7 @@ public class Shape {
     /// The click hyperlink target on this shape (`p:cNvPr/a:hlinkClick`), resolved
     /// through the owning part's relationships (or the `action` URI when no relationship is used).
     public var hyperlink: String? {
-        guard let hlink = element.childElements.first?.firstChild(named: "p:cNvPr")?
-            .firstChild(named: "a:hlinkClick") else { return nil }
+        guard let hlink = cNvPr?.firstChild(named: "a:hlinkClick") else { return nil }
         if let rId = hlink[attribute: "r:id"], !rId.isEmpty,
            let target = part.rels.relationship(withId: rId)?.target {
             return target
@@ -631,7 +640,7 @@ public class Shape {
     /// Turn this shape (autoshape, picture, connector, or group) into an external
     /// click hyperlink (`p:cNvPr/a:hlinkClick`), or pass `nil` to remove the link.
     public func setHyperlink(_ url: String?) {
-        guard let cNvPr = element.childElements.first?.firstChild(named: "p:cNvPr") else { return }
+        guard let cNvPr else { return }
         cNvPr.removeChildren(named: "a:hlinkClick")
         if let url {
             let rId = part.rels.add(type: RelType.hyperlink, target: url, isExternal: true)
@@ -644,7 +653,7 @@ public class Shape {
 
     /// Link this shape to another slide in the same deck (`ppaction://hlinksldjump`).
     public func setSlideLink(to slide: Slide) {
-        guard let cNvPr = element.childElements.first?.firstChild(named: "p:cNvPr") else { return }
+        guard let cNvPr else { return }
         let rId = part.rels.add(type: RelType.slide,
                                 target: part.uri.relativeReference(to: slide.part.uri))
         cNvPr.removeChildren(named: "a:hlinkClick")
@@ -658,7 +667,7 @@ public class Shape {
 
     /// Link this shape to a built-in slide show navigation action (next/previous/first/last/endShow).
     public func setActionLink(_ action: SlideAction) {
-        guard let cNvPr = element.childElements.first?.firstChild(named: "p:cNvPr") else { return }
+        guard let cNvPr else { return }
         cNvPr.removeChildren(named: "a:hlinkClick")
         cNvPr.insertChild(
             XML.Element("a:hlinkClick", attributes: [
