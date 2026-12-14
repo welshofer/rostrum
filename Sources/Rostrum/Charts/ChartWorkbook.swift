@@ -7,6 +7,30 @@ import Foundation
 /// `c:externalData` references it, it must be a valid xlsx or PowerPoint
 /// shows the repair dialog.
 enum ChartWorkbook {
+    private static let contentTypesPayload = ZipWriter.prepare(data: Data(contentTypesXML.utf8), compress: true)
+    private static let relsPayload = ZipWriter.prepare(data: Data(relsXML.utf8), compress: true)
+    private static let workbookPayload = ZipWriter.prepare(data: Data(workbookXML.utf8), compress: true)
+    private static let workbookRelsPayload = ZipWriter.prepare(data: Data(workbookRelsXML.utf8), compress: true)
+    private static let stylesPayload = ZipWriter.prepare(data: Data(stylesXML.utf8), compress: true)
+    private static let themePayload = ZipWriter.prepare(data: Data(themeXML.utf8), compress: true)
+    private static let corePayload = ZipWriter.prepare(data: Data(coreXML.utf8), compress: true)
+    private static let appPayload = ZipWriter.prepare(data: Data(appXML.utf8), compress: true)
+
+    private static func buildPackage(sheet: Data, sharedStrings: Data) throws -> Data {
+        var zip = ZipWriter()
+        zip.addFile(name: "[Content_Types].xml", payload: contentTypesPayload)
+        zip.addFile(name: "_rels/.rels", payload: relsPayload)
+        zip.addFile(name: "xl/workbook.xml", payload: workbookPayload)
+        zip.addFile(name: "xl/_rels/workbook.xml.rels", payload: workbookRelsPayload)
+        zip.addFile(name: "xl/worksheets/sheet1.xml", data: sheet)
+        zip.addFile(name: "xl/sharedStrings.xml", data: sharedStrings)
+        zip.addFile(name: "xl/styles.xml", payload: stylesPayload)
+        zip.addFile(name: "xl/theme/theme1.xml", payload: themePayload)
+        zip.addFile(name: "docProps/core.xml", payload: corePayload)
+        zip.addFile(name: "docProps/app.xml", payload: appPayload)
+        return try zip.finalize()
+    }
+
     /// Layout: categories in A2:A(n+1); series k name in row 1 of column
     /// B+k; values beneath. Must agree with the c:f formulas in ChartXML.
     static func make(data: ChartData) throws -> Data {
@@ -21,18 +45,7 @@ enum ChartWorkbook {
                 "series \"\(series.name)\" has \(series.values.count) values for \(data.categories.count) categories")
         }
         try data.requireFiniteValues()
-        var zip = ZipWriter()
-        zip.addFile(name: "[Content_Types].xml", data: Data(contentTypesXML.utf8))
-        zip.addFile(name: "_rels/.rels", data: Data(relsXML.utf8))
-        zip.addFile(name: "xl/workbook.xml", data: Data(workbookXML.utf8))
-        zip.addFile(name: "xl/_rels/workbook.xml.rels", data: Data(workbookRelsXML.utf8))
-        zip.addFile(name: "xl/worksheets/sheet1.xml", data: Data(sheetXML(data).utf8))
-        zip.addFile(name: "xl/sharedStrings.xml", data: sharedStringsXML(data))
-        zip.addFile(name: "xl/styles.xml", data: Data(stylesXML.utf8))
-        zip.addFile(name: "xl/theme/theme1.xml", data: Data(themeXML.utf8))
-        zip.addFile(name: "docProps/core.xml", data: Data(coreXML.utf8))
-        zip.addFile(name: "docProps/app.xml", data: Data(appXML.utf8))
-        return try zip.finalize()
+        return try buildPackage(sheet: Data(sheetXML(data).utf8), sharedStrings: sharedStringsXML(data))
     }
 
     /// The Edit-Data workbook for a scatter chart: per series i, x-values in
@@ -43,18 +56,7 @@ enum ChartWorkbook {
             throw RostrumError.packageInvalid("XY chart workbook requires 1...255 series")
         }
         try data.requireFiniteValues()
-        var zip = ZipWriter()
-        zip.addFile(name: "[Content_Types].xml", data: Data(contentTypesXML.utf8))
-        zip.addFile(name: "_rels/.rels", data: Data(relsXML.utf8))
-        zip.addFile(name: "xl/workbook.xml", data: Data(workbookXML.utf8))
-        zip.addFile(name: "xl/_rels/workbook.xml.rels", data: Data(workbookRelsXML.utf8))
-        zip.addFile(name: "xl/worksheets/sheet1.xml", data: Data(sheetXMLXY(data).utf8))
-        zip.addFile(name: "xl/sharedStrings.xml", data: sharedStringsXMLXY(data))
-        zip.addFile(name: "xl/styles.xml", data: Data(stylesXML.utf8))
-        zip.addFile(name: "xl/theme/theme1.xml", data: Data(themeXML.utf8))
-        zip.addFile(name: "docProps/core.xml", data: Data(coreXML.utf8))
-        zip.addFile(name: "docProps/app.xml", data: Data(appXML.utf8))
-        return try zip.finalize()
+        return try buildPackage(sheet: Data(sheetXMLXY(data).utf8), sharedStrings: sharedStringsXMLXY(data))
     }
 
     static func makeBubble(data: BubbleChartData) throws -> Data {
@@ -62,18 +64,7 @@ enum ChartWorkbook {
             throw RostrumError.packageInvalid("bubble chart workbook requires 1...255 series")
         }
         try data.requireFiniteValues()
-        var zip = ZipWriter()
-        zip.addFile(name: "[Content_Types].xml", data: Data(contentTypesXML.utf8))
-        zip.addFile(name: "_rels/.rels", data: Data(relsXML.utf8))
-        zip.addFile(name: "xl/workbook.xml", data: Data(workbookXML.utf8))
-        zip.addFile(name: "xl/_rels/workbook.xml.rels", data: Data(workbookRelsXML.utf8))
-        zip.addFile(name: "xl/worksheets/sheet1.xml", data: Data(sheetXMLBubble(data).utf8))
-        zip.addFile(name: "xl/sharedStrings.xml", data: sharedStringsXMLBubble(data))
-        zip.addFile(name: "xl/styles.xml", data: Data(stylesXML.utf8))
-        zip.addFile(name: "xl/theme/theme1.xml", data: Data(themeXML.utf8))
-        zip.addFile(name: "docProps/core.xml", data: Data(coreXML.utf8))
-        zip.addFile(name: "docProps/app.xml", data: Data(appXML.utf8))
-        return try zip.finalize()
+        return try buildPackage(sheet: Data(sheetXMLBubble(data).utf8), sharedStrings: sharedStringsXMLBubble(data))
     }
 
     private static func sharedStringsXMLBubble(_ data: BubbleChartData) -> Data {
@@ -84,22 +75,24 @@ enum ChartWorkbook {
     /// column, matching the formulas `ChartXML.bubbleSeries` writes.
     private static func sheetXMLBubble(_ data: BubbleChartData) -> String {
         let maxN = data.series.map(\.points.count).max() ?? 0
-        let lastCol = seriesColumn(data.series.count * 3 - 1)
-        var rows = ""
-        var row1 = "<row r=\"1\">"
-        for (k, _) in data.series.enumerated() {
-            row1 += "<c r=\"\(seriesColumn(3 * k + 1))1\" t=\"s\"><v>\(k)</v></c>"
+        let seriesCount = data.series.count
+        let columns = (0..<(seriesCount * 3)).map(seriesColumn)
+        let lastCol = columns[seriesCount * 3 - 1]
+        var rows = "<row r=\"1\">"
+        for k in 0..<seriesCount {
+            rows += "<c r=\"\(columns[3 * k + 1])1\" t=\"s\"><v>\(k)</v></c>"
         }
-        rows += row1 + "</row>"
+        rows += "</row>"
         for i in 0..<maxN {
-            var row = "<row r=\"\(i + 2)\">"
+            let r = i + 2
+            rows += "<row r=\"\(r)\">"
             for (k, series) in data.series.enumerated() where i < series.points.count {
                 let point = series.points[i]
-                row += "<c r=\"\(seriesColumn(3 * k))\(i + 2)\"><v>\(chartNumber(point.x))</v></c>"
-                row += "<c r=\"\(seriesColumn(3 * k + 1))\(i + 2)\"><v>\(chartNumber(point.y))</v></c>"
-                row += "<c r=\"\(seriesColumn(3 * k + 2))\(i + 2)\"><v>\(chartNumber(point.size))</v></c>"
+                rows += "<c r=\"\(columns[3 * k])\(r)\"><v>\(chartNumber(point.x))</v></c>"
+                rows += "<c r=\"\(columns[3 * k + 1])\(r)\"><v>\(chartNumber(point.y))</v></c>"
+                rows += "<c r=\"\(columns[3 * k + 2])\(r)\"><v>\(chartNumber(point.size))</v></c>"
             }
-            rows += row + "</row>"
+            rows += "</row>"
         }
         return """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -113,21 +106,23 @@ enum ChartWorkbook {
 
     private static func sheetXMLXY(_ data: XYChartData) -> String {
         let maxN = data.series.map(\.points.count).max() ?? 0
-        let lastCol = seriesColumn(data.series.count * 2 - 1)
-        var rows = ""
+        let seriesCount = data.series.count
+        let columns = (0..<(seriesCount * 2)).map(seriesColumn)
+        let lastCol = columns[seriesCount * 2 - 1]
         // Row 1: each series name in its y column (shared-string index = series index).
-        var row1 = "<row r=\"1\">"
-        for (k, _) in data.series.enumerated() {
-            row1 += "<c r=\"\(seriesColumn(2 * k + 1))1\" t=\"s\"><v>\(k)</v></c>"
+        var rows = "<row r=\"1\">"
+        for k in 0..<seriesCount {
+            rows += "<c r=\"\(columns[2 * k + 1])1\" t=\"s\"><v>\(k)</v></c>"
         }
-        rows += row1 + "</row>"
+        rows += "</row>"
         for i in 0..<maxN {
-            var row = "<row r=\"\(i + 2)\">"
+            let r = i + 2
+            rows += "<row r=\"\(r)\">"
             for (k, series) in data.series.enumerated() where i < series.points.count {
-                row += "<c r=\"\(seriesColumn(2 * k))\(i + 2)\"><v>\(chartNumber(series.points[i].x))</v></c>"
-                row += "<c r=\"\(seriesColumn(2 * k + 1))\(i + 2)\"><v>\(chartNumber(series.points[i].y))</v></c>"
+                rows += "<c r=\"\(columns[2 * k])\(r)\"><v>\(chartNumber(series.points[i].x))</v></c>"
+                rows += "<c r=\"\(columns[2 * k + 1])\(r)\"><v>\(chartNumber(series.points[i].y))</v></c>"
             }
-            rows += row + "</row>"
+            rows += "</row>"
         }
         return """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -158,24 +153,28 @@ enum ChartWorkbook {
 
     private static func sheetXML(_ data: ChartData) -> String {
         let n = data.categories.count
-        let lastCol = seriesColumn(data.series.count - 1)
+        let seriesCount = data.series.count
+        let columns = (0..<seriesCount).map(seriesColumn)
+        let lastCol = columns[seriesCount - 1]
+        let span = "1:\(seriesCount + 1)"
         var rows = ""
+        rows.reserveCapacity((n + 1) * (64 + seriesCount * 36))
         // Row 1: series names (shared-string indices n, n+1, …).
-        var row1 = "<row r=\"1\" spans=\"1:\(data.series.count + 1)\">"
-        for (k, _) in data.series.enumerated() {
-            row1 += "<c r=\"\(seriesColumn(k))1\" t=\"s\"><v>\(n + k)</v></c>"
+        rows += "<row r=\"1\" spans=\"\(span)\">"
+        for k in 0..<seriesCount {
+            rows += "<c r=\"\(columns[k])1\" t=\"s\"><v>\(n + k)</v></c>"
         }
-        rows += row1 + "</row>"
+        rows += "</row>"
         // Data rows: category (shared-string index i) + values.
         for i in 0..<n {
-            var row = "<row r=\"\(i + 2)\" spans=\"1:\(data.series.count + 1)\">"
-            row += "<c r=\"A\(i + 2)\" s=\"1\" t=\"s\"><v>\(i)</v></c>"
+            let r = i + 2
+            rows += "<row r=\"\(r)\" spans=\"\(span)\"><c r=\"A\(r)\" s=\"1\" t=\"s\"><v>\(i)</v></c>"
             for (k, series) in data.series.enumerated() {
                 if let value = series.values[i] {
-                    row += "<c r=\"\(seriesColumn(k))\(i + 2)\" s=\"1\"><v>\(chartNumber(value))</v></c>"
+                    rows += "<c r=\"\(columns[k])\(r)\" s=\"1\"><v>\(chartNumber(value))</v></c>"
                 }
             }
-            rows += row + "</row>"
+            rows += "</row>"
         }
         return """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
