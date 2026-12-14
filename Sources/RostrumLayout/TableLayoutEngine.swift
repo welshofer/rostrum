@@ -213,7 +213,7 @@ public final class TableLayoutEngine {
                     rotatedCells.insert(cellIndex)
                     if reuse == nil {
                         for idx in inputs.indices where inputs[idx].preparation == nil && inputs[idx].issues.isEmpty {
-                            inputs[idx].preparation = .init()
+                            inputs[idx].preparation = .init(fragments: reuse?.preparation.fragments ?? .init())
                         }
                         uncachedRotatedInputs[cellIndex] = inputs
                     }
@@ -229,7 +229,8 @@ public final class TableLayoutEngine {
                         else {
                             if input.rotated {
                                 let rotated = RotatedTableCellMeasurement(input: input, width: cellWidth,
-                                    fonts: presentation.fonts, theme: theme)
+                                    fonts: presentation.fonts, theme: theme,
+                                    fragments: reuse?.preparation.fragments)
                                 measurement = Measurement(height: rotated.height, occupiedWidth: rotated.occupiedWidth,
                                     issues: rotated.issues, diagnostics: rotated.diagnostics)
                             } else {
