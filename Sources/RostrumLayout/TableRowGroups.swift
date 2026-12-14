@@ -13,6 +13,10 @@ struct TableRowGroups: Sendable {
 
     // Call after validating native topology or TemplateTableContent.
     init(merges: [TableMergeRegion], headerRowCount: Int = 1) throws {
+        guard merges.contains(where: { $0.rowSpan > 1 }) else {
+            self.ends = [:]
+            return
+        }
         let spans = merges.filter { $0.rowSpan > 1 }.sorted { $0.row < $1.row }
         var ends: [Int: Int] = [:], start = -1, end = -1
         for span in spans {
@@ -36,6 +40,7 @@ struct TableRowGroups: Sendable {
 
     /// Bounded integer addition avoids overflow and accepts exact fits.
     func height(_ rows: Range<Int>, in heights: [EMU], capacity: EMU) -> EMU? {
+        guard rows.lowerBound >= 0, rows.upperBound <= heights.count else { return nil }
         var total = EMU.zero
         for row in rows {
             let height = heights[row]
