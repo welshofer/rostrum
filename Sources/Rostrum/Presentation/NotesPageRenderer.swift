@@ -39,24 +39,20 @@ struct NotesPageRenderContext {
             issue("Notes-master header/footer visibility settings are not applied by this preview.", owner: sourceMaster ?? source)
         }
         if let sourceMaster {
-            let presentationRoot = Self.canonical(try presentation.presentationPart.dom())
-            let registered = presentationRoot.firstChild(named: "p:notesMasterIdLst")?.children(named: "p:notesMasterId").contains { entry in
-                guard let id = entry[attribute: "r:id"], let rel = presentation.presentationPart.rels.relationship(withId: id),
-                      !rel.isExternal, rel.type == RelType.notesMaster else { return false }
-                let resolved = PackURI.resolve(target: rel.target, relativeTo: presentation.presentationPart.uri.baseURI)
-                return (try? package.part(at: resolved)) === sourceMaster
-            } ?? false
+            let registered = try Self.isNotesMasterRegistered(
+                sourceMaster, in: presentation.presentationPart, package: package)
             if !registered { issue("The notes relationship selects a master not registered by the presentation; native notes-page placement may differ.") }
         }
         let themeSource = sourceMaster.flatMap { related($0, RelType.theme) }
         if themeSource == nil { issue("The notes theme could not be resolved; slide-theme fallback is approximate.") }
         let themePart = try Self.renderCopy(themeSource ?? slide.resolvedTheme.part)
-        let colorMap = try notes.dom().firstChild(named: "p:clrMapOvr")?.firstChild(named: "a:overrideClrMapping")
+        let notesRoot = try notes.dom()
+        let colorMap = notesRoot.firstChild(named: "p:clrMapOvr")?.firstChild(named: "a:overrideClrMapping")
         theme = Theme(part: themePart, master: master, colorMap: colorMap)
+        let hideMasterShapes = ["0", "false"].contains(notesRoot[attribute: "showMasterSp"] ?? "")
         var matches: [String: XML.Element] = [:], ambiguous: Set<String> = []
         for shape in master.flatMap({ Slide.existingSpTree(of: $0) })?.childElements ?? [] {
-            if !["p:sp", "p:pic", "p:graphicFrame", "p:nvGrpSpPr", "p:grpSpPr", "p:grpSp", "p:cxnSp"].contains(shape.name),
-               !["0", "false"].contains((try? notes.dom()[attribute: "showMasterSp"]) ?? "") {
+            if !Self.supportedSpTreeElements.contains(shape.name), !hideMasterShapes {
                 issue("Notes-master element \(shape.name) is not rendered.", owner: sourceMaster ?? source, code: .omittedShape)
             }
             guard let type = Self.placeholderType(shape) else { continue }
@@ -78,7 +74,7 @@ struct NotesPageRenderContext {
             if let type = Self.placeholderType(shape) {
                 if !seen.insert(type).inserted { issue("Multiple notes-page placeholders have type \(type); ancestry is ambiguous.") }
                 if shape.name != "p:sp" { issue("Notes inheritance on \(shape.name) placeholders is not supported.") }
-                if !["body", "sldImg"].contains(type) {
+                if !Self.renderedPlaceholderTypes.contains(type) {
                     issue("Notes placeholder type \(type) needs header/footer or other placeholder semantics not supported by this preview.", code: .omittedShape)
                 }
                 if type == "sldImg", !Self.suppressesSlideImage(Self.merged(shape.firstChild(named: "p:spPr"), matches[type]?.firstChild(named: "p:spPr"))) {
@@ -93,7 +89,7 @@ struct NotesPageRenderContext {
                     issue("Notes placeholder \(type) has no complete local or inherited position and size.")
                 }
             }
-            if !["p:sp", "p:pic", "p:graphicFrame", "p:nvGrpSpPr", "p:grpSpPr", "p:grpSp", "p:cxnSp"].contains(shape.name) {
+            if !Self.supportedSpTreeElements.contains(shape.name) {
                 issue("Notes-page element \(shape.name) is not rendered.", code: .omittedShape)
             }
         }
@@ -108,6 +104,82 @@ struct NotesPageRenderContext {
         issues += thumbnailProblems.fidelityIssues
         problems = SlideRenderProblems(layoutUnresolved: thumbnailProblems.layoutUnresolved,
             masterUnresolved: master == nil || thumbnailProblems.masterUnresolved, fidelityIssues: issues)
+    }
+
+    private static let supportedSpTreeElements: Set<String> = [
+        "p:sp", "p:pic", "p:graphicFrame", "p:nvGrpSpPr", "p:grpSpPr", "p:grpSp", "p:cxnSp",
+    ]
+    private static let renderedPlaceholderTypes: Set<String> = ["body", "sldImg"]
+    private static let mergedPropertyAlternatives: [[String]] = [
+        ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"],
+        ["a:prstGeom", "a:custGeom"],
+        ["a:effectLst", "a:effectDag"],
+        ["a:noAutofit", "a:normAutofit", "a:spAutoFit"],
+    ]
+
+    /// Check whether `sourceMaster` is listed in `p:notesMasterIdLst/p:notesMasterId@r:id`
+    /// using namespace-aware resolution without cloning or canonicalizing `presentation.xml`.
+    static func isNotesMasterRegistered(_ sourceMaster: Part, in presentationPart: Part, package: OPCPackage) throws -> Bool {
+        let root = try presentationPart.dom()
+        let rootScope = applyNamespaces(of: root, to: [:])
+        var listElement: XML.Element?
+        var listScope: [String: String] = [:]
+        for node in root.children {
+            guard case .element(let child) = node else { continue }
+            let childScope = applyNamespaces(of: child, to: rootScope)
+            let (rawPrefix, local) = splitQName(child.name)
+            if local == "notesMasterIdLst", rawPrefix.map({ !$0.isEmpty }) ?? true {
+                let ns = childScope[rawPrefix.map(String.init) ?? ""]
+                if ns == MinimalTemplate.nsP {
+                    listElement = child
+                    listScope = childScope
+                    break
+                }
+            }
+        }
+        guard let listElement else { return false }
+        for node in listElement.children {
+            guard case .element(let entry) = node else { continue }
+            let entryScope = applyNamespaces(of: entry, to: listScope)
+            let (entryPrefix, entryLocal) = splitQName(entry.name)
+            guard entryLocal == "notesMasterId", entryPrefix.map({ !$0.isEmpty }) ?? true,
+                  entryScope[entryPrefix.map(String.init) ?? ""] == MinimalTemplate.nsP else { continue }
+            // Match the first r:id attribute in the Relationships namespace (unprefixed attributes have no namespace).
+            var relID: String?
+            for attribute in entry.attributes {
+                let (attrPrefix, attrLocal) = splitQName(attribute.name)
+                if let attrPrefix, !attrPrefix.isEmpty, attrLocal == "id",
+                   entryScope[String(attrPrefix)] == MinimalTemplate.nsR {
+                    relID = attribute.value
+                    break
+                }
+            }
+            guard let id = relID,
+                  let rel = presentationPart.rels.relationship(withId: id),
+                  !rel.isExternal, rel.type == RelType.notesMaster else { continue }
+            let resolved = PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI)
+            if (try? package.part(at: resolved)) === sourceMaster {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func applyNamespaces(of element: XML.Element, to inherited: [String: String]) -> [String: String] {
+        var hasNS = false
+        for attribute in element.attributes {
+            if attribute.name == "xmlns" || attribute.name.hasPrefix("xmlns:") {
+                hasNS = true
+                break
+            }
+        }
+        guard hasNS else { return inherited }
+        var scope = inherited
+        for attribute in element.attributes {
+            if attribute.name == "xmlns" { scope[""] = attribute.value }
+            else if attribute.name.hasPrefix("xmlns:") { scope[String(attribute.name.dropFirst(6))] = attribute.value }
+        }
+        return scope
     }
 
     /// The pinned native notes fixtures established that Office suppresses the
@@ -148,14 +220,12 @@ struct NotesPageRenderContext {
         guard let local else { return ancestor.deepCopy() }
         let copy = local.deepCopy()
         for attribute in ancestor.attributes where copy[attribute: attribute.name] == nil { copy[attribute: attribute.name] = attribute.value }
-        let alternatives = [["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"],
-                            ["a:prstGeom", "a:custGeom"], ["a:effectLst", "a:effectDag"], ["a:noAutofit", "a:normAutofit", "a:spAutoFit"]]
         for inherited in ancestor.childElements {
             if let own = copy.firstChild(named: inherited.name) {
                 if ["a:xfrm", "a:off", "a:ext", "a:ln"].contains(inherited.name), let value = merged(own, inherited) {
                     copy.removeChildren(named: inherited.name); copy.appendElement(value)
                 }
-            } else if !alternatives.contains(where: { $0.contains(inherited.name) && $0.contains(where: { copy.firstChild(named: $0) != nil }) }) {
+            } else if !mergedPropertyAlternatives.contains(where: { $0.contains(inherited.name) && $0.contains(where: { copy.firstChild(named: $0) != nil }) }) {
                 copy.appendElement(inherited.deepCopy())
             }
         }
@@ -176,16 +246,69 @@ struct NotesPageRenderContext {
                 // an unrelated relationship with the same source identifier.
                 node[attribute: attribute.name] = mapped[attribute.value] ?? "rostrum-unresolved-master-" + attribute.value
             }
-            pending += node.childElements
+            for child in node.children {
+                if case .element(let element) = child { pending.append(element) }
+            }
         }
         return copy
+    }
+
+    private static func isAlreadyCanonical(_ root: XML.Element) -> Bool {
+        var declared: Set<String> = []
+        for attribute in root.attributes {
+            if attribute.name == "xmlns" { return false }
+            if attribute.name.hasPrefix("xmlns:") {
+                let prefix = String(attribute.name.dropFirst(6))
+                if prefix == "xml" {
+                    if attribute.value != Self.xmlNamespace { return false }
+                    continue
+                }
+                guard Self.canonicalPrefixByURI[attribute.value] == prefix else { return false }
+                declared.insert(prefix)
+            }
+        }
+        guard declared.contains("p"), declared.contains("a"), declared.contains("r") else { return false }
+        var used: Set<String> = ["p", "a", "r"]
+        var stack: [XML.Element] = [root]
+        while let element = stack.popLast() {
+            let (rawPrefix, local) = splitQName(element.name)
+            guard let rawPrefix, !rawPrefix.isEmpty, !local.isEmpty, !local.contains(":") else { return false }
+            let prefix = String(rawPrefix)
+            guard declared.contains(prefix) else { return false }
+            used.insert(prefix)
+            let isRoot = element === root
+            for attribute in element.attributes {
+                if attribute.name == "xmlns" || attribute.name.hasPrefix("xmlns:") {
+                    if !isRoot { return false }
+                    continue
+                }
+                let (attrPrefix, attrLocal) = splitQName(attribute.name)
+                if let attrPrefix {
+                    guard !attrPrefix.isEmpty, !attrLocal.isEmpty, !attrLocal.contains(":") else { return false }
+                    if attrPrefix == "xml" { continue }
+                    let p = String(attrPrefix)
+                    guard declared.contains(p) else { return false }
+                    used.insert(p)
+                }
+            }
+            for child in element.children {
+                if case .element(let childElement) = child { stack.append(childElement) }
+            }
+        }
+        return declared == used
     }
 
     private static func renderCopy(_ part: Part) throws -> Part {
         let relationships = Relationships()
         relationships.setItems(part.rels.items)
-        return Part(uri: part.uri, contentType: part.contentType,
-            blob: XML.document(canonical(try part.dom())), rels: relationships)
+        let dom = try part.dom()
+        let blob: Data
+        if isAlreadyCanonical(dom) {
+            blob = part.isDirty ? XML.document(dom) : part.blob
+        } else {
+            blob = XML.document(canonical(dom))
+        }
+        return Part(uri: part.uri, contentType: part.contentType, blob: blob, rels: relationships)
     }
 
     private static let xmlNamespace = "http://www.w3.org/XML/1998/namespace"
@@ -202,9 +325,9 @@ struct NotesPageRenderContext {
         uniqueKeysWithValues: canonicalNamespaces.map { ($0.uri, $0.prefix) }
     )
 
-    private static func splitQName(_ value: String) -> (prefix: String?, local: String) {
-        guard let colon = value.firstIndex(of: ":") else { return (nil, value) }
-        return (String(value[..<colon]), String(value[value.index(after: colon)...]))
+    private static func splitQName(_ value: String) -> (prefix: Substring?, local: Substring) {
+        guard let colon = value.firstIndex(of: ":") else { return (nil, value[...]) }
+        return (value[..<colon], value[value.index(after: colon)...])
     }
 
     /// Resolve expanded names before mapping to the renderer's conventional
@@ -212,11 +335,7 @@ struct NotesPageRenderContext {
     static func canonical(_ root: XML.Element, scope inherited: [String: String] = [:]) -> XML.Element {
         var usedPrefixes: Set<String> = ["p", "a", "r"]
         func shallow(_ source: XML.Element, inherited: [String: String]) -> (XML.Element, [String: String]) {
-            var scope = inherited
-            for attribute in source.attributes {
-                if attribute.name == "xmlns" { scope[""] = attribute.value }
-                else if attribute.name.hasPrefix("xmlns:") { scope[String(attribute.name.dropFirst(6))] = attribute.value }
-            }
+            let scope = applyNamespaces(of: source, to: inherited)
             func name(_ value: String, attribute: Bool = false) -> String {
                 let (rawPrefix, local) = Self.splitQName(value)
                 if attribute && rawPrefix == nil { return value }
@@ -227,18 +346,25 @@ struct NotesPageRenderContext {
                 if let rawPrefix, rawPrefix.isEmpty {
                     return value.replacingOccurrences(of: ":", with: "_")
                 }
-                let namespace = scope[rawPrefix ?? ""]
+                let namespace = scope[rawPrefix.map(String.init) ?? ""]
                 if attribute, namespace == Self.xmlNamespace, !local.isEmpty {
                     return "xml:\(local)"
                 }
                 if let namespace, let prefix = Self.canonicalPrefixByURI[namespace], !local.isEmpty {
                     usedPrefixes.insert(prefix)
+                    if let rawPrefix, rawPrefix == prefix[...] { return value }
                     return "\(prefix):\(local)"
                 }
                 return value.replacingOccurrences(of: ":", with: "_")
             }
             let copy = XML.Element(name(source.name))
-            copy.attributes = source.attributes.filter { $0.name != "xmlns" && !$0.name.hasPrefix("xmlns:") }.map { (name($0.name, attribute: true), $0.value) }
+            var attrs: [(String, String)] = []
+            attrs.reserveCapacity(source.attributes.count)
+            for attribute in source.attributes {
+                if attribute.name == "xmlns" || attribute.name.hasPrefix("xmlns:") { continue }
+                attrs.append((name(attribute.name, attribute: true), attribute.value))
+            }
+            copy.attributes = attrs
             return (copy, scope)
         }
         let (copy, scope) = shallow(root, inherited: inherited)
