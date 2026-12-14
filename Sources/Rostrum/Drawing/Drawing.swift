@@ -4,6 +4,44 @@ import Foundation
 public struct Color: Hashable, Sendable {
     public let hex: String
 
+    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    private static func normalizeHex(_ raw: String) -> String? {
+        let utf8 = raw.utf8
+        var idx = utf8.startIndex
+        if idx < utf8.endIndex, utf8[idx] == 0x23 { // '#'
+            utf8.formIndex(after: &idx)
+        }
+        var buf: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0, 0, 0, 0, 0, 0)
+        var count = 0
+        var needsCopy = idx != utf8.startIndex
+        while idx < utf8.endIndex {
+            guard count < 6 else { return nil }
+            var b = utf8[idx]
+            if (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) {
+                // '0'...'9' or 'A'...'F'
+            } else if b >= 0x61 && b <= 0x66 {
+                b &-= 32
+                needsCopy = true
+            } else {
+                return nil
+            }
+            switch count {
+            case 0: buf.0 = b
+            case 1: buf.1 = b
+            case 2: buf.2 = b
+            case 3: buf.3 = b
+            case 4: buf.4 = b
+            default: buf.5 = b
+            }
+            count += 1
+            utf8.formIndex(after: &idx)
+        }
+        guard count == 6 else { return nil }
+        guard needsCopy else { return raw }
+        return withUnsafeBytes(of: buf) { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// Six hex digits, with or without a leading `#`. A bad literal here is a
     /// programmer error and traps.
     ///
@@ -11,24 +49,30 @@ public struct Color: Hashable, Sendable {
     /// `a:srgbClr@val` is untrusted, and third-party writers really do emit
     /// three-digit shorthand, eight-digit ARGB and bare names like "red".
     public init(_ hex: String) {
-        var value = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        value = value.uppercased()
-        precondition(value.count == 6 && value.allSatisfy(\.isHexDigit),
-                     "Color requires 6 hex digits, got \(hex)")
-        self.hex = value
+        guard let normalized = Self.normalizeHex(hex) else {
+            preconditionFailure("Color requires 6 hex digits, got \(hex)")
+        }
+        self.hex = normalized
     }
 
     /// Parse a wire-form color, returning nil for anything that is not six hex
     /// digits — so reading a hostile deck reports "no color" instead of
     /// aborting the host process.
     public init?(validating hex: String) {
-        let value = (hex.hasPrefix("#") ? String(hex.dropFirst()) : hex).uppercased()
-        guard value.count == 6, value.allSatisfy(\.isHexDigit) else { return nil }
-        self.hex = value
+        guard let normalized = Self.normalizeHex(hex) else { return nil }
+        self.hex = normalized
     }
 
     public init(red: Int, green: Int, blue: Int) {
-        self.init(String(format: "%02X%02X%02X", red, green, blue))
+        precondition((0...255).contains(red) && (0...255).contains(green) && (0...255).contains(blue),
+                     "Color RGB channels must be in 0...255, got (\(red), \(green), \(blue))")
+        let table = Self.hexDigits
+        let buf: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            table[red >> 4], table[red & 0xF],
+            table[green >> 4], table[green & 0xF],
+            table[blue >> 4], table[blue & 0xF]
+        )
+        self.hex = withUnsafeBytes(of: buf) { String(decoding: $0, as: UTF8.self) }
     }
 
     public static let white = Color("FFFFFF")

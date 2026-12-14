@@ -48,6 +48,9 @@ enum GradientStops {
         return percent / 100
     }
 
+    private static let decreasingWeights: [Double] = (0..<32).map { pow(Double($0) / 32, 1.875) }
+    private static let increasingWeights: [Double] = (0..<32).map { 1 - pow(1 - Double($0) / 32, 1.875) }
+
     static func interpolated(_ authored: [Stop]) -> [Stop] {
         guard authored.count == 2 || authored.count == 3,
               authored.first?.position == 0, authored.last?.position == 1 else { return authored }
@@ -57,20 +60,25 @@ enum GradientStops {
                   authored[0].alpha == authored[2].alpha else { return authored }
         }
         var result: [Stop] = []
+        result.reserveCapacity((authored.count - 1) * 32 + 1)
         // At most 65 stops, independent of pixel size or input dimensions.
         for index in 0..<(authored.count - 1) {
             let start = authored[index], end = authored[index + 1]
+            let sr = start.color.red, sg = start.color.green, sb = start.color.blue
+            let er = end.color.red, eg = end.color.green, eb = end.color.blue
+            let rWeights = er > sr ? Self.increasingWeights : Self.decreasingWeights
+            let gWeights = eg > sg ? Self.increasingWeights : Self.decreasingWeights
+            let bWeights = eb > sb ? Self.increasingWeights : Self.decreasingWeights
+            let dr = Double(er - sr), dg = Double(eg - sg), db = Double(eb - sb)
+            let dPos = end.position - start.position
+            let dAlpha = end.alpha - start.alpha
             for step in 0..<32 {
                 let t = Double(step) / 32
-                func channel(_ a: Int, _ b: Int) -> Int {
-                    let weight = b > a ? 1 - pow(1 - t, 1.875) : pow(t, 1.875)
-                    return Int((Double(a) + Double(b - a) * weight).rounded())
-                }
-                result.append(Stop(position: start.position + (end.position - start.position) * t,
-                    color: Color(red: channel(start.color.red, end.color.red),
-                                 green: channel(start.color.green, end.color.green),
-                                 blue: channel(start.color.blue, end.color.blue)),
-                    alpha: start.alpha + (end.alpha - start.alpha) * t))
+                result.append(Stop(position: start.position + dPos * t,
+                    color: Color(red: Int((Double(sr) + dr * rWeights[step]).rounded()),
+                                 green: Int((Double(sg) + dg * gWeights[step]).rounded()),
+                                 blue: Int((Double(sb) + db * bWeights[step]).rounded())),
+                    alpha: start.alpha + dAlpha * t))
             }
         }
         result.append(authored.last!)

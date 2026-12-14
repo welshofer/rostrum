@@ -114,7 +114,7 @@ enum SVGPresetGeometry {
     /// in the full outer box makes labels disappear against the page at notches.
     static func textFrame(_ preset: String, adjustments: XML.Element?, frame: (Int, Int, Int, Int)) -> (Int, Int, Int, Int) {
         if let definition = definition(preset, adjustments: adjustments) {
-            guard let rect = SVGCustomGeometry.resolve(definition, width: Double(max(0, frame.2)), height: Double(max(0, frame.3)))?.textRect,
+            guard let rect = SVGCustomGeometry.textRect(definition, width: Double(max(0, frame.2)), height: Double(max(0, frame.3))),
                   rect.right - rect.left >= 1, rect.bottom - rect.top >= 1 else { return frame }
             return (coord(Double(frame.0) + rect.left.rounded()), coord(Double(frame.1) + rect.top.rounded()),
                     coord(rect.right - rect.left), coord(rect.bottom - rect.top))
@@ -133,7 +133,7 @@ enum SVGPresetGeometry {
             let dx = max(w * 0.1464466094, ring)
             let dy = max(h * 0.1464466094, ring)
             (l,t,r,b) = (dx, dy, max(dx, w - dx), max(dy, h - dy))
-        case "ellipse", "flowChartConnector", "flowChartSummingJunction", "flowChartOr", "wedgeEllipseCallout", "noSmoking", "pie", "pieWedge", "chord":
+        case "ellipse", "flowChartConnector", "flowChartSummingJunction", "flowChartOr", "flowChartMagneticTape", "wedgeEllipseCallout", "noSmoking", "pie", "pieWedge", "chord":
             (l,t,r,b) = (w * 0.1464466094,h * 0.1464466094,w * 0.8535533906,h * 0.8535533906)
         case "triangle", "flowChartExtract":
             let apex = w * adj("adj",50_000) / 100_000
@@ -518,18 +518,39 @@ enum SVGPresetGeometry {
             let outline = "M\(n(x)) \(n(y + d)) L\(n(x + d)) \(n(y)) H\(n(x + w)) V\(n(y + h - d)) L\(n(x + w - d)) \(n(y + h)) H\(n(x)) Z"
             let creases = " M\(n(x)) \(n(y + d)) H\(n(x + w - d)) V\(n(y + h)) M\(n(x + w - d)) \(n(y + d)) L\(n(x + w)) \(n(y))"
             return path(outline + creases)
-        case "donut", "noSmoking":
+        case "donut":
             let rx = w / 2, ry = h / 2, cx = x + rx, cy = y + ry
-            let t = adj("adj", 25_000, max: 50_000) / 100_000
-            let irx = max(0, rx * (1 - 2 * t)), iry = max(0, ry * (1 - 2 * t))
+            guard rx > 0, ry > 0 else { return boxFallback(ix, iy, iw, ih, fill: fill, stroke: stroke) }
+            let dr = ss * adj("adj", 25_000, max: 50_000) / 100_000
+            let irx = max(0, rx - dr), iry = max(0, ry - dr)
             var d = "M\(n(x)) \(n(cy)) A\(n(rx)) \(n(ry)) 0 1 0 \(n(x + w)) \(n(cy)) A\(n(rx)) \(n(ry)) 0 1 0 \(n(x)) \(n(cy)) Z"
             if irx > 0 && iry > 0 {
                 d += " M\(n(cx - irx)) \(n(cy)) A\(n(irx)) \(n(iry)) 0 1 0 \(n(cx + irx)) \(n(cy)) A\(n(irx)) \(n(iry)) 0 1 0 \(n(cx - irx)) \(n(cy)) Z"
             }
-            if preset == "noSmoking" {
-                let sw = max(1, min(rx, ry) * t)
-                return path(d, evenOdd: true)
-                    + "<line x1=\"\(n(cx - irx * 0.707))\" y1=\"\(n(cy - iry * 0.707))\" x2=\"\(n(cx + irx * 0.707))\" y2=\"\(n(cy + iry * 0.707))\" stroke=\"\(fill == "none" ? "#000000" : fill)\" stroke-width=\"\(n(sw))\"/>"
+            return path(d, evenOdd: true)
+        case "noSmoking":
+            let rx = w / 2, ry = h / 2, cx = x + rx, cy = y + ry
+            guard rx > 0, ry > 0 else { return boxFallback(ix, iy, iw, ih, fill: fill, stroke: stroke) }
+            let dr = ss * adj("adj", 18_750, max: 50_000) / 100_000
+            let irx = max(0, rx - dr), iry = max(0, ry - dr)
+            var d = "M\(n(x)) \(n(cy)) A\(n(rx)) \(n(ry)) 0 1 0 \(n(x + w)) \(n(cy)) A\(n(rx)) \(n(ry)) 0 1 0 \(n(x)) \(n(cy)) Z"
+            if irx > 0 && iry > 0 {
+                // Perpendicular distance from inner-ellipse point (irx*cos θ, iry*sin θ)
+                // to the top-left→bottom-right diagonal centerline is rEff * |sin(θ - π/4)|.
+                // Setting it to dr/2 gives two parallel chords separated by exact width dr.
+                let diag = hypot(irx, iry)
+                let rEff = diag > 0 ? (irx * iry * 2.0.squareRoot() / diag) : 0
+                let ratio = rEff > 0 ? (dr * 0.5) / rEff : 1.0
+                if ratio < 1.0 {
+                    let delta = asin(max(0, ratio))
+                    let a1 = .pi / 4 + delta
+                    let a2 = 5 * .pi / 4 - delta
+                    let a3 = 5 * .pi / 4 + delta
+                    let a4 = .pi / 4 - delta
+                    // Lower-left D-cutout (clockwise from 45°+δ to 225°-δ) and upper-right D-cutout (225°+δ to 45°-δ).
+                    d += " M\(n(cx + irx * cos(a1))) \(n(cy + iry * sin(a1))) A\(n(irx)) \(n(iry)) 0 0 1 \(n(cx + irx * cos(a2))) \(n(cy + iry * sin(a2))) Z"
+                    d += " M\(n(cx + irx * cos(a3))) \(n(cy + iry * sin(a3))) A\(n(irx)) \(n(iry)) 0 0 1 \(n(cx + irx * cos(a4))) \(n(cy + iry * sin(a4))) Z"
+                }
             }
             return path(d, evenOdd: true)
         case "pieWedge":
@@ -856,9 +877,11 @@ enum SVGPresetGeometry {
             let d = "M\(n(x)) \(n(y)) H\(n(x + rx)) A\(n(rx)) \(n(ry)) 0 0 1 \(n(x + rx)) \(n(y + h)) H\(n(x)) Z"
             return path(d)
         case "flowChartMagneticTape":
-            let r = min(w, h) * 0.45, cx = x + w * 0.45, cy = y + h * 0.45
-            let d = "M\(n(cx)) \(n(cy - r)) A\(n(r)) \(n(r)) 0 1 0 \(n(cx + r * 0.35)) \(n(cy + r * 0.93))"
-                + " H\(n(x + w)) V\(n(cy + r)) H\(n(cx)) A\(n(r)) \(n(r)) 0 0 1 \(n(cx)) \(n(cy - r)) Z"
+            let rx = w / 2, ry = h / 2, cx = x + rx, cy = y + ry
+            guard rx > 0, ry > 0 else { return boxFallback(ix, iy, iw, ih, fill: fill, stroke: stroke) }
+            let d45 = 0.5.squareRoot()
+            let d = "M\(n(x + w)) \(n(y + h)) H\(n(cx))"
+                + " A\(n(rx)) \(n(ry)) 0 1 1 \(n(cx + rx * d45)) \(n(cy + ry * d45)) H\(n(x + w)) Z"
             return path(d)
         case "flowChartMagneticDrum":
             let rx = w / 6, ry = h / 2
