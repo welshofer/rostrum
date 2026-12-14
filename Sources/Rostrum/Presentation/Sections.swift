@@ -31,24 +31,69 @@ private struct SectionNamespaces {
     private var contexts: [ObjectIdentifier: Context] = [:]
     private var parents: [ObjectIdentifier: ObjectIdentifier] = [:]
 
-    init(_ root: XML.Element) {
-        var pending = [(root, ["": "", "xml": "http://www.w3.org/XML/1998/namespace"], Context())]
-        while let (element, inherited, inheritedContext) = pending.popLast() {
-            var bindings = inherited
-            for attribute in element.attributes {
-                if attribute.name == "xmlns" { bindings[""] = attribute.value }
-                else if attribute.name.hasPrefix("xmlns:") {
-                    bindings[String(attribute.name.dropFirst(6))] = attribute.value
+    init(_ root: XML.Element, includeSlideList: Bool = true) {
+        let initialBindings = ["": "", "xml": "http://www.w3.org/XML/1998/namespace"]
+        var pending: [(element: XML.Element, inherited: [String: String], inheritedContext: Context, depth: Int)] = [
+            (root, initialBindings, Context(), 0),
+        ]
+        while let (element, inherited, inheritedContext, depth) = pending.popLast() {
+            let hasNS = element.attributes.contains { $0.name == "xmlns" || $0.name.hasPrefix("xmlns:") }
+            let bindings: [String: String]
+            if hasNS {
+                var updated = inherited
+                for attribute in element.attributes {
+                    if attribute.name == "xmlns" { updated[""] = attribute.value }
+                    else if attribute.name.hasPrefix("xmlns:") {
+                        updated[String(attribute.name.dropFirst(6))] = attribute.value
+                    }
                 }
+                bindings = updated
+            } else {
+                bindings = inherited
             }
-            let context = Self.context(of: element, bindings: bindings, inheriting: inheritedContext)
+            let hasPrefixedAttr = element.attributes.contains { $0.name.contains(":") }
+            let context = hasPrefixedAttr
+                ? Self.context(of: element, bindings: bindings, inheriting: inheritedContext)
+                : inheritedContext
             scopes[ObjectIdentifier(element)] = bindings
             contexts[ObjectIdentifier(element)] = context
-            for child in element.childElements {
+            for node in element.children {
+                guard case .element(let child) = node else { continue }
+                if depth == 0 {
+                    let local = Self.localName(child.name)
+                    if local != "extLst" && !(includeSlideList && local == "sldIdLst") { continue }
+                } else if depth == 1, Self.localName(element.name) == "extLst" {
+                    // Visit direct p:ext children (so names.children(extLst, "ext") sees them),
+                    // but only descend inside ext elements carrying the section extension URI.
+                    parents[ObjectIdentifier(child)] = ObjectIdentifier(element)
+                    if child[attribute: "uri"] == SectionExt.uri {
+                        pending.append((child, bindings, context, depth + 1))
+                    } else {
+                        let childHasNS = child.attributes.contains { $0.name == "xmlns" || $0.name.hasPrefix("xmlns:") }
+                        if childHasNS {
+                            var updated = bindings
+                            for attribute in child.attributes {
+                                if attribute.name == "xmlns" { updated[""] = attribute.value }
+                                else if attribute.name.hasPrefix("xmlns:") {
+                                    updated[String(attribute.name.dropFirst(6))] = attribute.value
+                                }
+                            }
+                            scopes[ObjectIdentifier(child)] = updated
+                        } else {
+                            scopes[ObjectIdentifier(child)] = bindings
+                        }
+                    }
+                    continue
+                }
                 parents[ObjectIdentifier(child)] = ObjectIdentifier(element)
-                pending.append((child, bindings, context))
+                pending.append((child, bindings, context, depth + 1))
             }
         }
+    }
+
+    static func localName(_ qname: String) -> Substring {
+        guard let colon = qname.firstIndex(of: ":") else { return qname[...] }
+        return qname[qname.index(after: colon)...]
     }
 
     private static func context(of element: XML.Element, bindings: [String: String], inheriting inherited: Context) -> Context {
@@ -141,18 +186,32 @@ private struct SectionNamespaces {
     }
 
     func matches(_ element: XML.Element, _ local: String, namespace: String = SectionExt.ns) -> Bool {
-        let pieces = element.name.split(separator: ":", omittingEmptySubsequences: false)
-        guard pieces.count <= 2, pieces.allSatisfy({ !$0.isEmpty }), pieces.last.map(String.init) == local else { return false }
-        let prefix = pieces.count == 2 ? String(pieces[0]) : ""
-        return scope(element)[prefix] == namespace
+        let name = element.name
+        if let colon = name.firstIndex(of: ":") {
+            let after = name.index(after: colon)
+            let prefixSlice = name[..<colon]
+            let localSlice = name[after...]
+            guard !prefixSlice.isEmpty, localSlice == local, !localSlice.contains(":") else { return false }
+            return scope(element)[String(prefixSlice)] == namespace
+        }
+        return name == local && scope(element)[""] == namespace
     }
 
     func children(_ parent: XML.Element, _ local: String, namespace: String = SectionExt.ns) -> [XML.Element] {
-        parent.childElements.filter { matches($0, local, namespace: namespace) }
+        var result: [XML.Element] = []
+        for node in parent.children {
+            if case .element(let child) = node, matches(child, local, namespace: namespace) {
+                result.append(child)
+            }
+        }
+        return result
     }
 
     func memberList(_ section: XML.Element) -> XML.Element? {
-        children(section, "sldIdLst").first
+        for node in section.children {
+            if case .element(let child) = node, matches(child, "sldIdLst") { return child }
+        }
+        return nil
     }
 
     func members(_ section: XML.Element) -> [XML.Element] {
@@ -228,20 +287,32 @@ public final class Sections: Sequence {
             .compactMap { $0[attribute: "id"].flatMap(Int.init) } ?? []
     }
 
+    func hasPotentialSectionExtension() -> Bool {
+        guard let dom = try? presentationPart.dom() else { return false }
+        return Self.hasPotentialSectionExtension(in: dom)
+    }
+
+    private static func hasPotentialSectionExtension(in dom: XML.Element) -> Bool {
+        for node in dom.children {
+            guard case .element(let list) = node, SectionNamespaces.localName(list.name) == "extLst" else { continue }
+            for extNode in list.children {
+                if case .element(let ext) = extNode,
+                   SectionNamespaces.localName(ext.name) == "ext",
+                   ext[attribute: "uri"] == SectionExt.uri {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func existingSectionListWithNamespaces() throws -> (dom: XML.Element, list: XML.Element, names: SectionNamespaces)? {
         let dom = try presentationPart.dom()
         // Most decks have no sections. Avoid indexing the growing slide list
         // just to discover that absence on every slide edit. This conservative
         // local-name check admits aliases and namespace lookalikes; every
         // potential match still goes through the complete validator below.
-        let potentialExtension = dom.childElements.contains { list in
-            list.name.split(separator: ":").last == "extLst"
-                && list.childElements.contains { ext in
-                    ext.name.split(separator: ":").last == "ext"
-                        && ext[attribute: "uri"] == SectionExt.uri
-                }
-        }
-        guard potentialExtension else { return nil }
+        guard Self.hasPotentialSectionExtension(in: dom) else { return nil }
         let names = SectionNamespaces(dom)
         let extLists = names.children(dom, "extLst", namespace: MinimalTemplate.nsP)
         let extensions = extLists.flatMap { names.children($0, "ext", namespace: MinimalTemplate.nsP) }
@@ -519,7 +590,7 @@ public final class Section {
 
     public var slideCount: Int {
         guard let root = try? presentationPart.dom() else { return 0 }
-        return SectionNamespaces(root).members(element).count
+        return SectionNamespaces(root, includeSlideList: false).members(element).count
     }
 
     /// The section's slides, skipping any entry whose part cannot be resolved
@@ -668,15 +739,22 @@ extension Sections {
             for id in insertedIDs { owner[id] = destination }
             if let movedID { owner[movedID] = destination }
         }
-        guard Set(order).count == order.count, order.allSatisfy({ owner[$0] != nil }) else {
-            throw RostrumError.packageInvalid("section mutation has unassigned or duplicate slides")
-        }
-        let assigned = order.compactMap { owner[$0] }
-        guard assigned == assigned.sorted() else {
-            throw RostrumError.packageInvalid("section mutation would interleave section membership")
+        var seen = Set<Int>()
+        seen.reserveCapacity(order.count)
+        var buckets = [[Int]](repeating: [], count: current.sections.count)
+        var previousSection = -1
+        for id in order {
+            guard seen.insert(id).inserted, let sectionIndex = owner[id] else {
+                throw RostrumError.packageInvalid("section mutation has unassigned or duplicate slides")
+            }
+            guard sectionIndex >= previousSection else {
+                throw RostrumError.packageInvalid("section mutation would interleave section membership")
+            }
+            previousSection = sectionIndex
+            buckets[sectionIndex].append(id)
         }
         let updates = current.sections.enumerated().map { index, section in
-            (section: section, ids: order.filter { owner[$0] == index })
+            (section: section, ids: buckets[index])
         }
         return try SectionMembershipPlan(updates: updates, presentation: presentationPart, membersFrom: current.sections, names: current.names)
     }

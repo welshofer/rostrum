@@ -36,6 +36,11 @@ final class SlideCopier {
     /// (2147483648+), which must be globally unique across the presentation.
     private var _nextBigId: Int?
     private var _usedBigIds: Set<Int> = []
+    /// ECMA-376 Part 2 M1.12 ASCII-lowercased URIs already allocated during this
+    /// merge (covering stagedParts, stagedAuthors, and reservedStyleURIs).
+    private var occupiedLowerURIs: Set<String> = []
+    /// Per-stem high-water hint avoiding O(N^2) freshName re-scans across multi-slide merges.
+    private var nextNumberByStem: [String: Int] = [:]
 
     /// Extensions whose content type rides an extension-level Default (never an
     /// Override). XML parts are NOT here — slides/layouts/masters/charts/themes
@@ -247,8 +252,18 @@ final class SlideCopier {
 
     // MARK: - Naming & content types
 
+    private func isOccupied(_ uri: PackURI) -> Bool {
+        occupiedLowerURIs.contains(OPCPackage.asciiLowercased(uri.value))
+            || dest.hasEntryCaseInsensitive(uri)
+    }
+
+    private func markOccupied(_ uri: PackURI) {
+        occupiedLowerURIs.insert(OPCPackage.asciiLowercased(uri.value))
+    }
+
     /// A collision-free destination URI in the same directory, reusing the
-    /// source's `<prefix><N>.<ext>` shape.
+    /// source's `<prefix><N>.<ext>` shape while upholding ECMA-376 Part 2 M1.12
+    /// case-insensitive uniqueness against both parts and untyped entries.
     private func freshName(like source: PackURI) -> PackURI {
         let dir = source.baseURI == "/" ? "" : source.baseURI
         let name = source.filename
@@ -258,11 +273,17 @@ final class SlideCopier {
         if !ext.isEmpty { base = String(name.dropLast(ext.count + 1)) }
         let prefix = String(base.prefix { !$0.isNumber })
         let extPart = ext.isEmpty ? "" : ".\(ext)"
-        var n = 1
-        while dest.parts[PackURI("\(dir)/\(prefix)\(n)\(extPart)")] != nil
-            || stagedParts[PackURI("\(dir)/\(prefix)\(n)\(extPart)")] != nil
-            || reservedStyleURIs.contains(PackURI("\(dir)/\(prefix)\(n)\(extPart)")) { n += 1 }
-        return PackURI("\(dir)/\(prefix)\(n)\(extPart)")
+        let stemKey = OPCPackage.asciiLowercased("\(dir)/\(prefix)\0\(extPart)")
+        var n = nextNumberByStem[stemKey] ?? 1
+        while true {
+            let candidate = PackURI("\(dir)/\(prefix)\(n)\(extPart)")
+            if !isOccupied(candidate) {
+                nextNumberByStem[stemKey] = n + 1
+                markOccupied(candidate)
+                return candidate
+            }
+            n += 1
+        }
     }
 
     private func registerContentType(_ uri: PackURI, _ contentType: String) {
@@ -287,8 +308,13 @@ final class SlideCopier {
         authorGraphDepth += 1
         defer { authorGraphDepth -= 1 }
         func allocate(_ preferred: PackURI) -> PackURI {
-            let uri = dest.parts[preferred] == nil && stagedParts[preferred] == nil && !reservedStyleURIs.contains(preferred)
-                ? preferred : freshName(like: preferred)
+            let uri: PackURI
+            if !isOccupied(preferred) {
+                uri = preferred
+                markOccupied(uri)
+            } else {
+                uri = freshName(like: preferred)
+            }
             reservedStyleURIs.insert(uri)
             return uri
         }
