@@ -270,6 +270,14 @@ extension AxisOptions {
     func requireFiniteBounds(axis: String) throws {
         try requireFiniteChartNumbers(
             [min, max, majorUnit].compactMap { $0 }, in: "the \(axis) axis options")
+        if let majorUnit, majorUnit <= 0 {
+            throw RostrumError.packageInvalid(
+                "the \(axis) axis majorUnit (\(majorUnit)) must be positive")
+        }
+        if let min, let max, min >= max {
+            throw RostrumError.packageInvalid(
+                "the \(axis) axis min (\(min)) must be less than max (\(max))")
+        }
     }
 }
 
@@ -283,12 +291,15 @@ extension ChartOptions {
     }
 }
 
+private let chartNumberLocale = Locale(identifier: "en_US_POSIX")
+
 /// Invariant-locale minimal decimal formatting for c:v values ("19.2", "42").
 func chartNumber(_ value: Double) -> String {
-    if value == value.rounded(), abs(value) < 1e15 {
-        return String(Int(value))
+    if value == 0 { return "0" }
+    if value == value.rounded(), abs(value) < 9_007_199_254_740_992 {
+        return String(Int64(value))
     }
-    return String(format: "%.10g", value)
+    return String(format: "%.15g", locale: chartNumberLocale, value)
 }
 
 /// Spreadsheet column letter for series index 0 → "B", 1 → "C", … 24 → "Z",
