@@ -21,8 +21,11 @@ public final class SlideMaster {
         guard let dom = try? part.dom(),
               let list = dom.firstChild(named: "p:sldLayoutIdLst") else { return [] }
         return list.childElements.compactMap { entry in
-            guard let rId = entry[attribute: "r:id"],
+            guard entry.name == "p:sldLayoutId",
+                  let rId = entry[attribute: "r:id"],
                   let rel = part.rels.relationship(withId: rId),
+                  rel.type == RelType.slideLayout,
+                  !rel.isExternal,
                   let layoutPart = try? package.part(
                     at: PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI))
             else { return nil }
@@ -51,8 +54,11 @@ public extension Presentation {
         guard let dom = try? presentationPart.dom(),
               let list = dom.firstChild(named: "p:sldMasterIdLst") else { return [] }
         return list.childElements.compactMap { entry in
-            guard let rId = entry[attribute: "r:id"],
+            guard entry.name == "p:sldMasterId",
+                  let rId = entry[attribute: "r:id"],
                   let rel = presentationPart.rels.relationship(withId: rId),
+                  rel.type == RelType.slideMaster,
+                  !rel.isExternal,
                   let part = try? package.part(
                     at: PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI))
             else { return nil }

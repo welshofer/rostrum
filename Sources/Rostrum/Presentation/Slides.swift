@@ -14,6 +14,10 @@ public final class Slides: Sequence {
         self.presentationPart = presentationPart
     }
 
+    private func existingSldIdLst() throws -> XML.Element? {
+        try presentationPart.dom().firstChild(named: "p:sldIdLst")
+    }
+
     private func sldIdLst() throws -> XML.Element {
         try presentationPart.dom().getOrAddChild(
             "p:sldIdLst", beforeAnyOf: ["p:sldSz", "p:notesSz"])
@@ -22,7 +26,12 @@ public final class Slides: Sequence {
     // MARK: - Reading
 
     public var count: Int {
-        (try? sldIdLst())?.childElements.count ?? 0
+        guard let list = try? existingSldIdLst() else { return 0 }
+        var total = 0
+        for node in list.children {
+            if case .element = node { total += 1 }
+        }
+        return total
     }
 
     /// The slide at `index`. Throws on out-of-range and on malformed decks
@@ -35,11 +44,24 @@ public final class Slides: Sequence {
     }
 
     public func slide(at index: Int) throws -> Slide {
-        let entries = try sldIdLst().childElements
-        guard entries.indices.contains(index) else {
-            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(entries.count)")
+        let list = try existingSldIdLst()
+        var total = 0
+        var targetEntry: XML.Element?
+        if let list {
+            for node in list.children {
+                if case .element(let element) = node {
+                    if total == index {
+                        targetEntry = element
+                        break
+                    }
+                    total += 1
+                }
+            }
         }
-        guard let rId = entries[index][attribute: "r:id"],
+        guard let entry = targetEntry else {
+            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(total)")
+        }
+        guard let rId = entry[attribute: "r:id"],
               let rel = presentationPart.rels.relationship(withId: rId) else {
             throw RostrumError.packageInvalid("sldId at index \(index) has no resolvable r:id")
         }
@@ -54,12 +76,17 @@ public final class Slides: Sequence {
     public func makeIterator() -> AnyIterator<Slide> {
         // Snapshot the operation, not the mutable DOM's lifetime. This avoids
         // rescanning the entire slide-id list and relationships for each item.
-        let entries = (try? sldIdLst().childElements) ?? []
+        guard let list = try? existingSldIdLst() else { return AnyIterator { nil } }
         var byID: [String: Relationship] = [:]
+        byID.reserveCapacity(presentationPart.rels.items.count)
         for rel in presentationPart.rels.items where byID[rel.rId] == nil { byID[rel.rId] = rel }
-        let uris = entries.compactMap { entry -> PackURI? in
-            guard let id = entry[attribute: "r:id"], let rel = byID[id] else { return nil }
-            return PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI)
+        var uris: [PackURI] = []
+        uris.reserveCapacity(list.children.count)
+        for node in list.children {
+            guard case .element(let entry) = node,
+                  let id = entry[attribute: "r:id"],
+                  let rel = byID[id] else { continue }
+            uris.append(PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI))
         }
         var iterator = uris.makeIterator()
         return AnyIterator {
@@ -79,15 +106,31 @@ public final class Slides: Sequence {
     }
 
     func add(boundToLayoutPart layout: Part) throws -> Slide {
-        let uri = nextSlideURI()
-        let slideID = try nextSlideID()
-        let list = try sldIdLst()
-        let oldIDs = list.childElements.compactMap { $0[attribute: "id"].flatMap(Int.init) }
-        let sections = try Sections(package: package, presentationPart: presentationPart)
-            .maintainSectionMembership(order: oldIDs + [slideID], insertedIDs: [slideID])
+        let existingList = try existingSldIdLst()
+        let slideID = try nextSlideID(in: existingList)
+        let sectionManager = Sections(package: package, presentationPart: presentationPart)
+        let sections = sectionManager.hasPotentialSectionExtension()
+            ? try {
+                var order: [Int] = []
+                if let existingList {
+                    order.reserveCapacity(existingList.children.count + 1)
+                    for node in existingList.children {
+                        if case .element(let child) = node,
+                           let id = child[attribute: "id"].flatMap(Int.init) {
+                            order.append(id)
+                        }
+                    }
+                }
+                order.append(slideID)
+                return try sectionManager.maintainSectionMembership(order: order, insertedIDs: [slideID])
+            }()
+            : nil
+        let (uri, slideNumber) = nextSlideURI()
+        let list = try existingList ?? sldIdLst()
         let part = package.addPart(
             uri: uri, contentType: ContentType.slide,
             blob: Data(MinimalTemplate.slideXML.utf8))
+        package.nextSlideNumberHint = slideNumber + 1
         part.rels.add(type: RelType.slideLayout, target: uri.relativeReference(to: layout.uri))
 
         let rId = presentationPart.rels.add(
@@ -106,16 +149,37 @@ public final class Slides: Sequence {
     /// Remove the slide at `index`: drops its `sldId` entry, its relationship,
     /// and its part.
     public func remove(at index: Int) throws {
-        let list = try sldIdLst()
-        let entries = list.childElements
-        guard entries.indices.contains(index) else {
-            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(entries.count)")
+        guard let list = try existingSldIdLst() else {
+            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<0")
         }
-        let entry = entries[index]
-        let remainingIDs = entries.enumerated().filter { $0.offset != index }
-            .compactMap { $0.element[attribute: "id"].flatMap(Int.init) }
-        let sections = try Sections(package: package, presentationPart: presentationPart)
-            .maintainSectionMembership(order: remainingIDs)
+        var total = 0
+        var targetEntry: XML.Element?
+        for node in list.children {
+            if case .element(let element) = node {
+                if total == index { targetEntry = element }
+                total += 1
+            }
+        }
+        guard let entry = targetEntry else {
+            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(total)")
+        }
+        let sectionManager = Sections(package: package, presentationPart: presentationPart)
+        let sections = sectionManager.hasPotentialSectionExtension()
+            ? try {
+                var remainingIDs: [Int] = []
+                remainingIDs.reserveCapacity(Swift.max(0, total - 1))
+                var offset = 0
+                for node in list.children {
+                    if case .element(let element) = node {
+                        if offset != index, let id = element[attribute: "id"].flatMap(Int.init) {
+                            remainingIDs.append(id)
+                        }
+                        offset += 1
+                    }
+                }
+                return try sectionManager.maintainSectionMembership(order: remainingIDs)
+            }()
+            : nil
         if let rId = entry[attribute: "r:id"],
            let rel = presentationPart.rels.relationship(withId: rId) {
             let uri = PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI)
@@ -136,17 +200,24 @@ public final class Slides: Sequence {
     /// Move the slide at `from` to position `to` (positions after removal,
     /// Array.move semantics).
     public func move(from: Int, to: Int) throws {
-        let list = try sldIdLst()
+        guard let list = try existingSldIdLst() else {
+            throw RostrumError.packageInvalid("move(\(from)→\(to)) out of range 0..<0")
+        }
         var entries = list.childElements
         guard entries.indices.contains(from), entries.indices.contains(to) else {
             throw RostrumError.packageInvalid("move(\(from)→\(to)) out of range 0..<\(entries.count)")
         }
         let entry = entries.remove(at: from)
         entries.insert(entry, at: to)
-        let order = entries.compactMap { $0[attribute: "id"].flatMap(Int.init) }
-        let sections = try Sections(package: package, presentationPart: presentationPart)
-            .maintainSectionMembership(order: order, insertedAt: to,
-                                      moving: entry[attribute: "id"].flatMap(Int.init))
+        let sectionManager = Sections(package: package, presentationPart: presentationPart)
+        let sections = sectionManager.hasPotentialSectionExtension()
+            ? try {
+                let order = entries.compactMap { $0[attribute: "id"].flatMap(Int.init) }
+                return try sectionManager.maintainSectionMembership(
+                    order: order, insertedAt: to,
+                    moving: entry[attribute: "id"].flatMap(Int.init))
+            }()
+            : nil
         list.replaceChildElements(with: entries)
         sections?.commit()
         presentationPart.markDirty()
@@ -161,9 +232,9 @@ public final class Slides: Sequence {
         let source = try slide(at: index)
         source.part.flushIfDirty()
 
-        let uri = nextSlideURI()
-        let slideID = try nextSlideID()
-        let list = try sldIdLst()
+        let list = try existingSldIdLst() ?? sldIdLst()
+        let (uri, slideNumber) = nextSlideURI()
+        let slideID = try nextSlideID(in: list)
         var entries = list.childElements
         // Resolve and stage every annotation and slide-owned object before
         // changing the package. A missing or malformed part must not leave a
@@ -172,17 +243,23 @@ public final class Slides: Sequence {
         guard entries.indices.contains(index) else {
             throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(entries.count)")
         }
-        let order = entries[...index].compactMap { $0[attribute: "id"].flatMap(Int.init) }
-            + [slideID]
-            + entries[(index + 1)...].compactMap { $0[attribute: "id"].flatMap(Int.init) }
-        let sections = try Sections(package: package, presentationPart: presentationPart)
-            .maintainSectionMembership(order: order, insertedAt: index + 1,
-                                      insertedIDs: [slideID], duplicateOf: try source.slideID())
+        let sectionManager = Sections(package: package, presentationPart: presentationPart)
+        let sections = sectionManager.hasPotentialSectionExtension()
+            ? try {
+                let order = entries[...index].compactMap { $0[attribute: "id"].flatMap(Int.init) }
+                    + [slideID]
+                    + entries[(index + 1)...].compactMap { $0[attribute: "id"].flatMap(Int.init) }
+                return try sectionManager.maintainSectionMembership(
+                    order: order, insertedAt: index + 1,
+                    insertedIDs: [slideID], duplicateOf: try source.slideID())
+            }()
+            : nil
 
         let stagedCopy = try source.part.cloned(uri: uri)
         stagedCopy.rels.setItems(annotations.relationships)
 
         let copy = package.installStagedPart(stagedCopy)
+        package.nextSlideNumberHint = slideNumber + 1
         for stagedPart in annotations.parts {
             let installed = package.installStagedPart(stagedPart)
             if installed.uri.ext == "xlsx" {
@@ -210,18 +287,28 @@ public final class Slides: Sequence {
 
     // MARK: - Allocation
 
-    private func nextSlideURI() -> PackURI {
-        var n = 1
-        while package.parts[PackURI("/ppt/slides/slide\(n).xml")] != nil { n += 1 }
-        return PackURI("/ppt/slides/slide\(n).xml")
+    private func nextSlideURI() -> (uri: PackURI, number: Int) {
+        var n = Swift.max(1, package.nextSlideNumberHint)
+        while true {
+            let uri = PackURI("/ppt/slides/slide\(n).xml")
+            if !package.hasEntryCaseInsensitive(uri) {
+                return (uri, n)
+            }
+            n += 1
+        }
     }
 
     /// sldId values live in 256..<2147483648.
-    private func nextSlideID() throws -> Int {
+    private func nextSlideID(in list: XML.Element?) throws -> Int {
         // Bounded: an id of Int.max parses fine and then overflows the +1.
-        let used = (try? sldIdLst())?.childElements
-            .compactMap { $0.boundedInt("id", in: OOXMLBounds.slideID) } ?? []
-        let highest = Swift.max(255, used.max() ?? 255)
+        var highest = 255
+        if let list {
+            for node in list.children {
+                guard case .element(let child) = node,
+                      let id = child.boundedInt("id", in: OOXMLBounds.slideID) else { continue }
+                if id > highest { highest = id }
+            }
+        }
         guard highest < OOXMLBounds.slideID.upperBound else {
             throw RostrumError.packageInvalid(
                 "slide ids reach the format's maximum; there is no id left to assign")
@@ -231,7 +318,7 @@ public final class Slides: Sequence {
 
     private func firstLayoutPart() throws -> Part {
         let master = try firstPresentationMaster(presentationPart, in: package)
-        guard let entry = try master.dom().firstChild(named: "p:sldLayoutIdLst")?.children(named: "p:sldLayoutId").first,
+        guard let entry = try master.dom().firstChild(named: "p:sldLayoutIdLst")?.firstChild(named: "p:sldLayoutId"),
               let id = entry[attribute: "r:id"], let relationship = master.rels.relationship(withId: id),
               relationship.type == RelType.slideLayout, !relationship.isExternal else {
             throw RostrumError.packageInvalid("slide master has no resolvable first layout")

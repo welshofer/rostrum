@@ -315,6 +315,7 @@ public final class OPCPackage {
     private var untypedLowerSet: Set<String>?
     /// Per-extension high-water number for `/ppt/media/image<N>.<ext>` allocation.
     private var nextMediaNumberByExt: [String: Int] = [:]
+    var nextSlideNumberHint: Int = 1
 
     static func asciiLowercased(_ value: String) -> String {
         guard value.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return value }
@@ -783,9 +784,11 @@ public final class OPCPackage {
         let lower = Self.asciiLowercased(uri.value)
         unregisterPartURI(uri, lower: lower)
         if let old = compressionCache.removeValue(forKey: uri) { compressionCacheBytes -= old.cost }
-        if uri.value.hasPrefix("/ppt/media/") {
+        if lower.hasPrefix("/ppt/media/") {
             mediaIndex = nil
             nextMediaNumberByExt.removeAll()
+        } else if lower.hasPrefix("/ppt/slides/") {
+            nextSlideNumberHint = 1
         }
         if let remainingURI = partURIByLower[lower], let remainingPart = parts[remainingURI] {
             if removed != nil {
@@ -848,6 +851,8 @@ public final class OPCPackage {
         orphanRelationshipStreams.removeAll()
         untypedEntries.removeAll()
         untypedLowerSet = nil
+        nextSlideNumberHint = 1
+        nextMediaNumberByExt.removeAll()
         return orphans
     }
 

@@ -23,15 +23,28 @@ public extension SlideLayout {
     }
 
     var placeholders: [TemplatePlaceholder] {
-        ShapeCollection(part: part, package: package).all.compactMap { shape in
-            guard let ph = shape.placeholder else { return nil }
-            let inherited = master.flatMap { master in
-                ShapeCollection(part: master.part, package: package).all.first {
-                    $0.placeholder?.type == (Slide.masterTypeReduction[ph.type] ?? "body")
-                }?.explicitFrame
+        var masterFramesByType: [String: Rect]?
+        func inheritedFrame(for type: String) -> Rect? {
+            if masterFramesByType == nil {
+                var built: [String: Rect] = [:]
+                var seenTypes = Set<String>()
+                if let masterPart = master?.part {
+                    for shape in ShapeCollection(part: masterPart, package: package).all {
+                        guard let phType = shape.placeholder?.type,
+                              seenTypes.insert(phType).inserted else { continue }
+                        if let frame = shape.explicitFrame {
+                            built[phType] = frame
+                        }
+                    }
+                }
+                masterFramesByType = built
             }
-            return TemplatePlaceholder(index: ph.idx, type: ph.type, name: shape.name,
-                                       frame: shape.explicitFrame ?? inherited)
+            return masterFramesByType?[Slide.masterTypeReduction[type] ?? "body"]
+        }
+        return ShapeCollection(part: part, package: package).all.compactMap { shape in
+            guard let ph = shape.placeholder else { return nil }
+            let frame = shape.explicitFrame ?? inheritedFrame(for: ph.type)
+            return TemplatePlaceholder(index: ph.idx, type: ph.type, name: shape.name, frame: frame)
         }
     }
 
@@ -93,17 +106,54 @@ public extension Presentation {
             throw RostrumError.packageInvalid("The template has no usable masters or layouts.")
         }
         let originalSlides = Set(deck.slides.map { $0.part.uri })
+        var originalSlidesLower = Set<String>()
+        for uri in originalSlides {
+            originalSlidesLower.insert(OPCPackage.asciiLowercased(uri.value))
+            if let decoded = uri.percentDecoded {
+                originalSlidesLower.insert(OPCPackage.asciiLowercased(decoded.value))
+            }
+        }
+        func targetsOriginalSlide(_ uri: PackURI) -> Bool {
+            if originalSlides.contains(uri)
+                || originalSlidesLower.contains(OPCPackage.asciiLowercased(uri.value)) {
+                return true
+            }
+            if let decoded = uri.percentDecoded,
+               originalSlides.contains(decoded)
+                || originalSlidesLower.contains(OPCPackage.asciiLowercased(decoded.value)) {
+                return true
+            }
+            return false
+        }
         var sourceClosure = Set<PackURI>(), sourcePending = Array(originalSlides)
         while let uri = sourcePending.popLast() {
-            guard sourceClosure.insert(uri).inserted, let part = deck.package.parts[uri] else { continue }
-            sourcePending += part.rels.items.filter { !$0.isExternal }.map { PackURI.resolve(target: $0.target, relativeTo: uri.baseURI) }
+            guard let part = try? deck.package.part(at: uri),
+                  sourceClosure.insert(part.uri).inserted else { continue }
+            sourcePending += part.rels.items.filter { !$0.isExternal }.map {
+                PackURI.resolve(target: $0.target, relativeTo: part.uri.baseURI)
+            }
         }
         let independentRoots = Set(deck.package.parts.keys).subtracting(sourceClosure)
         // Remove slide-based navigation belonging to the starter document.
         let dom = try deck.presentationPart.dom()
-        dom.removeChildren(named: "p:custShowLst")
-        if let ext = dom.firstChild(named: "p:extLst") {
-            for item in ext.childElements where item[attribute: "uri"] == SectionExt.uri { ext.removeChild(item) }
+        func localName(_ qname: String) -> Substring {
+            if let colon = qname.firstIndex(of: ":") {
+                return qname[qname.index(after: colon)...]
+            }
+            return qname[...]
+        }
+        dom.children.removeAll { node in
+            guard case .element(let child) = node else { return false }
+            return localName(child.name) == "custShowLst"
+        }
+        for ext in dom.childElements where localName(ext.name) == "extLst" {
+            for item in ext.childElements
+                where localName(item.name) == "ext" && item[attribute: "uri"] == SectionExt.uri {
+                ext.removeChild(item)
+            }
+            if ext.childElements.isEmpty {
+                dom.removeChild(ext)
+            }
         }
         while deck.slides.count > 0 { try deck.slides.remove(at: deck.slides.count - 1) }
         deck.documentKind = .presentation
@@ -117,13 +167,13 @@ public extension Presentation {
         }
         pending += independentRoots.filter { deck.package.parts[$0] != nil }
         while let uri = pending.popLast() {
-            guard seen.insert(uri).inserted else { continue }
-            guard let part = deck.package.parts[uri] else {
+            guard let part = try? deck.package.part(at: uri) else {
                 throw RostrumError.packageInvalid("Template relationship targets missing part \(uri).")
             }
+            guard seen.insert(part.uri).inserted else { continue }
             for rel in part.rels.items where !rel.isExternal {
-                let target = PackURI.resolve(target: rel.target, relativeTo: uri.baseURI)
-                if originalSlides.contains(target) {
+                let target = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
+                if targetsOriginalSlide(target) {
                     throw RostrumError.packageInvalid("Template artwork links to a starter slide; remove that link before using this template for a new deck.")
                 }
                 pending.append(target)
@@ -136,10 +186,14 @@ public extension Presentation {
     /// Verify that every slide carries its complete layout/master/theme chain.
     /// Missing dependencies are an export failure, not a preview warning.
     func validateTemplateBindings() throws {
+        var validLayoutsByMaster: [PackURI: Set<PackURI>] = [:]
+        for master in slideMasters where master.theme != nil {
+            validLayoutsByMaster[master.part.uri, default: []].formUnion(master.layouts.map(\.part.uri))
+        }
         for slide in slides {
-            guard let layout = slide.layout, let master = layout.master, master.theme != nil,
-                  slideMasters.contains(where: { $0.part.uri == master.part.uri }),
-                  master.layouts.contains(where: { $0.part.uri == layout.part.uri }) else {
+            guard let layout = slide.layout,
+                  let master = layout.master,
+                  validLayoutsByMaster[master.part.uri]?.contains(layout.part.uri) == true else {
                 throw RostrumError.packageInvalid("Slide \(slide.part.uri) has an incomplete layout/master/theme chain.")
             }
         }
@@ -191,7 +245,33 @@ public extension Slide {
               part.uri.baseURI == source.part.uri.baseURI else {
             throw RostrumError.packageInvalid("Replacement must be a different slide in the same package directory.")
         }
+        func namespaceDeclarations(of element: XML.Element) -> [String: String] {
+            var decls: [String: String] = [:]
+            for attribute in element.attributes where attribute.name == "xmlns" || attribute.name.hasPrefix("xmlns:") {
+                decls[attribute.name] = attribute.value
+            }
+            return decls
+        }
+        func overlay(_ base: [String: String], with element: XML.Element?) -> [String: String] {
+            var merged = base
+            if let element {
+                for (name, value) in namespaceDeclarations(of: element) {
+                    merged[name] = value
+                }
+            }
+            return merged
+        }
+        func preserveNamespaceScope(on target: XML.Element, from originalScope: [String: String], in destinationScope: [String: String]) {
+            for (name, value) in originalScope.sorted(by: { $0.key < $1.key })
+                where target[attribute: name] == nil && destinationScope[name] != value {
+                target[attribute: name] = value
+            }
+            if destinationScope["xmlns"] != nil && originalScope["xmlns"] == nil && target[attribute: "xmlns"] == nil {
+                target[attribute: "xmlns"] = ""
+            }
+        }
         let oldRoot = try part.dom()
+        let oldRootNS = namespaceDeclarations(of: oldRoot)
         let oldExtensions = oldRoot.firstChild(named: "p:extLst")?.deepCopy()
         var extensionIDs = Set<String>()
         func collectIDs(_ node: XML.Element) {
@@ -205,24 +285,20 @@ public extension Slide {
                 || extensionIDs.contains($0.rId)
         }
         let root = try source.part.dom().deepCopy()
+        let sourceRootNS = namespaceDeclarations(of: root)
         for attribute in oldRoot.attributes where attribute.name.hasPrefix("xmlns:") && root[attribute: attribute.name] == nil {
             root[attribute: attribute.name] = attribute.value
         }
-        if let oldExtensions {
-            root.removeChildren(named: "p:extLst")
-            root.appendElement(oldExtensions)
-        } else if let sourceExtLst = root.firstChild(named: "p:extLst") {
-            sourceExtLst.children.removeAll { node in
-                guard case .element(let child) = node else { return false }
-                return child[attribute: "uri"] == ModernComments.commentRelExtURI
-                    || child.childElements.contains(where: {
-                        $0.name == "commentRel" || $0.name.hasSuffix(":commentRel")
-                    })
-            }
-            if sourceExtLst.childElements.isEmpty {
-                root.removeChild(sourceExtLst)
-            }
+        let mergedRootNS = namespaceDeclarations(of: root)
+        func isCommentExtension(_ child: XML.Element) -> Bool {
+            child[attribute: "uri"] == ModernComments.commentRelExtURI
+                || child.childElements.contains(where: {
+                    $0.name == "commentRel" || $0.name.hasSuffix(":commentRel")
+                })
         }
+        let sourceExtLst = root.firstChild(named: "p:extLst")
+        let sourceNonCommentExts = sourceExtLst?.childElements.filter { !isCommentExtension($0) } ?? []
+
         part.rels.setItems(source.part.rels.items.filter {
             $0.type != RelType.notesSlide
                 && $0.type != ModernComments.commentsRelType
@@ -239,7 +315,31 @@ public extension Slide {
             for child in node.childElements { remap(child) }
         }
         if let oldExtensions {
+            // Remap only destination extensions BEFORE merging source visual
+            // extensions so source r:ids remain bound to source's relationships.
             remap(oldExtensions)
+            // Preserve destination root namespace bindings that differ on root.
+            preserveNamespaceScope(on: oldExtensions, from: oldRootNS, in: mergedRootNS)
+            let sourceScope = overlay(sourceRootNS, with: sourceExtLst)
+            let destScope = overlay(mergedRootNS, with: oldExtensions)
+            let existingURIs = Set(oldExtensions.childElements.compactMap { $0[attribute: "uri"] })
+            for ext in sourceNonCommentExts {
+                if let uri = ext[attribute: "uri"], existingURIs.contains(uri) { continue }
+                preserveNamespaceScope(on: ext, from: sourceScope, in: destScope)
+                oldExtensions.appendElement(ext)
+            }
+            root.removeChildren(named: "p:extLst")
+            if !oldExtensions.childElements.isEmpty {
+                root.appendElement(oldExtensions)
+            }
+        } else if let sourceExtLst {
+            sourceExtLst.children.removeAll { node in
+                guard case .element(let child) = node else { return false }
+                return isCommentExtension(child)
+            }
+            if sourceExtLst.childElements.isEmpty {
+                root.removeChild(sourceExtLst)
+            }
         }
         part.replaceBlob(XML.document(root))
     }

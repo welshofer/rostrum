@@ -15,8 +15,14 @@ public extension Presentation {
         properties.appendElement(XML.Element("a:effectLst"))
         bg.replaceChildElements(with: [properties])
         let styles = dom.getOrAddChild("p:txStyles", beforeAnyOf: ["p:extLst"])
-        for (bucket, role) in [("p:titleStyle", TypeRole.title), ("p:bodyStyle", .body), ("p:otherStyle", .caption)] {
-            let target = styles.getOrAddChild(bucket)
+        let buckets: [(name: String, role: TypeRole, beforeAnyOf: [String])] = [
+            ("p:titleStyle", .title, ["p:bodyStyle", "p:otherStyle", "p:extLst"]),
+            ("p:bodyStyle", .body, ["p:otherStyle", "p:extLst"]),
+            ("p:otherStyle", .caption, ["p:extLst"]),
+        ]
+        for bucket in buckets {
+            let role = bucket.role
+            let target = styles.getOrAddChild(bucket.name, beforeAnyOf: bucket.beforeAnyOf)
             target.children = []
             for level in 1...9 {
                 let paragraph = XML.Element("a:p")
@@ -31,7 +37,8 @@ public extension Presentation {
                 let defaults = XML.Element("a:defRPr", attributes: run.attributes,
                                            children: run.childElements.map { .element($0.deepCopy()) })
                 defaults.firstChild(named: "a:latin")?[attribute: "typeface"] = role == .title ? "+mj-lt" : "+mn-lt"
-                properties.removeChildren(named: "a:defRPr"); properties.appendElement(defaults)
+                properties.removeChildren(named: "a:defRPr")
+                properties.insertChild(defaults, beforeAnyOf: ["a:extLst"])
                 target.appendElement(properties)
             }
         }
@@ -70,7 +77,7 @@ public extension Presentation {
         guard !used.contains(id) else { throw RostrumError.packageInvalid("No layout IDs available.") }
 
         var number = 1
-        while package.parts[PackURI("/ppt/slideLayouts/slideLayout\(number).xml")] != nil { number += 1 }
+        while package.hasEntryCaseInsensitive(PackURI("/ppt/slideLayouts/slideLayout\(number).xml")) { number += 1 }
         let uri = PackURI("/ppt/slideLayouts/slideLayout\(number).xml")
         let layoutPart = package.addPart(uri: uri, contentType: ContentType.slideLayout,
                                         blob: Data(MinimalTemplate.slideLayoutXML.utf8))
@@ -79,23 +86,37 @@ public extension Presentation {
         let common = try Slide.cSld(of: layoutPart)
         common[attribute: "name"] = name
         let tree = try Slide.spTree(of: layoutPart)
-        if let background = slideCSld.firstChild(named: "p:bg"),
-           background.firstChild(named: "p:bgPr")?.firstChild(named: "a:blipFill") == nil {
-            common.children.insert(.element(background.deepCopy()), at: 0)
-            slideCSld.removeChild(background)
-        }
         func hasRelationship(_ element: XML.Element) -> Bool {
             element.attributes.contains { $0.name.hasPrefix("r:") }
                 || element.childElements.contains(where: hasRelationship)
         }
+        func normalizePlaceholderPrototype(_ element: XML.Element) {
+            guard let nvSpPr = element.firstChild(named: "p:nvSpPr") else { return }
+            let cNvSpPr = nvSpPr.getOrAddChild("p:cNvSpPr", beforeAnyOf: ["p:nvPr"])
+            cNvSpPr[attribute: "txBox"] = nil
+            if let locks = cNvSpPr.firstChild(named: "a:spLocks") {
+                locks[attribute: "noGrp"] = "1"
+            } else {
+                cNvSpPr.insertChild(XML.Element("a:spLocks", attributes: [("noGrp", "1")]), beforeAnyOf: ["a:extLst"])
+            }
+        }
+        if let background = slideCSld.firstChild(named: "p:bg"),
+           background.firstChild(named: "p:bgPr")?.firstChild(named: "a:blipFill") == nil,
+           !hasRelationship(background) {
+            common.children.insert(.element(background.deepCopy()), at: 0)
+            slideCSld.removeChild(background)
+        }
         var index = 1
+        var assignedTitle = false
         for shape in slide.shapes.all {
             if [.picture, .chart, .table, .diagram].contains(shape.kind) {
                 // Native objects remain on the slide, with an empty insertion
                 // placeholder in the layout for PowerPoint's New Slide command.
                 let phType = shape.kind == .picture ? "pic" : (shape.kind == .chart ? "chart" : (shape.kind == .table ? "tbl" : "dgm"))
-                let prototype = try ShapeCollection(part: layoutPart, package: package).addTextBox(shape.frame)
+                let resolvedFrame = slide.effectiveFrame(of: shape) ?? shape.frame
+                let prototype = try ShapeCollection(part: layoutPart, package: package).addTextBox(resolvedFrame)
                 prototype.markAsPlaceholder(type: phType, idx: index)
+                normalizePlaceholderPrototype(prototype.element)
                 shape.markAsPlaceholder(type: phType, idx: index)
                 index += 1
                 continue
@@ -114,11 +135,20 @@ public extension Presentation {
                   !tx.children(named: "a:p").isEmpty,
                   shape.textFrame?.text.isEmpty == false,
                   tx.children(named: "a:p").allSatisfy({ $0.children(named: "a:fld").isEmpty }) else { continue }
-            let isTitle = ["title", "ctrTitle"].contains(shape.placeholder?.type ?? "")
-            let slot = isTitle ? 0 : index
-            if !isTitle { index += 1 }
+            let wantsTitle = ["title", "ctrTitle"].contains(shape.placeholder?.type ?? "")
+            let isTitle = wantsTitle && !assignedTitle
+            let slot: Int
+            if isTitle {
+                assignedTitle = true
+                slot = 0
+            } else {
+                slot = index
+                index += 1
+            }
+            let inheritedFrame = shape.explicitFrame == nil ? slide.effectiveFrame(of: shape) : nil
             shape.markAsPlaceholder(type: isTitle ? "title" : "body", idx: slot)
             let prototype = shape.element.deepCopy()
+            normalizePlaceholderPrototype(prototype)
             if let prototypeCNvPr = prototype.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:cNvPr") {
                 prototypeCNvPr[attribute: "name"] = isTitle ? "Title" : "Content \(slot)"
                 prototypeCNvPr.removeChildren(named: "a:hlinkClick")
@@ -139,7 +169,26 @@ public extension Presentation {
                     return false
                 }
             }
+            if let inheritedFrame {
+                let prototypeSpPr = prototype.getOrAddChild("p:spPr", beforeAnyOf: ["p:style", "p:txBody", "p:extLst"])
+                prototypeSpPr.removeChildren(named: "a:xfrm")
+                let xfrm = XML.Element("a:xfrm", children: [
+                    .element(XML.Element("a:off", attributes: [
+                        ("x", String(inheritedFrame.x.rawValue)),
+                        ("y", String(inheritedFrame.y.rawValue)),
+                    ])),
+                    .element(XML.Element("a:ext", attributes: [
+                        ("cx", String(Swift.max(0, inheritedFrame.width.rawValue))),
+                        ("cy", String(Swift.max(0, inheritedFrame.height.rawValue))),
+                    ])),
+                ])
+                prototypeSpPr.children.insert(.element(xfrm), at: 0)
+            }
             guard let prototypeText = prototype.firstChild(named: "p:txBody") else { continue }
+            if let prototypeAutofit = prototypeText.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit") {
+                prototypeAutofit[attribute: "fontScale"] = nil
+                prototypeAutofit[attribute: "lnSpcReduction"] = nil
+            }
             let paragraphs = tx.children(named: "a:p")
             let runs = paragraphs.flatMap { $0.children(named: "a:r") }
             let firstProperties = runs.first?.firstChild(named: "a:rPr")
@@ -184,7 +233,8 @@ public extension Presentation {
                     p.removeChildren(named: "a:defRPr")
                     p.insertChild(defaults, beforeAnyOf: ["a:extLst"])
                 }
-                list.removeChildren(named: p.name); list.appendElement(p)
+                list.removeChildren(named: p.name)
+                list.insertChild(p, beforeAnyOf: ["a:extLst"])
             }
             prototypeText.removeChildren(named: "a:p")
             prototypeText.appendElement(XML.Element("a:p"))
