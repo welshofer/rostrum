@@ -46,14 +46,36 @@ enum InstalledFonts {
             var faces = 256
             var lookups = 1024
         }
+        private final class FaceEntry {
+            let index: Int
+            let metadata: FaceMetadata
+            private var cachedFont: PreparedFont?
+            private var failed = false
+
+            init(index: Int, metadata: FaceMetadata) {
+                self.index = index
+                self.metadata = metadata
+            }
+
+            func preparedFont(from data: Data) -> PreparedFont? {
+                if let cachedFont { return cachedFont }
+                if failed { return nil }
+                if let built = try? PreparedFont(data: data, fontIndex: index) {
+                    cachedFont = built
+                    return built
+                }
+                failed = true
+                return nil
+            }
+        }
         private struct ParsedFile {
             let data: Data
-            let faces: [(font: PreparedFont, postScriptNames: [String], styles: [String])]
+            let faces: [FaceEntry]
         }
         private let candidates: ((FontFaceKey) -> [Candidate])?
         private let directories: [URL]
         private let limits: Limits
-        private var listings: [URL: [URL]] = [:]
+        private var listings: [URL: [(url: URL, stem: String)]] = [:]
         private var parsedFiles: [URL: ParsedFile] = [:]
         private var rejected = Set<URL>()
         private var attemptedFiles = 0
@@ -81,22 +103,32 @@ enum InstalledFonts {
                     for family in families {
                         let face = FontFaceKey(family: family, bold: style.bold, italic: style.italic)
                         for candidate in candidateFiles(for: face) {
-                            guard let file = parsed(candidate.url), let entry = file.faces.first(where: { entry in
-                                entry.font.metrics.isBold == face.bold && entry.font.metrics.isItalic == face.italic
-                                    && InstalledFonts.matchesStandardStyle(entry.styles, face: face)
-                                    && (candidate.postScriptName.map { entry.postScriptNames.contains($0) } ?? true)
-                                    && entry.font.metrics.familyNames.contains { $0.caseInsensitiveCompare(face.family) == .orderedSame }
-                            }) else { continue }
+                            guard let file = parsed(candidate.url) else { continue }
+                            var matchedFont: PreparedFont?
+                            for entry in file.faces {
+                                let meta = entry.metadata
+                                guard meta.isBold == face.bold, meta.isItalic == face.italic,
+                                      InstalledFonts.matchesStandardStyle(meta.styles, face: face),
+                                      (candidate.postScriptName.map { meta.postScriptNames.contains($0) } ?? true),
+                                      meta.familyNames.contains(where: { $0.caseInsensitiveCompare(face.family) == .orderedSame }),
+                                      let font = entry.preparedFont(from: file.data),
+                                      font.metrics.isBold == face.bold, font.metrics.isItalic == face.italic,
+                                      font.metrics.familyNames.contains(where: { $0.caseInsensitiveCompare(face.family) == .orderedSame })
+                                else { continue }
+                                matchedFont = font
+                                break
+                            }
+                            guard let font = matchedFont else { continue }
                             // FontLibrary also installs the file's secondary names.
                             // Do not overwrite an embedded face through such an alias.
-                            let keys = (entry.font.metrics.familyNames + [requested.family]).map {
+                            let keys = (font.metrics.familyNames + [requested.family]).map {
                                 FontFaceKey(family: $0, bold: face.bold, italic: face.italic)
                             }
                             guard keys.allSatisfy({ key in
                                 presentation.fonts.metrics(for: key) == nil
-                                    || (owned[key]?.data == file.data && owned[key]?.index == entry.font.fontIndex)
-                            }), (try? presentation.fonts.register(entry.font, aliases: [requested.family])) != nil else { continue }
-                            for key in keys { owned[key] = (file.data, entry.font.fontIndex) }
+                                    || (owned[key]?.data == file.data && owned[key]?.index == font.fontIndex)
+                            }), (try? presentation.fonts.register(font, aliases: [requested.family])) != nil else { continue }
+                            for key in keys { owned[key] = (file.data, font.fontIndex) }
                             registered = true
                             if family != name {
                                 report.approximations.append("Font substitution: \(InstalledFonts.label(requested)) uses \(InstalledFonts.label(face)); the requested family is unavailable.")
@@ -129,12 +161,13 @@ enum InstalledFonts {
                             if ["ttf", "otf", "ttc"].contains(file.pathExtension.lowercased()) { files.append(file) }
                         }
                     }
-                    listings[directory] = files.sorted { $0.path < $1.path }
+                    listings[directory] = files.sorted { $0.path < $1.path }.map {
+                        (url: $0, stem: InstalledFonts.normalizedStem($0.deletingPathExtension().lastPathComponent))
+                    }
                 }
-                let matched = listings[directory, default: []].compactMap { url -> (rank: Int, url: URL)? in
-                    let name = InstalledFonts.normalizedStem(url.deletingPathExtension().lastPathComponent)
-                    if name == stem { return (0, url) }
-                    if name.hasPrefix(stem) { return (1, url) }
+                let matched = listings[directory, default: []].compactMap { item -> (rank: Int, url: URL)? in
+                    if item.stem == stem { return (0, item.url) }
+                    if item.stem.hasPrefix(stem) { return (1, item.url) }
                     return nil
                 }.sorted { a, b in
                     a.rank == b.rank ? a.url.path < b.url.path : a.rank < b.rank
@@ -157,14 +190,13 @@ enum InstalledFonts {
             defer { try? handle.close() }
             guard let data = try? handle.read(upToCount: available + 1), !data.isEmpty, data.count <= available else { return nil }
             bytesRead += data.count
-            var faces: [(PreparedFont, [String], [String])] = []
+            var faces: [FaceEntry] = []
             let totalFaces = InstalledFonts.faceCount(in: data)
             for index in 0..<totalFaces where parsedFaces < limits.faces {
-                guard let font = try? PreparedFont(data: data, fontIndex: index) else { continue }
+                guard let metadata = InstalledFonts.faceMetadata(in: data, fontIndex: index),
+                      metadata.hasValidHeader else { continue }
                 parsedFaces += 1
-                let preferred = InstalledFonts.names(in: data, fontIndex: index, nameID: 17)
-                let styles = preferred.isEmpty ? InstalledFonts.names(in: data, fontIndex: index, nameID: 2) : preferred
-                faces.append((font, InstalledFonts.postScriptNames(in: data, fontIndex: index), styles))
+                faces.append(FaceEntry(index: index, metadata: metadata))
             }
             guard !faces.isEmpty else { return nil }
             let file = ParsedFile(data: data, faces: faces)
@@ -176,13 +208,31 @@ enum InstalledFonts {
             for family in InstalledFonts.familyCandidates(for: name) {
                 let face = FontFaceKey(family: family)
                 let urls = system ? InstalledFonts.systemFile(for: face).map { [$0] } ?? [] : candidateFiles(for: face)
-                for candidate in urls where parsed(candidate.url)?.faces.contains(where: {
-                    !$0.font.metrics.isBold && !$0.font.metrics.isItalic
-                        && $0.font.metrics.familyNames.contains { $0.caseInsensitiveCompare(family) == .orderedSame }
-                }) == true { return candidate.url }
+                for candidate in urls {
+                    guard let file = parsed(candidate.url) else { continue }
+                    if file.faces.contains(where: { entry in
+                        !entry.metadata.isBold && !entry.metadata.isItalic
+                            && entry.metadata.familyNames.contains { $0.caseInsensitiveCompare(family) == .orderedSame }
+                            && entry.preparedFont(from: file.data).map { font in
+                                !font.metrics.isBold && !font.metrics.isItalic
+                                    && font.metrics.familyNames.contains { $0.caseInsensitiveCompare(family) == .orderedSame }
+                            } == true
+                    }) {
+                        return candidate.url
+                    }
+                }
             }
             return nil
         }
+    }
+
+    private struct FaceMetadata {
+        let hasValidHeader: Bool
+        let isBold: Bool
+        let isItalic: Bool
+        let familyNames: [String]
+        let postScriptNames: [String]
+        let styles: [String]
     }
 
     private static func normalizedStem(_ value: String) -> String {
@@ -224,14 +274,7 @@ enum InstalledFonts {
     /// Regular share family names and the same bold/italic bits. Offsets and
     /// record counts remain bounded independently of CoreText's descriptor.
     static func postScriptNames(in data: Data, fontIndex: Int) -> [String] {
-        // OpenType recommends a 127-character maximum; name ID 6 uses printable
-        // ASCII except [](){}<>/%. Bound decoding before allocating each string.
-        // https://learn.microsoft.com/en-us/typography/opentype/spec/name
-        names(in: data, fontIndex: fontIndex, nameID: 6) {
-            $0.utf8.count <= 127 && $0.utf8.allSatisfy { byte in
-                byte >= 33 && byte <= 126 && ![91, 93, 40, 41, 123, 125, 60, 62, 47, 37].contains(byte)
-            }
-        }
+        faceMetadata(in: data, fontIndex: fontIndex)?.postScriptNames ?? []
     }
 
     static func faceCount(in data: Data) -> Int {
@@ -245,8 +288,19 @@ enum InstalledFonts {
         return min(Int(min(count, 64)), (data.count - 12) / 4)
     }
 
-    private static func names(in data: Data, fontIndex: Int, nameID: Int,
-                              where include: (String) -> Bool = { _ in true }) -> [String] {
+    private static func isValidPostScriptName(_ value: String) -> Bool {
+        // OpenType recommends a 127-character maximum; name ID 6 uses printable
+        // ASCII except [](){}<>/%. Bound decoding before allocating each string.
+        // https://learn.microsoft.com/en-us/typography/opentype/spec/name
+        value.utf8.count <= 127 && value.utf8.allSatisfy { byte in
+            byte >= 33 && byte <= 126 && ![91, 93, 40, 41, 123, 125, 60, 62, 47, 37].contains(byte)
+        }
+    }
+
+    /// Single-pass zero-copy reader for SFNT `head`, `OS/2`, and `name` metadata
+    /// (family IDs 1/16, subfamily IDs 17/2, and PostScript ID 6) so non-matching
+    /// faces in font collections avoid full `PreparedFont` parsing.
+    private static func faceMetadata(in data: Data, fontIndex: Int) -> FaceMetadata? {
         let startOffset = data.startIndex
         func u16(_ p: Int) -> Int? {
             guard p >= 0, p <= data.count - 2 else { return nil }
@@ -260,40 +314,108 @@ enum InstalledFonts {
         let base: Int
         if data.starts(with: [0x74, 0x74, 0x63, 0x66]) {
             guard let count = u32(8), fontIndex >= 0, fontIndex < min(count, 64),
-                  let offset = u32(12 + fontIndex * 4) else { return [] }
+                  let offset = u32(12 + fontIndex * 4) else { return nil }
             base = offset
-        } else { guard fontIndex == 0 else { return [] }; base = 0 }
-        guard base >= 0, base <= data.count - 12, let count = u16(base + 4), count <= 4096 else { return [] }
-        for index in 0..<count {
+        } else {
+            guard fontIndex == 0 else { return nil }
+            base = 0
+        }
+        guard base >= 0, base <= data.count - 12, let numTables = u16(base + 4), numTables <= 4096 else { return nil }
+
+        var headTable: (offset: Int, length: Int)?
+        var os2Table: (offset: Int, length: Int)?
+        var nameTable: (offset: Int, length: Int)?
+        for index in 0..<numTables {
             let tableOffset = 12 + index * 16
-            guard tableOffset <= data.count - base, data.count - base - tableOffset >= 16 else { return [] }
+            guard tableOffset <= data.count - base, data.count - base - tableOffset >= 16 else { return nil }
             let record = base + tableOffset
-            guard data[(startOffset + record)..<(startOffset + record + 4)].elementsEqual([0x6E, 0x61, 0x6D, 0x65]) else { continue }
-            guard let offset = u32(record + 8), let length = u32(record + 12),
-                  length >= 6, offset <= data.count, length <= data.count - offset,
-                  let records = u16(offset + 2), records <= 4096, records <= (length - 6) / 12,
-                  let storage = u16(offset + 4), storage <= length else { return [] }
-            var names: [String] = []
+            let tagStart = startOffset + record
+            let b0 = data[tagStart], b1 = data[tagStart + 1], b2 = data[tagStart + 2], b3 = data[tagStart + 3]
+            if b0 == 0x68 && b1 == 0x65 && b2 == 0x61 && b3 == 0x64 { // "head"
+                if headTable == nil, let offset = u32(record + 8), let length = u32(record + 12),
+                   offset <= data.count, length <= data.count - offset {
+                    headTable = (offset, length)
+                }
+            } else if b0 == 0x4F && b1 == 0x53 && b2 == 0x2F && b3 == 0x32 { // "OS/2"
+                if os2Table == nil, let offset = u32(record + 8), let length = u32(record + 12),
+                   offset <= data.count, length <= data.count - offset {
+                    os2Table = (offset, length)
+                }
+            } else if b0 == 0x6E && b1 == 0x61 && b2 == 0x6D && b3 == 0x65 { // "name"
+                if nameTable == nil, let offset = u32(record + 8), let length = u32(record + 12),
+                   offset <= data.count, length <= data.count - offset {
+                    nameTable = (offset, length)
+                }
+            }
+        }
+
+        var hasValidHeader = false
+        var isBold = false
+        var isItalic = false
+        if let head = headTable, head.length >= 54,
+           let upem = u16(head.offset + 18), (16...16384).contains(upem) {
+            hasValidHeader = true
+            if let os2 = os2Table, os2.length >= 64,
+               let os2Version = u16(os2.offset), let selection = u16(os2.offset + 62) {
+                isBold = selection & 0x20 != 0
+                isItalic = os2Version >= 4 ? (selection & 0x201 != 0) : (selection & 0x001 != 0)
+            } else if let style = u16(head.offset + 44) {
+                isBold = style & 1 != 0
+                isItalic = style & 2 != 0
+            }
+        }
+
+        var familyNames: [String] = []
+        var seenFamily: Set<String> = []
+        var postScriptNames: [String] = []
+        var preferredStyles: [String] = []
+        var legacyStyles: [String] = []
+
+        if let name = nameTable, name.length >= 6,
+           let records = u16(name.offset + 2), records <= 4096, records <= (name.length - 6) / 12,
+           let storage = u16(name.offset + 4), storage <= name.length {
             for n in 0..<records {
-                let p = offset + 6 + n * 12
-                guard u16(p + 6) == nameID, let platform = u16(p), let encodingID = u16(p + 2),
-                      let bytes = u16(p + 8), bytes <= (nameID == 6 ? 254 : 1024), let start = u16(p + 10),
-                      start <= length - storage, bytes <= length - storage - start else { continue }
+                let p = name.offset + 6 + n * 12
+                guard let nameID = u16(p + 6),
+                      nameID == 1 || nameID == 2 || nameID == 6 || nameID == 16 || nameID == 17,
+                      let platform = u16(p), let encodingID = u16(p + 2),
+                      let bytes = u16(p + 8), bytes <= (nameID == 6 ? 254 : 1024),
+                      let start = u16(p + 10),
+                      start <= name.length - storage, bytes <= name.length - storage - start else { continue }
+                let begin = name.offset + storage + start
+                let slice = data[(startOffset + begin)..<(startOffset + begin + bytes)]
                 let encoding: String.Encoding
                 if platform == 0 || platform == 3 { encoding = .utf16BigEndian }
                 else if platform == 1 && encodingID == 0 { encoding = .macOSRoman }
+                else if platform == 1 && (nameID == 1 || nameID == 16) && slice.allSatisfy({ $0 <= 0x7F }) { encoding = .ascii }
                 else { continue }
-                let begin = offset + storage + start
-                let slice = data[(startOffset + begin)..<(startOffset + begin + bytes)]
-                if let name = String(data: slice, encoding: encoding),
-                   !name.isEmpty, include(name), !names.contains(name) {
-                    names.append(name)
-                    if names.count == 32 { break }
+                guard let decoded = String(data: slice, encoding: encoding), !decoded.isEmpty else { continue }
+                switch nameID {
+                case 6:
+                    if postScriptNames.count < 32, isValidPostScriptName(decoded), !postScriptNames.contains(decoded) {
+                        postScriptNames.append(decoded)
+                    }
+                case 17:
+                    if preferredStyles.count < 32, !preferredStyles.contains(decoded) {
+                        preferredStyles.append(decoded)
+                    }
+                case 2:
+                    if legacyStyles.count < 32, !legacyStyles.contains(decoded) {
+                        legacyStyles.append(decoded)
+                    }
+                case 1, 16:
+                    if seenFamily.insert(decoded).inserted {
+                        familyNames.append(decoded)
+                    }
+                default:
+                    break
                 }
             }
-            return names
         }
-        return []
+
+        let styles = preferredStyles.isEmpty ? legacyStyles : preferredStyles
+        return FaceMetadata(hasValidHeader: hasValidHeader, isBold: isBold, isItalic: isItalic,
+                            familyNames: familyNames, postScriptNames: postScriptNames, styles: styles)
     }
 
     static func familyCandidates(for name: String) -> [String] {

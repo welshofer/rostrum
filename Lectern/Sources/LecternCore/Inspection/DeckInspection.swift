@@ -186,9 +186,8 @@ public enum DeckInspector {
         onEvent(.extracting)
         let extraction = PipelineTrace.begin("inspect.extract")
         defer { extraction?.end(outcome: "interrupted") }
-        try TableTextExtractor.preflight(deck)
+        let detail = try DeckDetailExtractor.walkEnforcingTableBudget(deck)
         let outline = deck.outline()
-        let detail = DeckDetailExtractor.walk(deck)
         let digests = outline.slides.map { slide in
             digest(of: slide, detail: detail.slideDetails[slide.number - 1])
         }
@@ -202,6 +201,25 @@ public enum DeckInspector {
         }
 
         try Task.checkCancellation()
+        var masterCount = 0
+        var mediaCount = 0
+        var chartCount = 0
+        var embedCount = 0
+        var notesCount = 0
+        for part in deck.package.parts.values {
+            switch part.contentType {
+            case ContentType.slideMaster:
+                masterCount += 1
+            case ContentType.chart, ContentType.extendedChart:
+                chartCount += 1
+            case ContentType.notesSlide:
+                notesCount += 1
+            default:
+                let lower = part.uri.value.lowercased()
+                if lower.hasPrefix("/ppt/media/") { mediaCount += 1 }
+                else if lower.hasPrefix("/ppt/embeddings/") { embedCount += 1 }
+            }
+        }
         onEvent(.finished)
         return DeckInspection(
             fileURL: url,
@@ -209,11 +227,11 @@ public enum DeckInspector {
             byteCount: data.count,
             slideCount: deck.slides.count,
             layoutCount: deck.allLayouts.count,
-            masterCount: partCount(deck, "/ppt/slideMasters/"),
-            mediaCount: partCount(deck, "/ppt/media/"),
-            chartCount: partCount(deck, "/ppt/charts/"),
-            embedCount: partCount(deck, "/ppt/embeddings/"),
-            notesCount: partCount(deck, "/ppt/notesSlides/"),
+            masterCount: masterCount,
+            mediaCount: mediaCount,
+            chartCount: chartCount,
+            embedCount: embedCount,
+            notesCount: notesCount,
             partCount: deck.package.parts.count,
             slideSize: String(format: "%.2fin × %.2fin",
                               deck.slideSize.width.inches, deck.slideSize.height.inches),
@@ -257,9 +275,5 @@ public enum DeckInspector {
                            shapeCounts: detail?.shapeCounts ?? [:],
                            comments: detail?.comments ?? [],
                            mediaCount: detail?.mediaCount ?? 0)
-    }
-
-    private static func partCount(_ deck: Presentation, _ prefix: String) -> Int {
-        deck.package.parts.keys.filter { $0.value.hasPrefix(prefix) }.count
     }
 }

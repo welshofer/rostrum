@@ -24,7 +24,7 @@ extension DeckInspector {
         guard !data.isEmpty else { throw DeckInspectionError.emptyFile }
         let deck: Presentation
         do {
-            deck = try Presentation(data: data, limits: limits)
+            deck = try Presentation(data: data, validation: .onAccess, limits: limits)
         } catch {
             throw DeckInspectionError.cannotOpen(String(describing: error))
         }
