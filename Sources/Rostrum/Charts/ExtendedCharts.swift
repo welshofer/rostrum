@@ -61,6 +61,20 @@ public final class ExtendedChart {
         rawLayoutId.flatMap(ExtendedChartKind.init(rawValue:))
     }
 
+    private static func readRichText(_ rich: XML.Element) -> String {
+        rich.children(named: "a:p")
+            .map { paragraph in
+                paragraph.childElements.compactMap { child -> String? in
+                    switch child.name {
+                    case "a:r", "a:fld": return child.firstChild(named: "a:t")?.textContent ?? ""
+                    case "a:br": return "\n"
+                    default: return nil
+                    }
+                }.joined()
+            }
+            .joined(separator: "\n")
+    }
+
     /// The chart's title, if present (`cx:chart/cx:title`).
     public var title: String? {
         guard let titleEl = chartElement?.firstChild(named: "cx:title") else { return nil }
@@ -69,17 +83,7 @@ public final class ExtendedChart {
                 return v
             }
             if let rich = tx.firstChild(named: "cx:rich") ?? tx.firstChild(named: "a:rich") {
-                let text = rich.children(named: "a:p")
-                    .map { paragraph in
-                        paragraph.childElements.compactMap { child -> String? in
-                            switch child.name {
-                            case "a:r", "a:fld": return child.firstChild(named: "a:t")?.textContent ?? ""
-                            case "a:br": return "\n"
-                            default: return nil
-                            }
-                        }.joined()
-                    }
-                    .joined(separator: "\n")
+                let text = Self.readRichText(rich)
                 if !text.isEmpty { return text }
             }
         }
@@ -133,11 +137,17 @@ public final class ExtendedChart {
         let dataById = dataByIdMap
         let datas = dataElements
         return seriesElements.enumerated().map { index, ser in
-            let name = ser.firstChild(named: "cx:tx")?
-                .firstChild(named: "cx:txData")?
-                .firstChild(named: "cx:v")?.textContent
-                ?? ser.firstChild(named: "cx:tx")?.firstChild(named: "cx:v")?.textContent
-                ?? ""
+            let tx = ser.firstChild(named: "cx:tx")
+            let name: String
+            if let v = tx?.firstChild(named: "cx:txData")?.firstChild(named: "cx:v")?.textContent {
+                name = v
+            } else if let v = tx?.firstChild(named: "cx:v")?.textContent {
+                name = v
+            } else if let rich = tx?.firstChild(named: "cx:rich") ?? tx?.firstChild(named: "a:rich") {
+                name = Self.readRichText(rich)
+            } else {
+                name = ""
+            }
             let dataId = ser.firstChild(named: "cx:dataId")?[attribute: "val"]
             let dataEl = dataId.flatMap { dataById[$0] } ?? (index < datas.count ? datas[index] : nil)
             let values: [Double?]
@@ -502,7 +512,8 @@ public final class ExtendedChart {
             strDim.appendElement(strLvl)
             dataEl.appendElement(strDim)
 
-            let numDim = XML.Element("cx:numDim", attributes: [("type", "val")])
+            let numDimType = (kind == .treemap || kind == .sunburst) ? "size" : "val"
+            let numDim = XML.Element("cx:numDim", attributes: [("type", numDimType)])
             numDim.appendElement(XML.Element("cx:f", children: [.text("Sheet1!$\(col)$2:$\(col)$\(lastRow)")]))
             let numLvl = XML.Element("cx:lvl", attributes: [("ptCount", String(series.values.count))])
             for (idx, val) in series.values.enumerated() {
@@ -590,15 +601,51 @@ public extension GraphicFrame {
 }
 
 public extension Slide {
-    /// Every Office 2016+ extended chart (`cx:chartSpace`) on this slide, including inside groups.
+    /// Every Office 2016+ extended chart (`cx:chartSpace`) on this slide, including
+    /// charts inside groups and PowerPoint `mc:AlternateContent` wrappers.
     var extendedCharts: [ExtendedChart] {
-        Self.extendedCharts(in: shapes.all)
+        guard let spTree = try? part.dom()
+            .firstChild(named: "p:cSld")?
+            .firstChild(named: "p:spTree") else { return [] }
+        var result: [ExtendedChart] = []
+        Self.collectExtendedCharts(in: spTree, part: part, package: package, depth: 0, into: &result)
+        return result
     }
 
-    private static func extendedCharts(in shapes: [Shape]) -> [ExtendedChart] {
-        shapes.flatMap { shape -> [ExtendedChart] in
-            if let group = shape as? GroupShape { return extendedCharts(in: group.shapes) }
-            return ((shape as? GraphicFrame)?.extendedChart).map { [$0] } ?? []
+    private static func collectExtendedCharts(
+        in container: XML.Element,
+        part: Part,
+        package: OPCPackage,
+        depth: Int,
+        into result: inout [ExtendedChart]
+    ) {
+        guard depth < 64 else { return }
+        for node in container.children {
+            guard case .element(let child) = node else { continue }
+            switch child.name {
+            case "p:graphicFrame":
+                if let chart = GraphicFrame(element: child, part: part, package: package).extendedChart {
+                    result.append(chart)
+                }
+            case "p:grpSp":
+                collectExtendedCharts(in: child, part: part, package: package, depth: depth + 1, into: &result)
+            case "mc:AlternateContent":
+                var matchedChoice = false
+                for branchNode in child.children {
+                    guard case .element(let branch) = branchNode, branch.name == "mc:Choice" else { continue }
+                    let before = result.count
+                    collectExtendedCharts(in: branch, part: part, package: package, depth: depth + 1, into: &result)
+                    if result.count > before {
+                        matchedChoice = true
+                        break
+                    }
+                }
+                if !matchedChoice, let fallback = child.firstChild(named: "mc:Fallback") {
+                    collectExtendedCharts(in: fallback, part: part, package: package, depth: depth + 1, into: &result)
+                }
+            default:
+                break
+            }
         }
     }
 }
@@ -622,6 +669,12 @@ extension ShapeCollection {
         subtotals: [Int] = []
     ) throws -> GraphicFrame {
         try data.requireFiniteValues()
+        if kind == .waterfall {
+            for idx in subtotals where idx < 0 || idx >= data.categories.count {
+                throw RostrumError.packageInvalid(
+                    "waterfall subtotal index \(idx) is out of range 0..<\(data.categories.count)")
+            }
+        }
         guard let package else {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }

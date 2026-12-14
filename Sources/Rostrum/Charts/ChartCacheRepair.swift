@@ -146,24 +146,42 @@ struct CacheRepairNode {
 
     init(_ element: XML.Element, inherited: [String: String] = [:]) {
         self.element = element
-        var namespaces = inherited
-        for (key, value) in element.attributes {
-            if key == "xmlns" { namespaces[""] = value }
-            else if key.hasPrefix("xmlns:") { namespaces[String(key.dropFirst(6))] = value }
+        let hasNS = element.attributes.contains { $0.name == "xmlns" || $0.name.hasPrefix("xmlns:") }
+        let scope: [String: String]
+        if hasNS {
+            var updated = inherited
+            for (key, value) in element.attributes {
+                if key == "xmlns" { updated[""] = value }
+                else if key.hasPrefix("xmlns:") { updated[String(key.dropFirst(6))] = value }
+            }
+            scope = updated
+        } else {
+            scope = inherited
         }
-        self.namespaces = namespaces
-        let name = element.name.split(separator: ":", maxSplits: 1).map(String.init)
-        local = name.last ?? ""
-        uri = namespaces[name.count == 2 ? name[0] : ""] ?? ""
+        self.namespaces = scope
+        if let colon = element.name.firstIndex(of: ":") {
+            let prefix = String(element.name[..<colon])
+            local = String(element.name[element.name.index(after: colon)...])
+            uri = scope[prefix] ?? ""
+        } else {
+            local = element.name
+            uri = scope[""] ?? ""
+        }
     }
     var children: [Self] { element.childElements.map { Self($0, inherited: namespaces) } }
     func children(_ name: String) -> [Self] { children.filter { $0.isNamed(name, in: uri) } }
     func isNamed(_ name: String, in namespace: String) -> Bool { local == name && uri == namespace }
     var relationshipID: String? {
-        let matches = element.attributes.filter { key, _ in
-            let parts = key.split(separator: ":").map(String.init)
-            return parts.count == 2 && parts[1] == "id" && namespaces[parts[0]] == Self.relationships
+        var found: String?
+        for (key, value) in element.attributes {
+            guard let colon = key.firstIndex(of: ":") else { continue }
+            let after = key.index(after: colon)
+            guard key[after...] == "id",
+                  !key[..<colon].isEmpty,
+                  namespaces[String(key[..<colon])] == Self.relationships else { continue }
+            if found != nil { return nil }
+            found = value
         }
-        return matches.count == 1 ? matches[0].value : nil
+        return found
     }
 }

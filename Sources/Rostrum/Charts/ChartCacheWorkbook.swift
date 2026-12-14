@@ -111,18 +111,40 @@ final class CacheRepairWorkbook {
 
     private func value(_ cell: Node, numeric: Bool) throws -> String? {
         let label = cell.element[attribute: "r"] ?? "?"
-        let children = cell.children
-        guard children.allSatisfy({ $0.uri == Node.sheet && ["f", "v", "is", "extLst"].contains($0.local) }),
-              cell.children("v").count <= 1, cell.children("f").count <= 1, cell.children("is").count <= 1,
-              cell.children("v").first?.element.childElements.isEmpty ?? true else {
+        var vNode: Node?
+        var isNode: Node?
+        var vCount = 0
+        var fCount = 0
+        var isCount = 0
+        for child in cell.children {
+            guard child.uri == Node.sheet else {
+                throw Problem.unsupportedCell("\(label): ambiguous value or namespace")
+            }
+            switch child.local {
+            case "v":
+                vCount += 1
+                vNode = child
+            case "f":
+                fCount += 1
+            case "is":
+                isCount += 1
+                isNode = child
+            case "extLst":
+                break
+            default:
+                throw Problem.unsupportedCell("\(label): ambiguous value or namespace")
+            }
+        }
+        guard vCount <= 1, fCount <= 1, isCount <= 1,
+              vNode?.element.childElements.isEmpty ?? true else {
             throw Problem.unsupportedCell("\(label): ambiguous value or namespace")
         }
-        let raw = cell.children("v").first?.element.textContent
+        let raw = vNode?.element.textContent
         let type = cell.element[attribute: "t"] ?? "n"
-        if !cell.children("f").isEmpty && (raw == nil || raw == "") {
+        if fCount > 0 && (raw == nil || raw == "") {
             throw Problem.unsupportedCell("\(label): formula has no stored result")
         }
-        if (raw == nil || raw == "") && cell.children("is").isEmpty && cell.children("f").isEmpty && type == "n" { return nil }
+        if (raw == nil || raw == "") && isCount == 0 && fCount == 0 && type == "n" { return nil }
         if numeric {
             let style = cell.element[attribute: "s"]
             if let styles = generalStyles {
@@ -132,7 +154,7 @@ final class CacheRepairWorkbook {
             } else if style != nil { throw Problem.unsupportedCell("\(label): missing style table") }
             // Double also accepts hexadecimal syntax, which SpreadsheetML does
             // not use for numeric cells. Keep the persisted cache decimal.
-            guard type == "n", cell.children("is").isEmpty, let raw,
+            guard type == "n", isCount == 0, let raw,
                   raw.utf8.allSatisfy({ (48...57).contains($0) || [43, 45, 46, 69, 101].contains($0) }),
                   let number = Double(raw), number.isFinite else {
                 throw Problem.unsupportedCell("\(label): expected a finite numeric stored value")
@@ -141,20 +163,20 @@ final class CacheRepairWorkbook {
         }
         switch type {
         case "s":
-            guard cell.children("is").isEmpty, let index = raw.flatMap(Int.init), strings.indices.contains(index) else {
+            guard isCount == 0, let index = raw.flatMap(Int.init), strings.indices.contains(index) else {
                 throw Problem.unsupportedCell("\(label): invalid shared string index")
             }
             return strings[index]
         case "inlineStr":
-            guard raw == nil, cell.children("f").isEmpty, let text = cell.children("is").first else {
+            guard raw == nil, fCount == 0, let text = isNode else {
                 throw Problem.unsupportedCell("\(label): invalid inline string")
             }
             return try Self.text(text)
         case "str":
-            guard cell.children("is").isEmpty, let raw else { throw Problem.unsupportedCell("\(label): missing string value") }
+            guard isCount == 0, let raw else { throw Problem.unsupportedCell("\(label): missing string value") }
             return raw
         case "b":
-            guard cell.children("is").isEmpty, raw == "0" || raw == "1" else { throw Problem.unsupportedCell("\(label): invalid boolean") }
+            guard isCount == 0, raw == "0" || raw == "1" else { throw Problem.unsupportedCell("\(label): invalid boolean") }
             return raw == "1" ? "TRUE" : "FALSE"
         default:
             throw Problem.unsupportedCell("\(label): expected text; numeric/date/error label conversion is unsupported")

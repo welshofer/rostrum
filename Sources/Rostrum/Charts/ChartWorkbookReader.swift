@@ -12,14 +12,47 @@ final class ChartWorkbookReader {
         let column: Int
         let row: Int
         init?(_ reference: String) {
-            guard reference.utf8.count <= 12,
-                  reference.range(of: "^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}$", options: .regularExpression) != nil else { return nil }
-            let bytes = Array(reference.uppercased().utf8).filter { $0 != 36 }
-            var column = 0, index = 0
-            while index < bytes.count, (65...90).contains(bytes[index]) {
-                column = column * 26 + Int(bytes[index] - 64); index += 1
+            let utf8 = reference.utf8
+            guard !utf8.isEmpty, utf8.count <= 12 else { return nil }
+            var index = utf8.startIndex
+            let end = utf8.endIndex
+            if utf8[index] == 0x24 { // '$'
+                index = utf8.index(after: index)
             }
-            guard column <= 16_384, let row = Int(String(decoding: bytes[index...], as: UTF8.self)), row <= 1_048_576 else { return nil }
+            var column = 0
+            var letters = 0
+            while index < end {
+                let byte = utf8[index]
+                if byte >= 65 && byte <= 90 {
+                    column = column * 26 + Int(byte - 64)
+                } else if byte >= 97 && byte <= 122 {
+                    column = column * 26 + Int(byte - 96)
+                } else {
+                    break
+                }
+                letters += 1
+                if letters > 3 { return nil }
+                index = utf8.index(after: index)
+            }
+            guard letters >= 1, column <= 16_384, index < end else { return nil }
+            if utf8[index] == 0x24 { // '$'
+                index = utf8.index(after: index)
+                guard index < end else { return nil }
+            }
+            let firstDigit = utf8[index]
+            guard firstDigit >= 49 && firstDigit <= 57 else { return nil } // '1'...'9'
+            var row = Int(firstDigit - 48)
+            var digits = 1
+            index = utf8.index(after: index)
+            while index < end {
+                let byte = utf8[index]
+                guard byte >= 48 && byte <= 57 else { return nil } // '0'...'9'
+                digits += 1
+                if digits > 7 { return nil }
+                row = row * 10 + Int(byte - 48)
+                index = utf8.index(after: index)
+            }
+            guard row <= 1_048_576 else { return nil }
             self.column = column; self.row = row
         }
         init(column: Int, row: Int) { self.column = column; self.row = row }
