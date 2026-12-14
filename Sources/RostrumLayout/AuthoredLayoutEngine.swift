@@ -83,10 +83,40 @@ public final class AuthoredLayoutEngine {
         // the cache. Custom host callbacks retain their per-shape invocation.
         var fits: [FitKey: FitChange] = [:]
         var keyBytes = 0
+        struct BucketKey: Hashable { let width: EMU; let height: EMU; let title: Bool }
+        var firstByBucket: [BucketKey: (text: XML.Element, inherited: [XML.Element], isPureOrdinary: Bool, change: FitChange)] = [:]
+        var promotedBuckets: Set<BucketKey> = []
         var ordinaryStyles: [XML.Element]?
+        var ordinaryStylesData: [Data]?
+        let fragments = RichTextLayout.FragmentMeasurements()
         var slideNumber: Int?
         var resolvedSlideNumber = false
         var pending: [(text: XML.Element, fit: XML.Element)] = []
+
+        func serializedInherited(_ styles: [XML.Element], isPureOrdinary: Bool) -> [Data] {
+            if isPureOrdinary {
+                if let cached = ordinaryStylesData { return cached }
+                let built = styles.map(XML.document)
+                ordinaryStylesData = built
+                return built
+            }
+            return styles.map(XML.document)
+        }
+
+        func makeFitKey(text: XML.Element, inherited: [XML.Element], isPureOrdinary: Bool, bucket: BucketKey) -> FitKey {
+            FitKey(text: XML.document(text),
+                   inherited: serializedInherited(inherited, isPureOrdinary: isPureOrdinary),
+                   width: bucket.width, height: bucket.height, title: bucket.title)
+        }
+
+        func storeFit(key: FitKey, change: FitChange) {
+            guard fits.count < 64 else { return }
+            let bytes = key.text.count + key.inherited.reduce(0) { $0 + $1.count }
+            guard bytes <= 65536, bytes <= 262144 - keyBytes else { return }
+            fits[key] = change
+            keyBytes += bytes
+        }
+
         for shape in slide.shapes.all {
             try Task.checkCancellation()
             if let selected, !(shape.shapeID.map(selected.contains) ?? false) { continue }
@@ -124,6 +154,7 @@ public final class AuthoredLayoutEngine {
                 if shape.placeholder == nil { ordinaryStyles = inherited }
             }
             // Match the renderer's shape-level theme font reference precedence.
+            var insertedFontRef = false
             if let index = node.firstChild(named: "p:style")?.firstChild(named: "a:fontRef")?[attribute: "idx"],
                ["major", "minor"].contains(index) {
                 let style = XML.Element("a:lstStyle")
@@ -133,21 +164,37 @@ public final class AuthoredLayoutEngine {
                             ("typeface", index == "major" ? "+mj-lt" : "+mn-lt")]))]))]))
                 }
                 inherited.insert(style, at: 0)
+                insertedFontRef = true
             }
-            let key: FitKey? = measure == nil ? FitKey(text: XML.document(text), inherited: inherited.map(XML.document),
-                width: frame.width, height: frame.height,
-                title: ["title", "ctrTitle"].contains(shape.placeholder?.type ?? "")) : nil
-            if let key, let cached = fits[key] {
-                if case .autofit(let fit) = cached { pending.append((text, fit)) }
-                report.fitted.append(shape.shapeID)
-                continue
+            let isPureOrdinary = shape.placeholder == nil && !insertedFontRef
+            let isTitle = ["title", "ctrTitle"].contains(shape.placeholder?.type ?? "")
+            let bucket = BucketKey(width: frame.width, height: frame.height, title: isTitle)
+            var key: FitKey?
+            if measure == nil {
+                if let first = firstByBucket.removeValue(forKey: bucket) {
+                    promotedBuckets.insert(bucket)
+                    let firstKey = makeFitKey(text: first.text, inherited: first.inherited,
+                                              isPureOrdinary: first.isPureOrdinary, bucket: bucket)
+                    storeFit(key: firstKey, change: first.change)
+                }
+                if promotedBuckets.contains(bucket) {
+                    let currentKey = makeFitKey(text: text, inherited: inherited,
+                                                isPureOrdinary: isPureOrdinary, bucket: bucket)
+                    key = currentKey
+                    if let cached = fits[currentKey] {
+                        if case .autofit(let fit) = cached { pending.append((text, fit)) }
+                        report.fitted.append(shape.shapeID)
+                        continue
+                    }
+                }
             }
             func remember(_ change: FitChange) {
-                guard let key, fits.count < 64 else { return }
-                let bytes = key.text.count + key.inherited.reduce(0) { $0 + $1.count }
-                guard bytes <= 65536, bytes <= 262144 - keyBytes else { return }
-                fits[key] = change
-                keyBytes += bytes
+                guard measure == nil else { return }
+                if let key {
+                    storeFit(key: key, change: change)
+                } else {
+                    firstByBucket[bucket] = (text, inherited, isPureOrdinary, change)
+                }
             }
             let bodies = [text.firstChild(named: "a:bodyPr")].compactMap { $0 }
                 + inherited.filter { $0.name == "a:bodyPr" }
@@ -167,11 +214,11 @@ public final class AuthoredLayoutEngine {
                     reason: "uses vertical or multi-column text that authored fitting does not support."))
                 continue
             }
-            var preparation: RichTextLayout.Preparation?
-            func layout(_ body: XML.Element) -> RichTextLayout {
+            var preparation: RichTextLayout.Preparation? = RichTextLayout.Preparation(fragments: fragments)
+            func layout(_ body: XML.Element, maxLines: Int = 4096) -> RichTextLayout {
                 RichTextLayout(textBody: body, width: frame.width.points, height: frame.height.points,
                     fonts: presentation.fonts, theme: theme, inheritedStyles: inherited,
-                    slideNumber: slideNumber, maxLines: 4096, preparation: preparation)
+                    slideNumber: slideNumber, maxLines: maxLines, preparation: preparation)
             }
             func accepted(_ value: RichTextLayout) -> Bool {
                 // SVG currently emits at most 64 lines. Never approve content
@@ -188,7 +235,7 @@ public final class AuthoredLayoutEngine {
                         // width; shared layout already checks line geometry.
                         let height = measure(TextMeasureRequest(text: run.text,
                             font: run.fontFamily ?? theme.minorFont ?? "Arial", size: run.fontSize,
-                            bold: run.bold, tracking: run.tracking, width: availableWidth))
+                            bold: run.bold, italic: run.italic, tracking: run.tracking, width: availableWidth))
                         guard height.isFinite, height >= 0 else { return false }
                         hostHeight = max(hostHeight, height)
                     }
@@ -198,12 +245,13 @@ public final class AuthoredLayoutEngine {
                 let bottom = inset("bIns", default: 3.6)
                 return value.contentHeight + extraHeight <= frame.height.points - top - bottom + 0.01
             }
-            let original = layout(text)
+            let original = layout(text, maxLines: 4096)
             if accepted(original) { remember(.unchanged); report.fitted.append(shape.shapeID); continue }
             guard !original.truncated else { throw cannotFit("exceeds the bounded text-layout limit.") }
-            let minimum = original.lines.lazy.flatMap(\.spans).map(\.run.fontSize).min() ?? 18
+            let analysis = analyzeTextRuns(in: original, text: text, inherited: inherited)
+            let minimum = analysis.minimumFontSize
             // Preserve intentionally small captions; body never falls below 17pt.
-            let floor = minimum < 17 ? minimum : (["title", "ctrTitle"].contains(shape.placeholder?.type ?? "") ? 24.0 : 17.0)
+            let floor = minimum < 17 ? minimum : (isTitle ? 24.0 : 17.0)
             let minimumRatio = min(1, floor / minimum)
             let autofit = bodies.lazy.compactMap { source in
                 source.childElements.first { ["a:normAutofit", "a:noAutofit", "a:spAutoFit"].contains($0.name) }
@@ -212,7 +260,7 @@ public final class AuthoredLayoutEngine {
             let currentScale = min(100000, max(100, Int(storedScale ?? "100000") ?? 100000))
             let minimumScale = min(currentScale, Int(ceil(Double(currentScale) * minimumRatio)))
             let candidate = text.deepCopy()
-            compact(candidate)
+            let didCompact = compact(candidate)
             let body = candidate.getOrAddChild("a:bodyPr", beforeAnyOf: ["a:lstStyle", "a:p"])
             for name in ["a:noAutofit", "a:normAutofit", "a:spAutoFit"] { body.removeChildren(named: name) }
             let fit = body.getOrAddChild("a:normAutofit", beforeAnyOf: ["a:scene3d", "a:sp3d", "a:flatTx", "a:extLst"])
@@ -221,18 +269,87 @@ public final class AuthoredLayoutEngine {
                 fit.attributes = autofit.attributes
                 fit.children = autofit.deepCopy().children
             }
-            preparation = RichTextLayout.Preparation()
-            // Host measurements need not be monotonic. Rejecting the smallest
-            // size cannot rule out a valid intermediate size.
-            var scale = currentScale
+            preparation = RichTextLayout.Preparation(fragments: fragments)
+            var scales: [Int] = []
+            var step = currentScale
             while true {
+                scales.append(step)
+                if step <= minimumScale { break }
+                step = max(minimumScale, step - 2500)
+            }
+            let storedScaleMatchesCurrent = storedScale == nil || Int(storedScale!) == currentScale
+            var startIndex = (!didCompact && autofit?.name == "a:normAutofit" && storedScaleMatchesCurrent) ? 1 : 0
+            func tryScale(_ scaleValue: Int) throws -> Bool {
                 try Task.checkCancellation()
-                fit[attribute: "fontScale"] = String(scale)
-                if accepted(layout(candidate)) { break }
-                guard scale > minimumScale else {
-                    throw cannotFit("does not fit at a readable size. Use a roomier layout or split this slide.")
+                fit[attribute: "fontScale"] = String(scaleValue)
+                return accepted(layout(candidate, maxLines: 65))
+            }
+            var acceptedScale: Int?
+            if startIndex < scales.count {
+                let hasNonMonotonicRun = analysis.hasMixedParagraphStyle || original.lines.contains { line in
+                    line.spans.contains { span in
+                        span.run.kerningThreshold > 0
+                            || span.run.usesKerning
+                            || span.run.tracking < 0
+                            || span.run.fontSize * Double(minimumScale) < 0.5 * Double(currentScale)
+                    }
                 }
-                scale = max(minimumScale, scale - 2500)
+                let hasTabOrSmallScaleEmptyLine = text.children(named: "a:p").contains { paragraph in
+                    var hasVisibleText = false
+                    for child in paragraph.childElements {
+                        if child.name == "a:r" || child.name == "a:fld" {
+                            let content = child.firstChild(named: "a:t")?.textContent ?? ""
+                            if content.utf8.contains(9) { return true }
+                            if minimumScale < 50_000 && content.utf8.contains(where: { $0 == 10 || $0 == 13 }) { return true }
+                            if content.utf8.contains(where: { $0 != 10 && $0 != 13 }) { hasVisibleText = true }
+                        } else if minimumScale < 50_000 && child.name == "a:br" {
+                            return true
+                        }
+                    }
+                    return minimumScale < 50_000 && !hasVisibleText
+                }
+                // Explicitly test 100000 first when present because scale == 1.0 uses
+                // authored sizing while scale < 1.0 uses monotonic rounded scaled sizing.
+                if startIndex == 0 && scales[0] == 100_000 {
+                    if try tryScale(100_000) {
+                        acceptedScale = 100_000
+                    } else {
+                        startIndex = 1
+                    }
+                }
+                if acceptedScale == nil, startIndex < scales.count {
+                    if measure == nil && minimumScale >= 1000 && !hasNonMonotonicRun && !hasTabOrSmallScaleEmptyLine {
+                        // Without host callbacks, mixed per-paragraph styles, kerning, negative tracking,
+                        // tabs, or sub-50% empty-line/break quantization, scaled layout is monotonic over
+                        // scales[startIndex...] (< 100000).
+                        if try tryScale(scales[scales.count - 1]) {
+                            var lo = startIndex
+                            var hi = scales.count - 1
+                            while lo < hi {
+                                let mid = lo + (hi - lo) / 2
+                                if try tryScale(scales[mid]) {
+                                    hi = mid
+                                } else {
+                                    lo = mid + 1
+                                }
+                            }
+                            acceptedScale = scales[hi]
+                            fit[attribute: "fontScale"] = String(scales[hi])
+                        }
+                    } else {
+                        // Host measurements or non-uniform paragraphs need not be monotonic.
+                        // Rejecting the smallest size cannot rule out a valid intermediate size.
+                        for index in startIndex..<scales.count {
+                            if try tryScale(scales[index]) {
+                                acceptedScale = scales[index]
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            guard acceptedScale != nil else {
+                throw cannotFit("does not fit at a readable size. Use a roomier layout or split this slide.")
             }
             // Buffer the measured edit; apply atomically only once every shape
             // on the slide succeeds. Retain paragraph/run identities so
@@ -251,8 +368,87 @@ public final class AuthoredLayoutEngine {
         return report
     }
 
+    private struct RunStyleSignature: Equatable {
+        let fontSize: Double
+        let fontFamily: String?
+        let bold: Bool
+        let italic: Bool
+        let tracking: Double
+        let smallCaps: Bool
+        let baselineShift: Double
+    }
+
+    /// Exclude synthetic text bullet marker spans (`a:buChar`/`a:buAutoNum`) from
+    /// the authored text readability floor (falling back to all spans if needed)
+    /// and detect whether any paragraph mixes run sizes or faces.
+    private func analyzeTextRuns(in layout: RichTextLayout, text: XML.Element, inherited: [XML.Element]) -> (minimumFontSize: Double, hasMixedParagraphStyle: Bool) {
+        let styleContainers = [text.firstChild(named: "a:lstStyle")].compactMap { $0 }
+            + inherited.filter { $0.name != "a:bodyPr" && $0.name != "a:defRPr" }
+        let paragraphs = text.children(named: "a:p")
+        var hasTextBullet = [Bool](repeating: false, count: paragraphs.count)
+        for (index, paragraph) in paragraphs.enumerated() {
+            let pPr = paragraph.firstChild(named: "a:pPr")
+            let rawLevel = pPr?[attribute: "lvl"].flatMap(Double.init) ?? 0
+            let level = Int(min(8, max(0, rawLevel.isFinite ? rawLevel : 0)))
+            let levelName = "a:lvl\(level + 1)pPr"
+            var bulletProps: XML.Element?
+            func check(_ element: XML.Element?) -> Bool {
+                guard let element else { return false }
+                if element.firstChild(named: "a:buNone") != nil
+                    || element.firstChild(named: "a:buChar") != nil
+                    || element.firstChild(named: "a:buAutoNum") != nil
+                    || element.firstChild(named: "a:buBlip") != nil {
+                    bulletProps = element
+                    return true
+                }
+                return false
+            }
+            if !check(pPr) {
+                for container in styleContainers {
+                    if check(container.firstChild(named: levelName)) { break }
+                    if check(container.firstChild(named: "a:defPPr")) { break }
+                }
+            }
+            if let bulletProps,
+               bulletProps.firstChild(named: "a:buNone") == nil,
+               bulletProps.firstChild(named: "a:buChar")?[attribute: "char"] != nil
+                || bulletProps.firstChild(named: "a:buAutoNum") != nil {
+                hasTextBullet[index] = true
+            }
+        }
+        var seenParagraphs: Set<Int> = []
+        var styleByParagraph: [Int: RunStyleSignature] = [:]
+        var hasMixedParagraphStyle = false
+        var nonBulletMin: Double?
+        var anyMin: Double?
+        for line in layout.lines {
+            let isFirstLine = seenParagraphs.insert(line.paragraphIndex).inserted
+            let skipFirst = isFirstLine
+                && hasTextBullet.indices.contains(line.paragraphIndex)
+                && hasTextBullet[line.paragraphIndex]
+            for (spanIndex, span) in line.spans.enumerated() {
+                let run = span.run
+                let sz = run.fontSize
+                anyMin = anyMin.map { min($0, sz) } ?? sz
+                if skipFirst && spanIndex == 0 { continue }
+                nonBulletMin = nonBulletMin.map { min($0, sz) } ?? sz
+                if !hasMixedParagraphStyle {
+                    let sig = RunStyleSignature(fontSize: run.fontSize, fontFamily: run.fontFamily,
+                                                bold: run.bold, italic: run.italic, tracking: run.tracking,
+                                                smallCaps: run.smallCaps, baselineShift: run.baselineShift)
+                    if let existing = styleByParagraph[line.paragraphIndex] {
+                        if existing != sig { hasMixedParagraphStyle = true }
+                    } else {
+                        styleByParagraph[line.paragraphIndex] = sig
+                    }
+                }
+            }
+        }
+        return (nonBulletMin ?? anyMin ?? 18, hasMixedParagraphStyle)
+    }
+
     private func apply(_ fit: XML.Element, to text: XML.Element) {
-        compact(text)
+        _ = compact(text)
         let body = text.getOrAddChild("a:bodyPr", beforeAnyOf: ["a:lstStyle", "a:p"])
         for name in ["a:noAutofit", "a:normAutofit", "a:spAutoFit"] { body.removeChildren(named: name) }
         let saved = body.getOrAddChild("a:normAutofit", beforeAnyOf: ["a:scene3d", "a:sp3d", "a:flatTx", "a:extLst"])
@@ -260,19 +456,24 @@ public final class AuthoredLayoutEngine {
         saved.children = fit.deepCopy().children
     }
 
-    private func compact(_ text: XML.Element) {
+    @discardableResult
+    private func compact(_ text: XML.Element) -> Bool {
+        var didCompact = false
         for paragraph in text.children(named: "a:p") {
             guard let properties = paragraph.firstChild(named: "a:pPr") else { continue }
             if let percentage = properties.firstChild(named: "a:lnSpc")?.firstChild(named: "a:spcPct"),
                let value = Int(percentage[attribute: "val"] ?? ""), value > 110000 {
                 percentage[attribute: "val"] = "110000"
+                didCompact = true
             }
             for name in ["a:spcBef", "a:spcAft"] {
                 if let points = properties.firstChild(named: name)?.firstChild(named: "a:spcPts"),
                    let value = Int(points[attribute: "val"] ?? ""), value > 400 {
                     points[attribute: "val"] = "400"
+                    didCompact = true
                 }
             }
         }
+        return didCompact
     }
 }

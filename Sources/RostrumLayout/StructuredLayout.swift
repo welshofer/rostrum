@@ -158,19 +158,37 @@ public enum StructuredLayout {
         }
         // Preflight all text before mutating the slide. No truncation or silent
         // fallback to paragraphs when a semantic structure cannot fit.
+        let insetEMU = EMU.points(24 * scale)
+        let floorSize = 20 * scale
+        let startHeadingSize = (kind == .metrics ? 40 : 24) * scale
+        let detailGap = 10 * scale
+        var baseHeadingStyle = style.type(kind == .metrics ? .stat : .heading)
+        baseHeadingStyle.lineHeight = 1.05
+        var detailStyle = style.type(.body)
+        detailStyle.sizePt = 18 * scale
+        detailStyle.lineHeight = 1.1
         var typography: [(Double, Double, Double)] = []
+        typography.reserveCapacity(items.count)
         for (item, cell) in zip(items, cells) {
-            let width = cell.width.points - 24 * scale, available = cell.height.points - 24 * scale
-            var hs = style.type(kind == .metrics ? .stat : .heading)
-            var ds = style.type(.body)
-            hs.sizePt = (kind == .metrics ? 40 : 24) * engine.objectScale; hs.lineHeight = 1.05
-            ds.sizePt = 18 * engine.objectScale; ds.lineHeight = 1.1
-            var hh = engine.measuredHeight(item.heading, style: hs, width: width)
-            let dh = item.detail.isEmpty ? 0 : engine.measuredHeight(item.detail, style: ds, width: width) + 10 * scale
-            while hh + dh > available && hs.sizePt > 20 * engine.objectScale {
-                hs.sizePt -= 1; hh = engine.measuredHeight(item.heading, style: hs, width: width)
+            try Task.checkCancellation()
+            let widthEMU = cell.width - insetEMU
+            let width = widthEMU.points
+            let available = (cell.height - insetEMU).points
+            guard widthEMU > .zero, width > 0, available > 0 else {
+                throw LayoutError.cannotFit("Structured item ‘\(item.heading)’ needs a roomier template layout.")
             }
-            guard width > 0, hh + dh <= available else { throw LayoutError.cannotFit("Structured item ‘\(item.heading)’ needs a roomier template layout.") }
+            let dh = item.detail.isEmpty ? 0 : engine.measuredHeight(item.detail, style: detailStyle, width: width) + detailGap
+            guard dh.isFinite, dh < available else {
+                throw LayoutError.cannotFit("Structured item ‘\(item.heading)’ needs a roomier template layout.")
+            }
+            var hs = baseHeadingStyle
+            hs.sizePt = startHeadingSize
+            var hh = engine.measuredHeight(item.heading, style: hs, width: width)
+            while hh + dh > available && hs.sizePt > floorSize {
+                hs.sizePt = max(floorSize, hs.sizePt - 1)
+                hh = engine.measuredHeight(item.heading, style: hs, width: width)
+            }
+            guard hh + dh <= available else { throw LayoutError.cannotFit("Structured item ‘\(item.heading)’ needs a roomier template layout.") }
             typography.append((hs.sizePt, hh, dh))
         }
         return PreflightPlan(typography: typography, cells: cells, availableRegion: availableRegion, loopSpace: loopSpace)
@@ -231,7 +249,7 @@ public enum StructuredLayout {
             let headingRole: TypeRole = kind == .metrics ? .stat : .heading
             var local = style
             local.type = local.type.overriding(headingRole) { $0.sizePt = size; $0.lineHeight = 1.05 }
-                .overriding(.body) { $0.sizePt = 18 * engine.objectScale; $0.lineHeight = 1.1 }
+                .overriding(.body) { $0.sizePt = 18 * scale; $0.lineHeight = 1.1 }
             let head = Rect(x: cell.x + .points(12 * scale), y: cell.y + .points(12 * scale), width: cell.width - .points(24 * scale), height: .points(hh))
             let headShape = try slide.shapes.addText(item.heading, in: head, role: headingRole, style: local)
             headShape.textFrame?.setMargins(left: .zero, top: .zero, right: .zero, bottom: .zero)

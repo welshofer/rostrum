@@ -32,6 +32,16 @@ public enum MeasuredPaginator {
                         probe += min(probe, high - probe)
                     } else { high = probe - 1; break }
                 }
+            } else if high > 4 {
+                // Page-0 exponential galloping avoids measuring oversized mid-list prefixes.
+                var probe = 1
+                while probe <= high {
+                    if try checkedFit(Array(items[start..<(start + probe)])) {
+                        accepted = probe
+                        if probe == high { break }
+                        probe += min(probe, high - probe)
+                    } else { high = probe - 1; break }
+                }
             }
             // Only the interval between the last accepted prefix and the
             // first rejected probe needs binary refinement.
@@ -53,19 +63,66 @@ public enum MeasuredPaginator {
     /// Split an oversized paragraph at word boundaries. Each returned string is
     /// an exact substring; joining the chunks reproduces the original text.
     public static func text(_ text: String, fits: (String) throws -> Bool) throws -> [String] {
-        try Task.checkCancellation()
-        let wholeFits = try fits(text)
-        try Task.checkCancellation()
-        if wholeFits { return [text] }
-        var tokens: [String] = [], start = text.startIndex, index = start
+        func checkedFit(_ slice: String) throws -> Bool {
+            try Task.checkCancellation()
+            let result = try fits(slice)
+            try Task.checkCancellation()
+            return result
+        }
+        if try checkedFit(text) { return [text] }
+        var ends: [String.Index] = []
+        var tokenStart = text.startIndex, index = tokenStart
         while index < text.endIndex {
             let next = text.index(after: index)
             if text[index].isWhitespace && (next == text.endIndex || !text[next].isWhitespace) {
-                tokens.append(String(text[start..<next])); start = next
+                ends.append(next)
+                tokenStart = next
             }
             index = next
         }
-        if start < text.endIndex { tokens.append(String(text[start...])) }
-        return try pages(tokens) { try fits($0.joined()) }.map { $0.joined() }
+        if tokenStart < text.endIndex { ends.append(text.endIndex) }
+        guard !ends.isEmpty else { return [] }
+        var chunks: [String] = []
+        var start = 0
+        var chunkStart = text.startIndex
+        var previousCount: Int?
+        while start < ends.count {
+            var high = ends.count - start - (start == 0 ? 1 : 0)
+            var accepted = 0
+            if let previous = previousCount {
+                var probe = min(previous, high)
+                while probe <= high {
+                    if try checkedFit(String(text[chunkStart..<ends[start + probe - 1]])) {
+                        accepted = probe
+                        if probe == high { break }
+                        probe += min(probe, high - probe)
+                    } else { high = probe - 1; break }
+                }
+            } else if high > 4 {
+                var probe = 1
+                while probe <= high {
+                    if try checkedFit(String(text[chunkStart..<ends[start + probe - 1]])) {
+                        accepted = probe
+                        if probe == high { break }
+                        probe += min(probe, high - probe)
+                    } else { high = probe - 1; break }
+                }
+            }
+            while accepted < high {
+                let low = accepted + 1
+                let count = low + (high - low) / 2
+                if try checkedFit(String(text[chunkStart..<ends[start + count - 1]])) { accepted = count }
+                else { high = count - 1 }
+            }
+            guard accepted > 0 else {
+                throw LayoutError.cannotFit("A single content item exceeds the readable page area.")
+            }
+            let chunkEnd = ends[start + accepted - 1]
+            chunks.append(String(text[chunkStart..<chunkEnd]))
+            chunkStart = chunkEnd
+            previousCount = accepted
+            start += accepted
+        }
+        return chunks
     }
 }
