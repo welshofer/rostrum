@@ -86,13 +86,15 @@ public final class TemplateLayoutEngine {
     /// Normalize generated object typography to a 540-point-high widescreen canvas.
     public var objectScale: Double { presentation.bounds.height.points / 540 }
     private let measure: TextHeightMeasurer?
+    var hasHostMeasurer: Bool { measure != nil }
     private var measurements: [TextMeasureRequest: Double] = [:]
     private struct ContextKey: Hashable { let layout: PackURI; let slot: Int }
     private var textContexts: [ContextKey: TemplateTextContext] = [:]
-    private func context(_ layout: SlideLayout, slot: Int) -> TemplateTextContext? {
+    private var activeFragments: RichTextLayout.FragmentMeasurements?
+    private func context(_ layout: SlideLayout, slot: Int, firstPlaceholder: XML.Element? = nil) -> TemplateTextContext? {
         let key = ContextKey(layout: layout.part.uri, slot: slot)
         if let value = textContexts[key] { return value }
-        guard let value = TemplateTextContext(layout: layout, slot: slot, presentation: presentation) else { return nil }
+        guard let value = TemplateTextContext(layout: layout, slot: slot, presentation: presentation, firstPlaceholder: firstPlaceholder) else { return nil }
         if textContexts.count < 64 { textContexts[key] = value }
         return value
     }
@@ -112,18 +114,29 @@ public final class TemplateLayoutEngine {
         self.presentation = presentation; self.measure = measure
     }
 
-    /// Structured objects inherit the content placeholder's typeface as well
-    /// as the master palette. Corporate templates often override theme fonts.
-    public func objectStyle(layout: SlideLayout, slot: Int?) -> DeckStyle {
-        var style = layout.master?.theme.map { DeckStyle(theme: $0) } ?? presentation.style
-        for role in TypeRole.allCases { style.type = style.type.overriding(role) { $0.sizePt *= objectScale } }
+    private func scaledStyle(base: DeckStyle) -> DeckStyle {
+        var style = base
+        let scale = objectScale
+        for role in TypeRole.allCases { style.type = style.type.overriding(role) { $0.sizePt *= scale } }
+        return style
+    }
+
+    private func applySlotFont(to style: DeckStyle, layout: SlideLayout, slot: Int?) -> DeckStyle {
         guard let slot else { return style }
         let run = layout.textDefaults(for: slot).paragraph.firstChild(named: "a:defRPr")
-        guard let raw = run?.firstChild(named: "a:latin")?[attribute: "typeface"] else { return style }
+        guard let raw = run?.firstChild(named: "a:latin")?[attribute: "typeface"], !raw.isEmpty else { return style }
+        var style = style
         let font = raw.hasPrefix("+mj") ? style.headingFont : raw.hasPrefix("+mn") ? style.bodyFont : raw
         style.headingFont = font; style.bodyFont = font
         for role in TypeRole.allCases { style.type = style.type.overriding(role) { $0.font = font } }
         return style
+    }
+
+    /// Structured objects inherit the content placeholder's typeface as well
+    /// as the master palette. Corporate templates often override theme fonts.
+    public func objectStyle(layout: SlideLayout, slot: Int?) -> DeckStyle {
+        let base = scaledStyle(base: layout.master?.theme.map { DeckStyle(theme: $0) } ?? presentation.style)
+        return applySlotFont(to: base, layout: layout, slot: slot)
     }
 
     public func plan(title: String, columns: [[LayoutParagraph]], preferredTypes: [String],
@@ -160,15 +173,54 @@ public final class TemplateLayoutEngine {
         // Reject malformed content before selecting or mutating any slide.
         if let table { _ = try table.widths(for: presentation.bounds.width) }
         textContexts.removeAll(keepingCapacity: true)
-        defer { textContexts.removeAll(keepingCapacity: true) }
+        activeFragments = RichTextLayout.FragmentMeasurements()
+        defer {
+            textContexts.removeAll(keepingCapacity: true)
+            activeFragments = nil
+        }
         var failures: [String] = []
         var candidates: [(plan: TemplateSlidePlan, rank: Int)] = []
         struct TableKey: Hashable { let width: EMU; let font: Data; let theme: PackURI; let availableHeight: EMU? }
         var tablePlans: [TableKey: TableLayoutPlan] = [:]
         var remainingTableCells = 8192
-        func usableSlots(_ layout: SlideLayout, placeholders: [TemplatePlaceholder]) -> [TemplatePlaceholder] {
+        var masterBaseStyles: [PackURI: DeckStyle] = [:]
+        var fallbackBaseStyle: DeckStyle?
+        struct ObjectStyleKey: Hashable { let layout: PackURI; let slot: Int? }
+        var objectStyleCache: [ObjectStyleKey: DeckStyle] = [:]
+        func resolvedObjectStyle(layout: SlideLayout, slot: Int?) -> DeckStyle {
+            let key = ObjectStyleKey(layout: layout.part.uri, slot: slot)
+            if let cached = objectStyleCache[key] { return cached }
+            let base: DeckStyle
+            if let master = layout.master, let theme = master.theme {
+                if let cached = masterBaseStyles[master.part.uri] {
+                    base = cached
+                } else {
+                    let built = scaledStyle(base: DeckStyle(theme: theme))
+                    masterBaseStyles[master.part.uri] = built
+                    base = built
+                }
+            } else {
+                if let cached = fallbackBaseStyle {
+                    base = cached
+                } else {
+                    let built = scaledStyle(base: presentation.style)
+                    fallbackBaseStyle = built
+                    base = built
+                }
+            }
+            let resolved = applySlotFont(to: base, layout: layout, slot: slot)
+            objectStyleCache[key] = resolved
+            return resolved
+        }
+        var artworkCache: [PackURI: [Rect]] = [:]
+        func cachedArtworkFrames(for layout: SlideLayout) -> [Rect] {
+            if let cached = artworkCache[layout.part.uri] { return cached }
+            let frames = layout.artworkFrames
+            artworkCache[layout.part.uri] = frames
+            return frames
+        }
+        func usableSlots(placeholders: [TemplatePlaceholder], firstByIndex: [Int: XML.Element]) -> [TemplatePlaceholder] {
             var seen: Set<Int> = []
-            let firstByIndex = firstPlaceholderElements(in: layout)
             return placeholders.filter { slot in
                 guard seen.insert(slot.index).inserted else { return false }
                 guard !slot.isFurniture else { return false }
@@ -185,6 +237,8 @@ public final class TemplateLayoutEngine {
         struct PreparedLayout {
             let offset: Int
             let layout: SlideLayout
+            let placeholders: [TemplatePlaceholder]
+            let firstByIndex: [Int: XML.Element]
             let usable: [TemplatePlaceholder]
             let cover: TemplatePlaceholder?
             let rank: Int
@@ -196,12 +250,13 @@ public final class TemplateLayoutEngine {
         for (offset, layout) in selectedLayouts.enumerated() {
             try Task.checkCancellation()
             let slots = layout.placeholders
-            let usable = usableSlots(layout, placeholders: slots)
+            let firstByIndex = firstPlaceholderElements(in: layout)
+            let usable = usableSlots(placeholders: slots, firstByIndex: firstByIndex)
             let cover = combinedCover(layout, usable: usable)
-            let bodyCount = slots.filter { ["body", "obj"].contains($0.type) }.count
-            let hasPicture = slots.contains { $0.type == "pic" }
+            let bodyCount = usable.filter { ["body", "obj"].contains($0.type) }.count
+            let hasPicture = usable.contains { $0.type == "pic" }
             let inferred: String
-            if cover != nil || (bodyCount == 0 && slots.contains(where: { $0.type == "subTitle" })) { inferred = "title" }
+            if cover != nil || (bodyCount == 0 && usable.contains(where: { $0.type == "subTitle" })) { inferred = "title" }
             else if bodyCount == 0 { inferred = "secHead" }
             else if bodyCount >= 2 { inferred = "twoObj" }
             else if hasPicture { inferred = "picTx" }
@@ -210,16 +265,16 @@ public final class TemplateLayoutEngine {
                 ?? preferredTypes.firstIndex(of: inferred) ?? preferredTypes.count
             // Match content cardinality before falling back to a layout that
             // leaves a column unused. Small heading slots do not count as bodies.
-            let objects = slots.filter { $0.type == "obj" }
+            let objects = usable.filter { $0.type == "obj" }
             let count = objects.isEmpty ? bodyCount : objects.count
             let layoutRank = typeRank * 10 + (picture == hasPicture ? 0 : 100)
                 + max(0, count - required) * 40
             // Templates often ship narrow and full-width variants of the same
             // layout type. Use their available content area, not package order.
-            let contentArea = slots.filter { ["obj", "body", "tbl", "chart"].contains($0.type) }
+            let contentArea = usable.filter { ["obj", "body", "tbl", "chart"].contains($0.type) }
                 .compactMap(\.frame).reduce(0) { $0 + $1.width.points * $1.height.points }
-            preparedLayouts.append(PreparedLayout(offset: offset, layout: layout, usable: usable,
-                cover: cover, rank: layoutRank, area: contentArea))
+            preparedLayouts.append(PreparedLayout(offset: offset, layout: layout, placeholders: slots,
+                firstByIndex: firstByIndex, usable: usable, cover: cover, rank: layoutRank, area: contentArea))
         }
         if preparedLayouts.count > 1 {
             preparedLayouts.sort { a, b in
@@ -240,7 +295,10 @@ public final class TemplateLayoutEngine {
                     failures.append("\(layout.name): overlapping or invalid placeholder bounds"); continue
                 }
                 let paragraphs = coverParagraphs(title: title, columns: columns)
-                guard let fit = textFit(paragraphs, in: titleFrame, layout: layout, slot: titleSlot.index) else {
+                guard let fit = textFit(paragraphs, in: titleFrame, layout: layout, slot: titleSlot.index,
+                    firstPlaceholder: prepared.firstByIndex[titleSlot.index],
+                    placeholders: prepared.placeholders,
+                    artworkFrames: { cachedArtworkFrames(for: layout) }) else {
                     failures.append("\(layout.name): cover text exceeds its placeholder"); continue
                 }
                 candidates.append((TemplateSlidePlan(layout: layout, title: titleSlot, textSlots: [], objectSlot: nil,
@@ -275,24 +333,35 @@ public final class TemplateLayoutEngine {
             guard occupied.allSatisfy({ valid($0.frame) }), !overlaps(occupied.filter { $0.type != "pic" }) else {
                 failures.append("\(layout.name): overlapping or invalid placeholder bounds"); continue
             }
-            guard let titleFit = titleFit(title, frame: titleFrame, layout: layout, slot: titleSlot.index) else {
+            guard let titleFit = titleFit(title, frame: titleFrame, layout: layout, slot: titleSlot.index,
+                firstPlaceholder: prepared.firstByIndex[titleSlot.index],
+                placeholders: prepared.placeholders,
+                artworkFrames: { cachedArtworkFrames(for: layout) }) else {
                 failures.append("\(layout.name): title exceeds its placeholder"); continue
             }
             // Allocate explanatory text before accepting the layout, not after
             // placing an object in a fixed-height region.
             var objectFrame = objectSlot?.frame
             var captionFrame: Rect?
-            let style = objectStyle(layout: layout, slot: objectSlot?.index)
+            let style = resolvedObjectStyle(layout: layout, slot: objectSlot?.index)
+            var captionHeightPt: Double?
             var tableLayout: TableLayoutPlan?
             if let table, let frame = objectFrame {
                 let theme = layout.master?.theme ?? presentation.theme
                 var availableHeight: EMU?
                 if table.measuresColumns {
-                    let caption = objectCaption.isEmpty ? 0 : measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points) + 8
-                    guard caption.isFinite, caption >= 0, caption < frame.height.points else {
+                    let measuredCaption: Double
+                    if objectCaption.isEmpty {
+                        measuredCaption = 0
+                    } else {
+                        let h = measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points)
+                        captionHeightPt = h
+                        measuredCaption = h + 8
+                    }
+                    guard measuredCaption.isFinite, measuredCaption >= 0, measuredCaption < frame.height.points else {
                         failures.append("\(layout.name): caption leaves no table area"); continue
                     }
-                    let remaining = frame.height - .points(caption)
+                    let remaining = frame.height - .points(measuredCaption)
                     guard remaining > .zero else {
                         failures.append("\(layout.name): caption leaves no table area"); continue
                     }
@@ -329,7 +398,7 @@ public final class TemplateLayoutEngine {
                 failures.append("\(layout.name): object region is too short"); continue
             }
             if let frame = objectFrame, !objectCaption.isEmpty {
-                let height = measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points)
+                let height = captionHeightPt ?? measuredHeight(objectCaption, style: style.type(.caption), width: frame.width.points)
                 let gap = 8.0
                 guard height.isFinite, height >= 0, height + gap < frame.height.points else {
                     failures.append("\(layout.name): object and caption need more space"); continue
@@ -359,7 +428,10 @@ public final class TemplateLayoutEngine {
             var fitsBody = true
             for (paragraphs, slot) in zip(columns, texts) {
                 try Task.checkCancellation()
-                guard let fit = textFit(paragraphs, in: slot.frame!, layout: layout, slot: slot.index) else { fitsBody = false; break }
+                guard let fit = textFit(paragraphs, in: slot.frame!, layout: layout, slot: slot.index,
+                    firstPlaceholder: prepared.firstByIndex[slot.index],
+                    placeholders: prepared.placeholders,
+                    artworkFrames: { cachedArtworkFrames(for: layout) }) else { fitsBody = false; break }
                 textFits[slot.index] = fit
             }
             guard fitsBody else { failures.append("\(layout.name): content exceeds its placeholder"); continue }
@@ -465,7 +537,11 @@ public final class TemplateLayoutEngine {
                  measuredTable: TableLayoutPlan? = nil, resolvedTableStyle: DeckStyle? = nil) throws -> PreparedSlide {
         try Task.checkCancellation()
         textContexts.removeAll(keepingCapacity: true)
-        defer { textContexts.removeAll(keepingCapacity: true) }
+        activeFragments = RichTextLayout.FragmentMeasurements()
+        defer {
+            textContexts.removeAll(keepingCapacity: true)
+            activeFragments = nil
+        }
         guard plan.combinesTitleAndBody ? columns.count <= 1 : columns.count == plan.textSlots.count else {
             throw LayoutError.cannotFit("The supplied columns do not match the planned placeholders.")
         }
@@ -478,9 +554,9 @@ public final class TemplateLayoutEngine {
         // template styles or registered fonts may have changed since planning.
         for (index, paragraphs) in contents {
             try Task.checkCancellation()
-            guard firstByIndex[index]?.name == "p:sp",
+            guard let firstNode = firstByIndex[index], firstNode.name == "p:sp",
                   let firstSlot = layoutPlaceholders.first(where: { $0.index == index }), !firstSlot.isFurniture,
-                  let context = context(plan.layout, slot: index), context.supported,
+                  let context = context(plan.layout, slot: index, firstPlaceholder: firstNode), context.supported,
                   let fit = plan.textFits[index], valid(fit.frame) else {
                 throw LayoutError.cannotFit("The planned text placeholder is unavailable or unsupported.")
             }
@@ -488,7 +564,8 @@ public final class TemplateLayoutEngine {
             if let autofit = fit.autofit {
                 body.firstChild(named: "a:bodyPr")?.appendElement(autofit.deepCopy())
             }
-            guard measured(body, width: fit.frame.width.points, context: context).height <= fit.frame.height.points + 0.01 else {
+            guard measured(body, width: fit.frame.width.points, context: context,
+                preparation: RichTextLayout.Preparation(fragments: activeFragments)).height <= fit.frame.height.points + 0.01 else {
                 throw LayoutError.cannotFit("The supplied text no longer fits its plan. Plan the slide again before composing it.")
             }
             prepared.append((index, body))
@@ -518,6 +595,7 @@ public final class TemplateLayoutEngine {
     func write(_ plan: TemplateSlidePlan, prepared: PreparedSlide) throws -> Slide {
         let slide = try presentation.slides.add(clonedFrom: plan.layout)
         do {
+            let layoutPlaceholders = plan.layout.placeholders
             for (index, body) in prepared.bodies {
                 guard let shape = slide.placeholder(idx: index),
                       shape.element.name == "p:sp",
@@ -534,7 +612,7 @@ public final class TemplateLayoutEngine {
                 } else {
                     shape.element.appendElement(body)
                 }
-                if let fit = plan.textFits[index], fit.frame != plan.layout.placeholders.first(where: { $0.index == index })?.frame {
+                if let fit = plan.textFits[index], fit.frame != layoutPlaceholders.first(where: { $0.index == index })?.frame {
                     shape.frame = fit.frame
                 }
             }
@@ -562,6 +640,11 @@ public final class TemplateLayoutEngine {
     /// Height for a zero-inset, styled text block, including explicit newlines.
     /// Uses shared rich-text geometry and an optional conservative host check.
     public func measuredHeight(_ text: String, style: TextStyle, width: Double, italic: Bool = false) -> Double {
+        measuredHeight(text, style: style, width: width, italic: italic, preparation: nil)
+    }
+
+    func measuredHeight(_ text: String, style: TextStyle, width: Double, italic: Bool = false,
+                        preparation: RichTextLayout.Preparation?) -> Double {
         guard width.isFinite, width > 0, style.sizePt.isFinite, (1...4000).contains(style.sizePt),
               style.trackingPt.isFinite, abs(style.trackingPt) <= 4000,
               style.lineHeight.isFinite, (0...100).contains(style.lineHeight) else { return .infinity }
@@ -576,13 +659,16 @@ public final class TemplateLayoutEngine {
         let body = XML.Element("p:txBody", children: [
             .element(XML.Element("a:bodyPr", attributes: [("lIns", "0"), ("rIns", "0"), ("tIns", "0"), ("bIns", "0")])),
             .element(XML.Element("a:lstStyle")), .element(XML.Element("a:p", children: [.element(properties), .element(run)]))])
-        return ceil(measured(body, width: width, context: nil).height)
+        let prep = preparation ?? activeFragments.map { RichTextLayout.Preparation(fragments: $0) }
+        return ceil(measured(body, width: width, context: nil, preparation: prep).height)
     }
 
-    private func measured(_ body: XML.Element, width: Double, context: TemplateTextContext?, preparation: RichTextLayout.Preparation? = nil) -> (layout: RichTextLayout, height: Double) {
+    private func measured(_ body: XML.Element, width: Double, context: TemplateTextContext?,
+                          preparation: RichTextLayout.Preparation? = nil,
+                          fontScale: Double? = nil) -> (layout: RichTextLayout, height: Double) {
         let geometry = RichTextLayout(textBody: body, width: width, height: 1e9,
             fonts: presentation.fonts, theme: context?.theme ?? presentation.theme,
-            inheritedStyles: context?.styles ?? [], maxLines: 65, preparation: preparation)
+            inheritedStyles: context?.styles ?? [], fontScale: fontScale, maxLines: 65, preparation: preparation)
         // The renderer emits at most 64 lines. Height is measured independently
         // of the candidate frame so native vertical flow can grow into safe space.
         guard geometry.fits, geometry.lines.count <= 64 else { return (geometry, .infinity) }
@@ -626,33 +712,50 @@ public final class TemplateLayoutEngine {
 
     public func fits(_ paragraphs: [LayoutParagraph], in frame: Rect, layout: SlideLayout, slot: Int) -> Bool {
         textContexts.removeAll(keepingCapacity: true)
-        defer { textContexts.removeAll(keepingCapacity: true) }
+        activeFragments = RichTextLayout.FragmentMeasurements()
+        defer {
+            textContexts.removeAll(keepingCapacity: true)
+            activeFragments = nil
+        }
         return textFit(paragraphs, in: frame, layout: layout, slot: slot) != nil
     }
 
-    private func titleFit(_ title: String, frame: Rect, layout: SlideLayout, slot: Int) -> TemplateTextFit? {
+    private func titleFit(_ title: String, frame: Rect, layout: SlideLayout, slot: Int,
+                          firstPlaceholder: XML.Element? = nil,
+                          placeholders: [TemplatePlaceholder]? = nil,
+                          artworkFrames: (() -> [Rect])? = nil) -> TemplateTextFit? {
         let paragraphs = [LayoutParagraph(title)]
-        if let fit = textFit(paragraphs, in: frame, layout: layout, slot: slot) { return fit }
+        if let fit = textFit(paragraphs, in: frame, layout: layout, slot: slot,
+            firstPlaceholder: firstPlaceholder, placeholders: placeholders, artworkFrames: artworkFrames) {
+            return fit
+        }
         // Some templates provide a narrow title above a full-width content area.
         // Grow only into that area's horizontal span, bounded by fixed artwork
         // and other placeholders. The original master/layout remains untouched.
-        let content = layout.placeholders.filter { ["obj", "body", "tbl", "chart"].contains($0.type) }.compactMap(\.frame)
-        var right = min(presentation.bounds.maxX.points, content.map { $0.maxX.points }.max() ?? frame.maxX.points)
-        let barriers = layout.placeholders.filter { $0.index != slot }.compactMap(\.frame) + layout.artworkFrames
+        let allPlaceholders = placeholders ?? layout.placeholders
+        let content = allPlaceholders.filter { ["obj", "body", "tbl", "chart"].contains($0.type) }.compactMap(\.frame)
+        var rightEMU = min(presentation.bounds.maxX.rawValue, content.map { $0.maxX.rawValue }.max() ?? frame.maxX.rawValue)
+        let gapEMU = EMU.points(4).rawValue
+        let barriers = allPlaceholders.filter { $0.index != slot }.compactMap(\.frame) + (artworkFrames?() ?? layout.artworkFrames)
         for other in barriers where min(frame.maxY, other.maxY) > max(frame.y, other.y) && other.x >= frame.maxX {
-            right = min(right, other.x.points - 4)
+            rightEMU = min(rightEMU, other.x.rawValue - gapEMU)
         }
-        guard right > frame.maxX.points else { return nil }
+        guard rightEMU > frame.maxX.rawValue else { return nil }
         var wider = frame
-        wider.width = .points(right - frame.x.points)
-        return textFit(paragraphs, in: wider, layout: layout, slot: slot)
+        wider.width = EMU(rightEMU - frame.x.rawValue)
+        return textFit(paragraphs, in: wider, layout: layout, slot: slot,
+            firstPlaceholder: firstPlaceholder, placeholders: allPlaceholders, artworkFrames: artworkFrames)
     }
 
-    private func textFit(_ paragraphs: [LayoutParagraph], in frame: Rect, layout: SlideLayout, slot: Int) -> TemplateTextFit? {
-        guard valid(frame), let context = context(layout, slot: slot), context.supported else { return nil }
+    private func textFit(_ paragraphs: [LayoutParagraph], in frame: Rect, layout: SlideLayout, slot: Int,
+                         firstPlaceholder: XML.Element? = nil,
+                         placeholders: [TemplatePlaceholder]? = nil,
+                         artworkFrames: (() -> [Rect])? = nil) -> TemplateTextFit? {
+        guard valid(frame), let context = context(layout, slot: slot, firstPlaceholder: firstPlaceholder), context.supported else { return nil }
         let text = context.textBody(paragraphs, objectScale: objectScale)
         let body = context.body
-        let original = measured(text, width: frame.width.points, context: context)
+        let preparation = RichTextLayout.Preparation(fragments: activeFragments)
+        let original = measured(text, width: frame.width.points, context: context, preparation: preparation)
         let required = original.height
         let scale = context.storedScale
         if required <= frame.height.points + 0.01 {
@@ -671,14 +774,14 @@ public final class TemplateLayoutEngine {
                 .map { $0 / (Double(scale) / 100000) } ?? 18
             let readable = context.isTitle ? 18.0 : 12.0
             let lower = min(scale, max(60000, Int(ceil(readable / max(1, minimum) * 100000))))
-            let preparation = RichTextLayout.Preparation()
-            func height(_ scale: Int) -> Double {
-                let candidate = context.scaled(text, scale: scale).body
-                return measured(candidate, width: frame.width.points, context: context, preparation: preparation).height
+            guard lower < scale else { return nil }
+            func height(_ trialScale: Int) -> Double {
+                measured(text, width: frame.width.points, context: context,
+                    preparation: preparation, fontScale: Double(trialScale) / 1000.0).height
             }
             var lowHeight = height(lower)
             guard lowHeight <= frame.height.points + 0.01 else { return nil }
-            var low = lower, high = scale
+            var low = lower, high = scale - 1
             for _ in 0..<12 where low < high {
                 let mid = (low + high + 1) / 2
                 let candidateHeight = height(mid)
@@ -687,24 +790,32 @@ public final class TemplateLayoutEngine {
             }
             // low is an accepted integer scale at the exact saved precision.
             return TemplateTextFit(frame: frame, fontScale: Double(low) / 100000,
-                autofit: context.scaled(text, scale: low).autofit, occupiedHeight: lowHeight)
+                autofit: context.autofitElement(scale: low), occupiedHeight: lowHeight)
         }
         // noAutofit means do not shrink, not prohibit wrapping. Default vertical
         // overflow may flow into available space; spAutoFit explicitly grows the
         // box. Materialize the measured height on this slide only so other clients
         // and subsequent editing see the same occupied region.
         guard body.firstChild(named: "a:spAutoFit") != nil || !["clip", "ellipsis"].contains(body[attribute: "vertOverflow"] ?? "overflow"),
-              required.isFinite else { return nil }
-        var bottom = presentation.bounds.maxY.points
-        let barriers = layout.placeholders.filter { $0.index != slot }.compactMap(\.frame) + layout.artworkFrames
+              required.isFinite, required >= 0 else { return nil }
+        var bottomEMU = presentation.bounds.maxY.rawValue
+        let gapEMU = EMU.points(4).rawValue
+        let allPlaceholders = placeholders ?? layout.placeholders
+        let barriers = allPlaceholders.filter { $0.index != slot }.compactMap(\.frame) + (artworkFrames?() ?? layout.artworkFrames)
         for other in barriers where min(frame.maxX, other.maxX) > max(frame.x, other.x) {
             // Ignore existing enclosing/background artwork; prevent new collisions.
-            if other.y >= frame.maxY { bottom = min(bottom, other.y.points - 4) }
+            if other.y >= frame.maxY { bottomEMU = min(bottomEMU, other.y.rawValue - gapEMU) }
         }
-        guard frame.y.points + required <= bottom else { return nil }
+        guard bottomEMU > frame.y.rawValue else { return nil }
+        let availableHeightEMU = bottomEMU - frame.y.rawValue
+        let requiredCeilPt = ceil(required)
+        guard requiredCeilPt <= Double(availableHeightEMU) / Double(EMU.perPoint) else { return nil }
+        let expandedHeightEMU = EMU.points(requiredCeilPt)
+        guard expandedHeightEMU.rawValue > 0,
+              expandedHeightEMU.rawValue <= availableHeightEMU,
+              expandedHeightEMU.points >= required else { return nil }
         var expanded = frame
-        expanded.height = .points(ceil(required))
-        guard expanded.maxY.points <= bottom else { return nil }
+        expanded.height = expandedHeightEMU
         return TemplateTextFit(frame: expanded, fontScale: Double(scale) / 100000, occupiedHeight: required)
     }
 

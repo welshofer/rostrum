@@ -9,15 +9,34 @@ final class TemplateTextContext {
     let body: XML.Element
     let theme: Theme?
     let isTitle: Bool
+    private var inheritedSizes = [Double?](repeating: nil, count: 9)
     private var prepared: (paragraphs: [LayoutParagraph], scale: Double, body: XML.Element)?
 
-    init?(layout: SlideLayout, slot: Int, presentation: Presentation) {
+    init?(layout: SlideLayout, slot: Int, presentation: Presentation, firstPlaceholder: XML.Element? = nil) {
         guard presentation.package.parts[layout.part.uri] === layout.part else { return nil }
-        guard let node = try? layout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?
-            .children(named: "p:sp").first(where: { shape in
-                guard let ph = shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") else { return false }
-                return (Int(ph[attribute: "idx"] ?? "0") ?? 0) == slot
-            }) else { return nil }
+        let matched: XML.Element?
+        if let firstPlaceholder {
+            matched = firstPlaceholder
+        } else if let spTree = try? layout.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree") {
+            var found: XML.Element?
+            for child in spTree.childElements {
+                switch child.name {
+                case "p:nvGrpSpPr", "p:grpSpPr", "p:extLst": continue
+                default: break
+                }
+                guard let ph = child.childElements.first?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph") else {
+                    continue
+                }
+                if (Int(ph[attribute: "idx"] ?? "0") ?? 0) == slot {
+                    found = child
+                    break
+                }
+            }
+            matched = found
+        } else {
+            matched = nil
+        }
+        guard let node = matched, node.name == "p:sp" else { return nil }
         styles = RichTextLayout.inheritedStyles(for: node, layout: layout.part, package: presentation.package)
         theme = layout.master?.theme
         let kind = node.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "type"] ?? "obj"
@@ -42,12 +61,28 @@ final class TemplateTextContext {
     }
 
     func size(_ item: LayoutParagraph, objectScale: Double) -> Double {
-        let level = min(8, max(0, item.level)) + 1
-        let defaults = styles.flatMap { style in
-            [style.firstChild(named: "a:lvl\(level)pPr"), style.firstChild(named: "a:defPPr")].compactMap { $0 }
+        let levelIndex = min(8, max(0, item.level))
+        let inherited: Double
+        if let cached = inheritedSizes[levelIndex] {
+            inherited = cached
+        } else {
+            let levelName = "a:lvl\(levelIndex + 1)pPr"
+            var rawValue: Double?
+            for style in styles {
+                if let attr = style.firstChild(named: levelName)?.firstChild(named: "a:defRPr")?[attribute: "sz"] {
+                    rawValue = Double(attr)
+                    break
+                }
+                if let attr = style.firstChild(named: "a:defPPr")?.firstChild(named: "a:defRPr")?[attribute: "sz"] {
+                    rawValue = Double(attr)
+                    break
+                }
+            }
+            let raw = rawValue ?? 1800
+            let resolved = raw.isFinite ? min(4000, max(1, raw / 100)) : 18
+            inheritedSizes[levelIndex] = resolved
+            inherited = resolved
         }
-        let raw = defaults.lazy.compactMap { $0.firstChild(named: "a:defRPr")?[attribute: "sz"] }.first.flatMap(Double.init) ?? 1800
-        let inherited = raw.isFinite ? min(4000, max(1, raw / 100)) : 18
         let size: Double
         switch item.role {
         case .caption: size = 14 * objectScale
@@ -66,6 +101,10 @@ final class TemplateTextContext {
             let properties = XML.Element("a:pPr", attributes: level == 0 ? [] : [("lvl", String(level))])
             var runProperties: XML.Element?
             if let role = item.role {
+                if level == 0 {
+                    properties[attribute: "marL"] = "0"
+                }
+                properties[attribute: "indent"] = "0"
                 properties.appendElement(XML.Element("a:buNone"))
                 // An absent b inherits the template; caption explicitly turns
                 // bold off, matching the style that the planner measures.
@@ -81,11 +120,16 @@ final class TemplateTextContext {
         return text
     }
 
+    func autofitElement(scale: Int) -> XML.Element {
+        let fit = autofit?.deepCopy() ?? XML.Element("a:normAutofit")
+        fit[attribute: "fontScale"] = String(scale)
+        return fit
+    }
+
     /// Borrow immutable paragraph nodes while replacing only body properties.
     /// Each composed slide receives its own structural copy afterwards.
     func scaled(_ text: XML.Element, scale: Int) -> (body: XML.Element, autofit: XML.Element) {
-        let fit = autofit?.deepCopy() ?? XML.Element("a:normAutofit")
-        fit[attribute: "fontScale"] = String(scale)
+        let fit = autofitElement(scale: scale)
         let body = XML.Element("a:bodyPr", children: [.element(fit)])
         return (XML.Element("p:txBody", children: [.element(body)] + text.children.filter {
             if case .element(let element) = $0 { return element.name != "a:bodyPr" }
