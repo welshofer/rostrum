@@ -150,7 +150,7 @@ public enum SmartArt {
         }
 
         let ext = drawingRelID.map {
-            "<dgm:extLst><a:ext uri=\"{C1C4B2C5-EE94-4FBA-B6DD-F449D9B2D5BA}\"><dsp:dataModelExt xmlns:dsp=\"\(nsDSP)\" relId=\"\($0)\"/></a:ext></dgm:extLst>"
+            "<dgm:extLst><a:ext uri=\"\(nsDSP)\"><dsp:dataModelExt xmlns:dsp=\"\(nsDSP)\" relId=\"\($0)\" minVer=\"\(MinimalTemplate.nsA)\"/></a:ext></dgm:extLst>"
         } ?? ""
 
         return """
@@ -198,7 +198,7 @@ public enum SmartArt {
         }
 
         let ext = drawingRelID.map {
-            "<dgm:extLst><a:ext uri=\"{C1C4B2C5-EE94-4FBA-B6DD-F449D9B2D5BA}\"><dsp:dataModelExt xmlns:dsp=\"\(nsDSP)\" relId=\"\($0)\"/></a:ext></dgm:extLst>"
+            "<dgm:extLst><a:ext uri=\"\(nsDSP)\"><dsp:dataModelExt xmlns:dsp=\"\(nsDSP)\" relId=\"\($0)\" minVer=\"\(MinimalTemplate.nsA)\"/></a:ext></dgm:extLst>"
         } ?? ""
 
         return """
@@ -208,6 +208,8 @@ public enum SmartArt {
     }
 
     // MARK: - Cached Drawing Generation (dsp:drawing)
+
+    private static let curvedConnector2CustomGeom = "<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l=\"l\" t=\"t\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"2\" h=\"2\" fill=\"none\"><a:moveTo><a:pt x=\"0\" y=\"0\"/></a:moveTo><a:cubicBezTo><a:pt x=\"1\" y=\"0\"/><a:pt x=\"2\" y=\"1\"/><a:pt x=\"2\" y=\"2\"/></a:cubicBezTo></a:path></a:pathLst></a:custGeom>"
 
     static func cachedDrawingXML(items: [String], frame: Rect, colors: [Color]?, layout: Layout) -> String {
         let W = max(1, frame.width.rawValue)
@@ -230,8 +232,14 @@ public enum SmartArt {
             var attrs = ""
             if flipH { attrs += " flipH=\"1\"" }
             if flipV { attrs += " flipV=\"1\"" }
+            // MS-ODRAWXML CT_GroupShape (dsp:spTree) permits only dsp:sp, dsp:grpSp, dsp:extLst.
+            // Use curvedConnector2's exact open cubic-bezier path in a:custGeom so arrowheads
+            // remain supported on dsp:sp connectors under both Office and strict SVG preview.
+            let geometry = preset == "curvedConnector2"
+                ? curvedConnector2CustomGeom
+                : "<a:prstGeom prst=\"\(preset)\"><a:avLst/></a:prstGeom>"
             shapes += """
-                <dsp:cxnSp modelId="\(shapeID + 100)"><dsp:nvCxnSpPr><dsp:cNvPr id="\(shapeID)" name="Connector \(shapeID)"/><dsp:cNvCxnSpPr/></dsp:nvCxnSpPr><dsp:spPr><a:xfrm\(attrs)><a:off x="\(x)" y="\(y)"/><a:ext cx="\(max(0, w))" cy="\(max(0, h))"/></a:xfrm><a:prstGeom prst="\(preset)"><a:avLst/></a:prstGeom><a:ln w="19050"><a:solidFill><a:srgbClr val="\(fillHex(0))"/></a:solidFill><a:tailEnd type="triangle"/></a:ln></dsp:spPr></dsp:cxnSp>
+                <dsp:sp modelId="\(shapeID + 100)"><dsp:nvSpPr><dsp:cNvPr id="\(shapeID)" name="Connector \(shapeID)"/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm\(attrs)><a:off x="\(x)" y="\(y)"/><a:ext cx="\(max(0, w))" cy="\(max(0, h))"/></a:xfrm>\(geometry)<a:ln w="19050"><a:solidFill><a:srgbClr val="\(fillHex(0))"/></a:solidFill><a:tailEnd type="triangle"/></a:ln></dsp:spPr></dsp:sp>
                 """
         }
 
@@ -350,7 +358,7 @@ public enum SmartArt {
                 let cw = abs(x2 - x1), ch = abs(y2 - y1)
                 let flipH = x2 < x1 ? " flipH=\"1\"" : ""
                 shapes += """
-                    <dsp:cxnSp modelId="\(shapeID + 100)"><dsp:nvCxnSpPr><dsp:cNvPr id="\(shapeID)" name="Connector \(shapeID)"/><dsp:cNvCxnSpPr/></dsp:nvCxnSpPr><dsp:spPr><a:xfrm\(flipH)><a:off x="\(minX)" y="\(minY)"/><a:ext cx="\(cw)" cy="\(ch)"/></a:xfrm><a:prstGeom prst="bentConnector3"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="808080"/></a:solidFill></a:ln></dsp:spPr></dsp:cxnSp>
+                    <dsp:sp modelId="\(shapeID + 100)"><dsp:nvSpPr><dsp:cNvPr id="\(shapeID)" name="Connector \(shapeID)"/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm\(flipH)><a:off x="\(minX)" y="\(minY)"/><a:ext cx="\(cw)" cy="\(ch)"/></a:xfrm><a:prstGeom prst="bentConnector3"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="808080"/></a:solidFill></a:ln></dsp:spPr></dsp:sp>
                     """
                 shapeID += 1
             }
@@ -593,6 +601,11 @@ extension ShapeCollection {
 }
 
 extension Slide {
+    private static func isContentPoint(_ pt: XML.Element) -> Bool {
+        guard let type = pt[attribute: "type"] else { return true }
+        return type == "node" || type == "asst"
+    }
+
     private func smartArtDataModels() -> [XML.Element] {
         guard let spTree = Slide.existingSpTree(of: part) else { return [] }
         var models: [XML.Element] = []
@@ -624,7 +637,7 @@ extension Slide {
     public var smartArtTexts: [[String]] {
         smartArtDataModels().map { model in
             (model.firstChild(named: "dgm:ptLst")?.children(named: "dgm:pt") ?? [])
-                .filter { $0[attribute: "type"] == nil }  // plain nodes only
+                .filter(Self.isContentPoint)
                 .compactMap { pt -> String? in
                     let text = pt.firstChild(named: "dgm:t")?.textContent ?? ""
                     return text.isEmpty ? nil : text
@@ -642,7 +655,7 @@ extension Slide {
             for pt in pts {
                 guard let id = pt[attribute: "modelId"] else { continue }
                 if pt[attribute: "type"] == "doc" { docID = id }
-                else if pt[attribute: "type"] == nil {
+                else if Self.isContentPoint(pt) {
                     textByID[id] = pt.firstChild(named: "dgm:t")?.textContent ?? ""
                 }
             }
@@ -668,7 +681,7 @@ extension Slide {
             if let docID, let roots = childrenByParent[docID], !roots.isEmpty {
                 return buildNodes(from: docID)
             } else {
-                return pts.filter { $0[attribute: "type"] == nil }.compactMap { pt -> SmartArt.Node? in
+                return pts.filter(Self.isContentPoint).compactMap { pt -> SmartArt.Node? in
                     let t = pt.firstChild(named: "dgm:t")?.textContent ?? ""
                     return t.isEmpty ? nil : SmartArt.Node(t)
                 }
