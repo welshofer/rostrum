@@ -253,16 +253,25 @@ public struct TextShaper: Sendable {
             return links
         }
         for lookup in tables.ligatureLookups where standardLigatures {
-            let links = successors(lookup.filter)
+            let hasFilter = lookup.filter.hasFiltering
+            let links = hasFilter ? successors(lookup.filter) : []
             var next: [ShapedGlyph] = [], i = 0
             while i < glyphs.count {
                 let first = glyphs[i]
                 var matched: [Int] = [], replacement: Int?
-                if !lookup.filter.ignores(first.glyphID) {
+                if !hasFilter || !lookup.filter.ignores(first.glyphID) {
                     for ligature in lookup.content[first.glyphID] ?? [] {
                         var positions = [i], cursor = i
                         for component in ligature.components {
-                            cursor = links[cursor]
+                            if hasFilter {
+                                cursor = links[cursor]
+                            } else if cursor + 1 < glyphs.count,
+                                      glyphs[cursor].bidiLevel == glyphs[cursor + 1].bidiLevel,
+                                      glyphs[cursor].scalarRange.upperBound >= glyphs[cursor + 1].scalarRange.lowerBound {
+                                cursor += 1
+                            } else {
+                                cursor = glyphs.count
+                            }
                             guard cursor < glyphs.count, glyphs[cursor].glyphID == component else { break }
                             positions.append(cursor)
                         }
@@ -313,11 +322,20 @@ public struct TextShaper: Sendable {
                 }
             } else {
                 for lookup in tables.pairLookups {
-                    let links = successors(lookup.filter)
+                    let hasFilter = lookup.filter.hasFiltering
+                    let links = hasFilter ? successors(lookup.filter) : []
                     var i = 0
                     while i < glyphs.count {
-                        let j = links[i]
-                        guard !lookup.filter.ignores(glyphs[i].glyphID), j < glyphs.count else { i += 1; continue }
+                        let j: Int
+                        if hasFilter {
+                            j = links[i]
+                            guard !lookup.filter.ignores(glyphs[i].glyphID), j < glyphs.count else { i += 1; continue }
+                        } else {
+                            guard i + 1 < glyphs.count,
+                                  glyphs[i].bidiLevel == glyphs[i + 1].bidiLevel,
+                                  glyphs[i].scalarRange.upperBound >= glyphs[i + 1].scalarRange.lowerBound else { i += 1; continue }
+                            j = i + 1
+                        }
                         var nextIndex = i + 1
                         for subtable in lookup.content {
                             guard let pair = try? subtable.pair(glyphs[i].glyphID, glyphs[j].glyphID) else { continue }
@@ -339,8 +357,10 @@ public struct TextShaper: Sendable {
         }
         // GDEF nonspacing marks retain placement adjustments but do not advance
         // the pen, including when a pair ValueRecord supplied an advance.
-        for i in glyphs.indices where tables.isNonspacingMark(glyphs[i].glyphID) {
-            glyphs[i].advance = 0
+        if tables.hasGlyphClasses {
+            for i in glyphs.indices where tables.isNonspacingMark(glyphs[i].glyphID) {
+                glyphs[i].advance = 0
+            }
         }
         if !combining.isEmpty {
             diagnostics += tables.markDiagnostics.map(ShapingDiagnostic.unsupportedLayoutFeature)

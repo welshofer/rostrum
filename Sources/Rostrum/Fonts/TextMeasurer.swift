@@ -105,12 +105,90 @@ public struct TextMeasurer: Sendable {
         return (current, currentUnits)
     }
 
+    /// Zero-allocation line count matching `wrap(_:pointSize:width:).count`
+    /// identically without building word or line `String`s.
+    private func lineCount(of text: String, pointSize: Double, width: Double) -> Int {
+        let spaceUnits = metrics.advance(of: " ")
+        var count = 0
+        for hardLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var hasWord = false
+            var lineHasContent = false
+            var currentUnits = 0
+            var index = hardLine.startIndex
+            let end = hardLine.endIndex
+            while index < end {
+                while index < end && hardLine[index] == " " {
+                    hardLine.formIndex(after: &index)
+                }
+                guard index < end else { break }
+                let wordStart = index
+                while index < end && hardLine[index] != " " {
+                    hardLine.formIndex(after: &index)
+                }
+                let word = hardLine[wordStart..<index]
+                hasWord = true
+                var wordUnits = 0
+                for scalar in word.unicodeScalars { wordUnits += metrics.advance(of: scalar) }
+                let candidateUnits = lineHasContent
+                    ? currentUnits + spaceUnits + wordUnits : wordUnits
+                if points(candidateUnits, at: pointSize) <= width {
+                    lineHasContent = true
+                    currentUnits = candidateUnits
+                } else if !lineHasContent {
+                    var remUnits = 0
+                    var remHasContent = false
+                    for character in word {
+                        var charUnits = 0
+                        for scalar in character.unicodeScalars { charUnits += metrics.advance(of: scalar) }
+                        if remHasContent, points(remUnits + charUnits, at: pointSize) > width {
+                            count += 1
+                            remUnits = charUnits
+                        } else {
+                            remHasContent = true
+                            remUnits += charUnits
+                        }
+                    }
+                    lineHasContent = remHasContent
+                    currentUnits = remUnits
+                } else {
+                    count += 1
+                    if points(wordUnits, at: pointSize) <= width {
+                        lineHasContent = true
+                        currentUnits = wordUnits
+                    } else {
+                        var remUnits = 0
+                        var remHasContent = false
+                        for character in word {
+                            var charUnits = 0
+                            for scalar in character.unicodeScalars { charUnits += metrics.advance(of: scalar) }
+                            if remHasContent, points(remUnits + charUnits, at: pointSize) > width {
+                                count += 1
+                                remUnits = charUnits
+                            } else {
+                                remHasContent = true
+                                remUnits += charUnits
+                            }
+                        }
+                        lineHasContent = remHasContent
+                        currentUnits = remUnits
+                    }
+                }
+            }
+            if !hasWord {
+                count += 1
+            } else {
+                count += 1
+            }
+        }
+        return max(1, count)
+    }
+
     /// The height of `text` wrapped into `width` points, in points.
     /// `lineSpacing` is a multiple of single spacing (1.0 = single).
     public func height(
         of text: String, pointSize: Double, width: Double, lineSpacing: Double = 1.0
     ) -> Double {
-        Double(wrap(text, pointSize: pointSize, width: width).count)
+        Double(lineCount(of: text, pointSize: pointSize, width: width))
             * metrics.lineHeight(pointSize: pointSize) * lineSpacing
     }
 

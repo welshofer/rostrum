@@ -79,7 +79,7 @@ struct ArabicTextShaper {
         for lookup in tables.arabicPairs where kerning {
             var i = 0
             while i < glyphs.count {
-                if glyphs[i].control || lookup.filter.ignores(glyphs[i].id) { i += 1; continue }
+                if glyphs[i].control || glyphs[i].boundary || lookup.filter.ignores(glyphs[i].id) { i += 1; continue }
                 var j = i + 1
                 while j < glyphs.count && lookup.filter.ignores(glyphs[j].id) && !glyphs[j].control { j += 1 }
                 guard j < glyphs.count, !glyphs[j].control, !glyphs[j].boundary else { i += 1; continue }

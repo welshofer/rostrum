@@ -37,6 +37,14 @@ struct FontLayoutTables: Sendable {
 
         func pair(_ left: Int, _ right: Int) throws -> Pair? {
             guard let index = coverage[left] else { return nil }
+            if format == 2, value1 == 4, value2 == 0 {
+                let c1 = classes1[left] ?? 0, c2 = classes2[right] ?? 0
+                let p = offset + 16 + (c1 * classCount2 + c2) * 2
+                guard p >= 0, p + 1 < reader.count else { return nil }
+                let raw = Int(reader.bytes[p]) << 8 | Int(reader.bytes[p + 1])
+                let adv = raw >= 0x8000 ? raw - 0x10000 : raw
+                return Pair(first: Adjustment(x: 0, y: 0, advance: adv), second: Adjustment())
+            }
             let size1 = value1.nonzeroBitCount * 2, size2 = value2.nonzeroBitCount * 2
             let record: Int
             if format == 1 {
@@ -86,7 +94,10 @@ struct FontLayoutTables: Sendable {
         let definitions: GlyphDefinitions
         let markSet: Int?
 
+        var hasFiltering: Bool { (flags & 0xFF1E) != 0 }
+
         func ignores(_ glyph: Int) -> Bool {
+            guard hasFiltering else { return false }
             switch definitions.classes?[glyph] ?? 0 {
             case 1: return flags & 2 != 0
             case 2: return flags & 4 != 0
@@ -108,6 +119,7 @@ struct FontLayoutTables: Sendable {
     var markLookups: [Lookup<[MarkTable]>] = []
     var markDiagnostics: [String] = []
     private var definitions = GlyphDefinitions()
+    var hasGlyphClasses: Bool { definitions.classes != nil }
     func isLigature(_ glyph: Int) -> Bool { definitions.classes?[glyph] == 2 }
     func isNonspacingMark(_ glyph: Int) -> Bool { definitions.classes?[glyph] == 3 }
 
@@ -268,7 +280,7 @@ struct FontLayoutTables: Sendable {
         for i in 0..<scriptCount {
             let p = scripts + 2 + i * 6, tag = try r.tag(p)
             if tag == scriptTag { script = scripts + (try r.u16(p + 4)) }
-            if tag == "DFLT", scriptTag == "latn" { fallback = scripts + (try r.u16(p + 4)) }
+            if tag == "DFLT" { fallback = scripts + (try r.u16(p + 4)) }
         }
         guard let selected = script ?? fallback else { return }
         let languageOffset = try r.u16(selected)
