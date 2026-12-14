@@ -232,10 +232,10 @@ public final class Chart {
             guard let val = element.firstChild(named: "c:val") else {
                 return .seriesNotWritable(index: index, missing: "c:val")
             }
-            guard Self.numberCache(in: val) != nil else {
+            guard let valCache = Self.numberCache(in: val) else {
                 return .seriesNotWritable(index: index, missing: "a numeric cache in c:val")
             }
-            let count = Self.numbers(in: val).count
+            let count = Self.pointCount(in: valCache)
             guard count == data.series[index].values.count else {
                 return .seriesValueCountMismatch(
                     index: index, chart: count, replacement: data.series[index].values.count)
@@ -276,19 +276,38 @@ public final class Chart {
         for data: ChartData, in elements: [XML.Element]
     ) -> String? {
         let lastRow = data.categories.count + 1
+        var recognizedFormulas = Set<ObjectIdentifier>()
         for (index, element) in elements.enumerated() {
             let column = seriesColumn(index)
             let expected: [(String, String)] = [
-                ("c:tx", "Sheet1!$\(column)$1"),
-                ("c:cat", "Sheet1!$A$2:$A$\(lastRow)"),
-                ("c:val", "Sheet1!$\(column)$2:$\(column)$\(lastRow)"),
+                ("c:tx", "$\(column)$1"),
+                ("c:cat", "$A$2:$A$\(lastRow)"),
+                ("c:val", "$\(column)$2:$\(column)$\(lastRow)"),
             ]
-            for (child, wanted) in expected {
+            for (child, cells) in expected {
                 guard let wrapper = element.firstChild(named: child),
-                      let formula = Self.formula(in: wrapper) else { continue }
-                // Excel quotes sheet names that need it; accept both spellings.
-                let normalized = formula.replacingOccurrences(of: "'", with: "")
-                if normalized != wanted { return formula }
+                      let formulaElement = Self.formulaElement(in: wrapper) else { continue }
+                let formula = formulaElement.textContent
+                // Excel quotes sheet names that need it; accept Sheet1! and 'Sheet1'! only.
+                if formula != "Sheet1!\(cells)" && formula != "'Sheet1'!\(cells)" {
+                    return formula
+                }
+                recognizedFormulas.insert(ObjectIdentifier(formulaElement))
+            }
+        }
+        // Any additional c:f / c15:f outside the validated series wrappers
+        // (linked titles, custom error bars, c15:datalabelsRange, etc.) would
+        // be desynchronized by rewriting the embedded workbook.
+        if let root {
+            var stack = [root]
+            while let node = stack.popLast() {
+                if (node.name == "c:f" || node.name == "c15:f"),
+                   !recognizedFormulas.contains(ObjectIdentifier(node)) {
+                    return node.textContent
+                }
+                for child in node.children.reversed() {
+                    if case .element(let element) = child { stack.append(element) }
+                }
             }
         }
         return nil
@@ -333,11 +352,17 @@ public final class Chart {
 
     // MARK: - Cache reading and writing
 
-    static func formula(in wrapper: XML.Element) -> String? {
-        for child in wrapper.childElements {
-            if let f = child.firstChild(named: "c:f") { return f.textContent }
+    private static func formulaElement(in wrapper: XML.Element) -> XML.Element? {
+        for node in wrapper.children {
+            if case .element(let child) = node, let f = child.firstChild(named: "c:f") {
+                return f
+            }
         }
         return nil
+    }
+
+    static func formula(in wrapper: XML.Element) -> String? {
+        formulaElement(in: wrapper)?.textContent
     }
 
     /// Rewrite the `c:f` inside a `c:tx`/`c:cat`/`c:val` wrapper. A wrapper
@@ -367,12 +392,53 @@ public final class Chart {
     /// The numbers cached in a `c:val` wrapper; omitted or non-finite points are nil gaps.
     static func numbers(in wrapper: XML.Element) -> [Double?] {
         guard let cache = numberCache(in: wrapper) else { return [] }
-        return points(in: cache).map { $0.flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } }
+        return points(in: cache).map { $0.flatMap(parseXMLDouble) }
+    }
+
+    private static func parseXMLDouble(_ raw: String) -> Double? {
+        let bytes = raw.utf8
+        var start = bytes.startIndex
+        var end = bytes.endIndex
+        func isXMLWhitespace(_ byte: UInt8) -> Bool {
+            byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+        }
+        while start < end, isXMLWhitespace(bytes[start]) { start = bytes.index(after: start) }
+        while end > start, isXMLWhitespace(bytes[bytes.index(before: end)]) { end = bytes.index(before: end) }
+        guard start < end else { return nil }
+        var check = start
+        let first = bytes[check]
+        if first == 0x2B || first == 0x2D { check = bytes.index(after: check) }
+        if check < end, bytes[check] == 0x30 {
+            let next = bytes.index(after: check)
+            if next < end, bytes[next] == 0x78 || bytes[next] == 0x58 { return nil }
+        }
+        let trimmed = (start == bytes.startIndex && end == bytes.endIndex)
+            ? raw : String(decoding: bytes[start..<end], as: UTF8.self)
+        guard let value = Double(trimmed), value.isFinite else { return nil }
+        return value
     }
 
     /// The largest cache Rostrum will materialize from a file's own declared
     /// size. A hostile deck can claim any point count in a few bytes.
     private static let limit = 1_000_000
+
+    private static func pointCount(in cache: XML.Element) -> Int {
+        if let declared = cache.firstChild(named: "c:ptCount")?[attribute: "val"].flatMap(Int.init) {
+            return (declared > 0 && declared <= limit) ? declared : 0
+        }
+        var highest: Int?
+        for node in cache.children {
+            guard case .element(let child) = node, child.name == "c:pt",
+                  let index = child[attribute: "idx"].flatMap(Int.init) else { continue }
+            if let current = highest {
+                if index > current { highest = index }
+            } else {
+                highest = index
+            }
+        }
+        guard let highest, highest >= 0, highest < limit else { return 0 }
+        return highest + 1
+    }
 
     /// `c:pt` values by index, sized to `c:ptCount` — or, when that optional
     /// element is absent, to the highest index actually present.
@@ -432,14 +498,20 @@ public final class Chart {
         cache.removeChildren(named: "c:pt")
         let ptCount = cache.getOrAddChild("c:ptCount", beforeAnyOf: ["c:pt", "c:extLst"])
         ptCount[attribute: "val"] = String(count)
+        var newPoints: [XML.Node] = []
+        newPoints.reserveCapacity(count)
         for index in 0..<count {
             guard let text = value(index) else { continue }   // a gap
-            let point = XML.Element("c:pt", attributes: [("idx", String(index))])
-            let v = XML.Element("c:v")
-            v.children = [.text(text)]
-            point.appendElement(v)
-            cache.insertChild(point, beforeAnyOf: ["c:extLst"])
+            let v = XML.Element("c:v", children: [.text(text)])
+            let point = XML.Element("c:pt", attributes: [("idx", String(index))], children: [.element(v)])
+            newPoints.append(.element(point))
         }
+        guard !newPoints.isEmpty else { return }
+        let insertIndex = cache.children.firstIndex {
+            if case .element(let element) = $0 { return element.name == "c:extLst" }
+            return false
+        } ?? cache.children.count
+        cache.children.insert(contentsOf: newPoints, at: insertIndex)
     }
 }
 

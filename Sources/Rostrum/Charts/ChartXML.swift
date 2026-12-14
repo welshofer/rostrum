@@ -127,12 +127,24 @@ enum ChartXML {
         return XML.document(root)
     }
 
-    /// An area group puts its category ticks mid-category; everything else
+    /// An area group puts its category ticks mid-category unless a bar group
+    /// shares that axis (midCat would clip the outer bars); everything else
     /// inherits the consumer default, which Rostrum expresses by omitting the
     /// element exactly as the single-plot path does.
     private static func crossBetween(of data: ComboChartData,
                                      on axis: ChartAxisGroup) -> String? {
-        data.groups.contains { $0.axis == axis && $0.kind == .area } ? "midCat" : nil
+        var hasArea = false
+        for group in data.groups where group.axis == axis {
+            switch group.kind {
+            case .barClustered, .barStacked, .barPercentStacked:
+                return nil
+            case .area:
+                hasArea = true
+            default:
+                break
+            }
+        }
+        return hasArea ? "midCat" : nil
     }
 
     private static func plot(for group: ComboChartData.Group, data: ChartData,
@@ -534,7 +546,7 @@ enum ChartXML {
             // Doughnut rejects dLblPos entirely (only "best fit" applies) and
             // pie accepts only four of the tokens — both handled by the
             // legality table, which grew out of this very repair prompt.
-            el.appendElement(dLbls(d, plot: el.name))
+            el.appendElement(dLbls(d, plot: el.name, text: options.text))
         }
         if kind == .doughnut {
             el.appendElement(V("c:firstSliceAng", "0"))
