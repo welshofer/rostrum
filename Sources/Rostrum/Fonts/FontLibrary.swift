@@ -248,6 +248,23 @@ public final class FontLibrary {
         return byFace[fallbackRegular] != nil ? fallbackRegular : nil
     }
 
+    /// Single-lookup counterpart to `previewFace(for:)` returning the resolved
+    /// `FontMetrics` directly without hashing the winning key twice.
+    func previewMetrics(for face: FontFaceKey) -> FontMetrics? {
+        if let exact = byFace[face] { return exact }
+        if face.bold || face.italic {
+            let regular = FontFaceKey(family: face.family)
+            if let reg = byFace[regular] { return reg }
+        }
+        guard let family = previewFallbackFamily else { return nil }
+        let fallback = FontFaceKey(family: family, bold: face.bold, italic: face.italic)
+        if let fb = byFace[fallback] { return fb }
+        if face.bold || face.italic {
+            return byFace[FontFaceKey(family: family)]
+        }
+        return nil
+    }
+
     /// Original explicit font bytes. Aliases share the same value; consumers
     /// must honor the font's OS/2 embedding restrictions when exporting them.
     public func data(for face: FontFaceKey) -> Data? { sourceData[face] }

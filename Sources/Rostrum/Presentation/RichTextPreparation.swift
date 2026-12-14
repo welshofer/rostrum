@@ -140,24 +140,37 @@ extension RichTextLayout {
                                  defaultSize: Double, scale: Double, slideNumber: Int?) -> Preparation.Paragraph {
         let own = paragraph.firstChild(named: "a:pPr")
         let level = Int(bounded(number(own, "lvl", 0), 0...8))
-        var properties = [own, textBody.firstChild(named: "a:lstStyle")?.firstChild(named: "a:lvl\(level + 1)pPr"),
-                          textBody.firstChild(named: "a:lstStyle")?.firstChild(named: "a:defPPr")].compactMap { $0 }
+        let listStyle = textBody.firstChild(named: "a:lstStyle")
+        let levelName = "a:lvl\(level + 1)pPr"
+        var properties: [XML.Element] = []
+        properties.reserveCapacity(3 + inheritedStyles.count * 2)
+        if let own { properties.append(own) }
+        if let p = listStyle?.firstChild(named: levelName) { properties.append(p) }
+        if let p = listStyle?.firstChild(named: "a:defPPr") { properties.append(p) }
         for style in inheritedStyles {
             if style.name == "a:defRPr" { continue }
-            if let p = style.firstChild(named: "a:lvl\(level + 1)pPr") { properties.append(p) }
+            if let p = style.firstChild(named: levelName) { properties.append(p) }
             if let p = style.firstChild(named: "a:defPPr") { properties.append(p) }
         }
-        func attribute(_ name: String) -> String? { properties.lazy.compactMap { $0[attribute: name] }.first }
-        func child(_ name: String) -> XML.Element? { properties.lazy.compactMap { $0.firstChild(named: name) }.first }
+        func attribute(_ name: String) -> String? {
+            for p in properties { if let v = p[attribute: name] { return v } }
+            return nil
+        }
+        func child(_ name: String) -> XML.Element? {
+            for p in properties { if let c = p.firstChild(named: name) { return c } }
+            return nil
+        }
         func face(_ style: ResolvedTextRun) -> FontMetrics? {
             if let fonts, !fonts.isEmpty, let name = style.fontFamily,
-               let key = fonts.previewFace(for: FontFaceKey(family: name, bold: style.bold, italic: style.italic)) {
-                return fonts.metrics(for: key)
+               let resolved = fonts.previewMetrics(for: FontFaceKey(family: name, bold: style.bold, italic: style.italic)) {
+                return resolved
             }
             return fallbackMetrics
         }
-        let defaults = properties.compactMap { $0.firstChild(named: "a:defRPr") }
-            + inheritedStyles.filter { $0.name == "a:defRPr" }
+        var defaults: [XML.Element] = []
+        defaults.reserveCapacity(properties.count + inheritedStyles.count)
+        for p in properties { if let d = p.firstChild(named: "a:defRPr") { defaults.append(d) } }
+        for style in inheritedStyles where style.name == "a:defRPr" { defaults.append(style) }
         let indent = bounded(attribute("indent").flatMap(Double.init) ?? 0, -1e9...1e9) / Double(EMU.perPoint)
         let left = bounded(attribute("marL").flatMap(Double.init) ?? 0, -1e9...1e9) / Double(EMU.perPoint)
         let right = bounded(attribute("marR").flatMap(Double.init) ?? 0, -1e9...1e9) / Double(EMU.perPoint)
@@ -169,21 +182,32 @@ extension RichTextLayout {
         let declaredSpacing = child("a:lnSpc")
         let fixedSpacing = declaredSpacing?.firstChild(named: "a:spcPts").map { bounded(number($0, "val", 0), 0...1e8) / 100 }
         let percentageSpacing = declaredSpacing?.firstChild(named: "a:spcPct").map { bounded(number($0, "val", 0), 0...1e7) }
-        let hasText = paragraph.childElements.contains { ["a:r", "a:fld"].contains($0.name) && !($0.firstChild(named: "a:t")?.textContent ?? "").isEmpty }
-        let emptyDefaults = hasText ? defaults : [paragraph.firstChild(named: "a:endParaRPr")].compactMap { $0 } + defaults
+        var hasText = false
+        var endParaRPr: XML.Element?
+        for node in paragraph.children {
+            guard case .element(let child) = node else { continue }
+            if !hasText, (child.name == "a:r" || child.name == "a:fld"),
+               !(child.firstChild(named: "a:t")?.textContent ?? "").isEmpty {
+                hasText = true
+            } else if endParaRPr == nil, child.name == "a:endParaRPr" {
+                endParaRPr = child
+            }
+        }
+        let emptyDefaults = hasText ? defaults : (endParaRPr.map { [$0] + defaults } ?? defaults)
         // Without metrics, only the inherited size affects an empty line.
         let baseStyle = fonts?.isEmpty == false || fallbackMetrics != nil
             ? resolve(text: "", properties: emptyDefaults, theme: theme, defaultSize: defaultSize, scale: scale) : nil
         let baseSize = baseStyle?.fontSize ?? bounded(emptyDefaults.lazy.compactMap { $0[attribute: "sz"] }.first.flatMap(Double.init)
             ?? defaultSize * 100, 100...400000) / 100 * scale
-        let children = paragraph.childElements
         var pieces: [Preparation.Piece] = []
-        pieces.reserveCapacity(children.count)
-        for piece in children {
-            guard ["a:r", "a:fld", "a:br"].contains(piece.name) else { continue }
+        pieces.reserveCapacity(paragraph.children.count)
+        for node in paragraph.children {
+            guard case .element(let piece) = node,
+                  piece.name == "a:r" || piece.name == "a:fld" || piece.name == "a:br" else { continue }
             let text = piece.name == "a:br" ? "\n" : (piece.name == "a:fld" && piece[attribute: "type"] == "slidenum" && slideNumber != nil
                 ? String(slideNumber!) : piece.firstChild(named: "a:t")?.textContent ?? "")
-            let style = resolve(text: text, properties: [piece.firstChild(named: "a:rPr")].compactMap { $0 } + defaults,
+            let runProperties = piece.firstChild(named: "a:rPr").map { [$0] + defaults } ?? defaults
+            let style = resolve(text: text, properties: runProperties,
                 theme: theme, defaultSize: defaultSize, scale: scale)
             let metrics = face(style)
             let resolvedText = style.text

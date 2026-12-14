@@ -56,7 +56,7 @@ public struct FontMetrics: Sendable {
     /// (`.otf` — the metrics tables are identical), or a TrueType collection
     /// (`.ttc`, pick a face with `fontIndex`).
     public init(data: Data, fontIndex: Int = 0) throws {
-        try self.init(reader: SFNTReader(bytes: [UInt8](data)), fontIndex: fontIndex)
+        try self.init(reader: SFNTReader(data: data), fontIndex: fontIndex)
     }
 
     /// Parse metrics from a font file on disk.
@@ -68,7 +68,7 @@ public struct FontMetrics: Sendable {
     /// when `data` is a TrueType Collection (`ttcf`), or returns `data` unchanged
     /// for standalone `sfnt` binaries at `fontIndex == 0`.
     static func extractStandaloneSFNT(from data: Data, fontIndex: Int) throws -> Data {
-        let reader = SFNTReader(bytes: [UInt8](data))
+        let reader = SFNTReader(data: data)
         let signature = try reader.u32(0)
         switch signature {
         case 0x0001_0000, 0x4F54_544F, 0x7472_7565:
@@ -176,7 +176,7 @@ public struct FontMetrics: Sendable {
         var headOffsetInOut: Int?
         for (i, entry) in entries.enumerated() {
             let tableOutOffset = out.count
-            out.append(contentsOf: reader.bytes[entry.offset..<(entry.offset + entry.length)])
+            out.append(contentsOf: reader.slice(entry.offset, entry.length))
             let pad = ((entry.length + 3) & ~3) - entry.length
             if pad > 0 {
                 out.append(contentsOf: repeatElement(0, count: pad))
@@ -275,7 +275,7 @@ public struct FontMetrics: Sendable {
         hasOutlines = (tables["glyf"] != nil && tables["loca"] != nil) || tables["CFF "] != nil || tables["CFF2"] != nil
         let layoutTags: Set<String> = ["kern", "GSUB", "GPOS", "GDEF", "fvar"]
         layoutTables = FontLayoutTables(tables: tables.filter { layoutTags.contains($0.key) }
-            .mapValues { Array(reader.bytes[$0.offset..<($0.offset + $0.length)]) })
+            .mapValues { Array(reader.slice($0.offset, $0.length)) })
 
         let head = try require("head", atLeast: 54)
         let upem = try reader.u16(head + 18)
@@ -284,9 +284,11 @@ public struct FontMetrics: Sendable {
         }
         unitsPerEm = upem
         if let os2 = tables["OS/2"], os2.length >= 64 {
+            let os2Version = try reader.u16(os2.offset)
             let selection = try reader.u16(os2.offset + 62)
             isBold = selection & 0x20 != 0
-            isItalic = selection & 0x201 != 0 // italic or oblique
+            // OS/2 fsSelection bit 9 (OBLIQUE) was introduced in OS/2 version 4.
+            isItalic = os2Version >= 4 ? (selection & 0x201 != 0) : (selection & 0x001 != 0)
         } else {
             let style = try reader.u16(head + 44)
             isBold = style & 1 != 0
@@ -373,7 +375,7 @@ public struct FontMetrics: Sendable {
                           let offset = try? reader.u16(record + 10),
                           nameID == 1 || nameID == 16 || nameID == 17,
                           storage + offset + length <= nameEnd else { continue }
-                    let bytes = Array(reader.bytes[(storage + offset)..<(storage + offset + length)])
+                    let bytes = Array(reader.slice(storage + offset, length))
                     let decoded: String?
                     let isUnicode: Bool
                     let isPreferredLanguage: Bool
@@ -464,12 +466,14 @@ public struct FontMetrics: Sendable {
         familyNames = merged
 
         if let os2 = tables["OS/2"], os2.length >= 74 {
+            let os2Version = try reader.u16(os2.offset)
             let fsSelection = try reader.u16(os2.offset + 62)
             typoMetrics = (
                 ascender: try reader.s16(os2.offset + 68),
                 descender: try reader.s16(os2.offset + 70),
                 lineGap: try reader.s16(os2.offset + 72),
-                useTypo: fsSelection & 0x80 != 0)
+                // OS/2 fsSelection bit 7 (USE_TYPO_METRICS) was defined in OS/2 version 4.
+                useTypo: os2Version >= 4 && (fsSelection & 0x80 != 0))
         } else {
             typoMetrics = nil
         }
@@ -553,12 +557,18 @@ public struct FontMetrics: Sendable {
 /// Character → glyph mapping from the best available `cmap` subtable.
 /// Format 12 (full Unicode range) is preferred over format 4 (BMP); Windows
 /// platform subtables are preferred over Macintosh/Unicode duplicates.
-private enum CharacterMap: Sendable {
-    /// Format 4 keeps the raw subtable bytes because the `idRangeOffset`
-    /// mechanism addresses glyph ids relative to the offset array itself.
-    case format4(sub: [UInt8], segCount: Int,
-                 ends: [Int], starts: [Int], deltas: [Int], rangeOffsets: [Int])
-    case format12(groups: [(start: Int, end: Int, glyph: Int)])
+private struct CharacterMap: Sendable {
+    private enum Storage: Sendable {
+        /// Format 4 keeps the raw subtable bytes because the `idRangeOffset`
+        /// mechanism addresses glyph ids relative to the offset array itself.
+        case format4(sub: [UInt8], segCount: Int,
+                     ends: [Int], starts: [Int], deltas: [Int], rangeOffsets: [Int])
+        case format12(groups: [(start: Int, end: Int, glyph: Int)])
+    }
+
+    private let storage: Storage
+    private let isSymbol: Bool
+    private let asciiGlyphs: [Int]
 
     init(reader: SFNTReader, cmapOffset: Int, cmapLength: Int) throws {
         let cmapEnd = cmapOffset + cmapLength
@@ -566,7 +576,7 @@ private enum CharacterMap: Sendable {
         guard 4 + 8 * numTables <= cmapLength else {
             throw RostrumError.fontCorrupt("cmap encoding directory extends past table length")
         }
-        var best: (score: Int, offset: Int, format: Int)?
+        var best: (score: Int, offset: Int, format: Int, isSymbol: Bool)?
         for i in 0..<numTables {
             let record = cmapOffset + 4 + 8 * i
             let platform = try reader.u16(record)
@@ -577,24 +587,29 @@ private enum CharacterMap: Sendable {
             let format = try reader.u16(subOffset)
             guard format == 4 || format == 12 else { continue }
             let score: Int
+            let isSymbol: Bool
             switch (platform, encoding) {
             case (3, 10), (3, 1):
                 score = format == 12 ? 60 : 40
+                isSymbol = false
             case (0, _):
                 score = format == 12 ? 50 : 30
+                isSymbol = false
             case (3, 0):
                 score = format == 12 ? 12 : 10
+                isSymbol = true
             default:
                 continue
             }
             if best == nil || score > best!.score {
-                best = (score, subOffset, format)
+                best = (score, subOffset, format, isSymbol)
             }
         }
         guard let chosen = best else {
             throw RostrumError.fontCorrupt("no usable cmap subtable (need format 4 or 12)")
         }
 
+        let resolvedStorage: Storage
         if chosen.format == 12 {
             guard chosen.offset + 16 <= cmapEnd else {
                 throw RostrumError.fontCorrupt("cmap format 12 header extends past table length")
@@ -618,7 +633,7 @@ private enum CharacterMap: Sendable {
                     end: try reader.u32(base + 4),
                     glyph: try reader.u32(base + 8)))
             }
-            self = .format12(groups: groups)
+            resolvedStorage = .format12(groups: groups)
         } else {
             guard chosen.offset + 14 <= cmapEnd else {
                 throw RostrumError.fontCorrupt("cmap format 4 header extends past table length")
@@ -632,21 +647,47 @@ private enum CharacterMap: Sendable {
                 throw RostrumError.fontCorrupt("cmap format 4 segment arrays exceed subtable length")
             }
             var ends = [Int](), starts = [Int](), deltas = [Int](), rangeOffsets = [Int]()
+            ends.reserveCapacity(segCount)
+            starts.reserveCapacity(segCount)
+            deltas.reserveCapacity(segCount)
+            rangeOffsets.reserveCapacity(segCount)
             for s in 0..<segCount {
                 ends.append(try reader.u16(chosen.offset + 14 + 2 * s))
                 starts.append(try reader.u16(chosen.offset + 16 + 2 * segCount + 2 * s))
                 deltas.append(try reader.u16(chosen.offset + 16 + 4 * segCount + 2 * s))
                 rangeOffsets.append(try reader.u16(chosen.offset + 16 + 6 * segCount + 2 * s))
             }
-            let sub = Array(reader.bytes[chosen.offset..<chosen.offset + length])
-            self = .format4(sub: sub, segCount: segCount,
-                            ends: ends, starts: starts, deltas: deltas, rangeOffsets: rangeOffsets)
+            let sub = Array(reader.slice(chosen.offset, length))
+            resolvedStorage = .format4(sub: sub, segCount: segCount,
+                                       ends: ends, starts: starts, deltas: deltas, rangeOffsets: rangeOffsets)
         }
+        self.storage = resolvedStorage
+        self.isSymbol = chosen.isSymbol
+        var ascii = [Int](repeating: 0, count: 128)
+        for cp in 0..<128 {
+            var g = Self.lookup(cp, in: resolvedStorage)
+            if g == 0 && chosen.isSymbol {
+                g = Self.lookup(cp | 0xF000, in: resolvedStorage)
+            }
+            ascii[cp] = g
+        }
+        self.asciiGlyphs = ascii
     }
 
     /// The glyph id for a Unicode code point; 0 (`.notdef`) when unmapped.
     func glyph(for codePoint: Int) -> Int {
-        switch self {
+        if codePoint >= 0 && codePoint < 128 {
+            return asciiGlyphs[codePoint]
+        }
+        let direct = Self.lookup(codePoint, in: storage)
+        if direct == 0 && isSymbol && codePoint >= 0 && codePoint <= 0xFF {
+            return Self.lookup(codePoint | 0xF000, in: storage)
+        }
+        return direct
+    }
+
+    private static func lookup(_ codePoint: Int, in storage: Storage) -> Int {
+        switch storage {
         case .format12(let groups):
             var lo = 0, hi = groups.count - 1
             while lo <= hi {
@@ -691,8 +732,20 @@ private enum CharacterMap: Sendable {
 /// All reads throw on out-of-bounds rather than trapping: font files given to
 /// the library are untrusted input, exactly like zip containers.
 struct SFNTReader: Sendable {
-    let bytes: [UInt8]
+    let bytes: Data
     var count: Int { bytes.count }
+
+    init(data: Data) {
+        self.bytes = data.startIndex == 0 ? data : Data(data)
+    }
+
+    init(bytes: [UInt8]) {
+        self.bytes = Data(bytes)
+    }
+
+    func slice(_ offset: Int, _ length: Int) -> Data {
+        bytes[offset..<(offset + length)]
+    }
 
     func u8(_ offset: Int) throws -> Int {
         guard offset >= 0, offset < bytes.count else {
@@ -702,7 +755,10 @@ struct SFNTReader: Sendable {
     }
 
     func u16(_ offset: Int) throws -> Int {
-        (try u8(offset)) << 8 | (try u8(offset + 1))
+        guard offset >= 0, offset + 2 <= bytes.count else {
+            throw RostrumError.fontCorrupt("read past end of file at offset \(offset)")
+        }
+        return Int(bytes[offset]) << 8 | Int(bytes[offset + 1])
     }
 
     /// Signed 16-bit (two's complement).
@@ -712,12 +768,24 @@ struct SFNTReader: Sendable {
     }
 
     func u32(_ offset: Int) throws -> Int {
-        (try u16(offset)) << 16 | (try u16(offset + 2))
+        guard offset >= 0, offset + 4 <= bytes.count else {
+            throw RostrumError.fontCorrupt("read past end of file at offset \(offset)")
+        }
+        return Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16
+            | Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3])
     }
 
     /// A 4-byte table tag as ASCII.
     func tag(_ offset: Int) throws -> String {
-        let scalars = try (0..<4).map { Unicode.Scalar(UInt8(try u8(offset + $0))) }
-        return String(String.UnicodeScalarView(scalars))
+        guard offset >= 0, offset + 4 <= bytes.count else {
+            throw RostrumError.fontCorrupt("read past end of file at offset \(offset)")
+        }
+        var view = String.UnicodeScalarView()
+        view.reserveCapacity(4)
+        view.append(Unicode.Scalar(bytes[offset]))
+        view.append(Unicode.Scalar(bytes[offset + 1]))
+        view.append(Unicode.Scalar(bytes[offset + 2]))
+        view.append(Unicode.Scalar(bytes[offset + 3]))
+        return String(view)
     }
 }
