@@ -75,14 +75,21 @@ public struct DeckValidator: Sendable {
                 if (2...SlideCapacity.bands).contains(cells.count) {
                     warnings.append("slide \"\(s.id)\": \(cells.count) quadrants is not a 2x2 — laid out as bands")
                     s.body?.items = cells.map { "\($0.heading) — \($0.detail)" }
+                    s.body?.quadrants = nil
+                    s.body?.xAxis = nil
+                    s.body?.yAxis = nil
                     s.layout = "bands"
                 } else if !(s.body?.bullets ?? []).isEmpty {
                     warnings.append("slide \"\(s.id)\": quadrant without four cells downgraded to bullets")
+                    s.body?.quadrants = nil
+                    s.body?.xAxis = nil
+                    s.body?.yAxis = nil
                     s.layout = "bullets"
                 }
             case .timeline where (s.body?.milestones ?? []).isEmpty:
                 if !(s.body?.bullets ?? []).isEmpty {
                     warnings.append("slide \"\(s.id)\": timeline without milestones downgraded to bullets")
+                    s.body?.milestones = nil
                     s.layout = "bullets"
                 }
             case .table where (s.body?.table?.rows ?? []).isEmpty:
@@ -90,6 +97,7 @@ public struct DeckValidator: Sendable {
                    table.additionalHeaders != nil || table.merges != nil || table.textDirections != nil { break }
                 if !(s.body?.bullets ?? []).isEmpty {
                     warnings.append("slide \"\(s.id)\": table without rows downgraded to bullets")
+                    s.body?.table = nil
                     s.layout = "bullets"
                 }
             default:
@@ -176,6 +184,12 @@ public struct DeckValidator: Sendable {
                                 + "\(indices.count) times in \(out.count) slides — "
                                 + "this one laid out as bullets")
                 out[index].body?.bullets = bullets
+                out[index].body?.diagram = nil
+                out[index].body?.items = nil
+                out[index].body?.quadrants = nil
+                out[index].body?.xAxis = nil
+                out[index].body?.yAxis = nil
+                out[index].body?.milestones = nil
                 out[index].layout = "bullets"
             }
         }

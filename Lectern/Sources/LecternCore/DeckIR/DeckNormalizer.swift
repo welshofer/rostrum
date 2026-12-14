@@ -166,10 +166,21 @@ public struct DeckNormalizer: Sendable {
     /// A `bands` slide → a process `diagram` carrying the same labeled items.
     private func bandsToDiagram(_ slide: IRSlide) -> IRSlide {
         let declared = slide.body?.items ?? []
-        let items = declared.isEmpty ? (slide.body?.bullets ?? []).map(\.text) : declared
+        let items: [String]
+        if !declared.isEmpty {
+            items = declared
+        } else {
+            items = (slide.body?.bullets ?? []).map { bullet in
+                let parts = ([bullet.text] + (bullet.subBullets ?? []))
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                return parts.isEmpty ? bullet.text : parts.joined(separator: " — ")
+            }
+        }
         var body = slide.body ?? Body()
         body.diagram = IRDiagram(kind: "process", items: items)
         body.items = nil
+        body.bullets = nil
         var s = slide
         s.layout = "diagram"
         s.body = body

@@ -184,8 +184,8 @@ public actor DeckGenerator {
         try Task.checkCancellation()
         guard let imageProvider else { return ([:], []) }
         if let template {
-            let source = try? Presentation.fromTemplate(data: template.data, limits: PowerPointTemplate.readLimits)
-            let supportsPictures = source?.allLayouts.contains { layout in
+            let source = try? Presentation(data: template.data, validation: .onAccess, limits: PowerPointTemplate.readLimits)
+            let supportsPictures = (source?.documentKind == .template ? source : nil)?.allLayouts.contains { layout in
                 (template.selectedMasterID == nil || layout.master?.part.uri.value == template.selectedMasterID)
                     && layout.placeholders.contains { $0.type == "pic" }
             } ?? false

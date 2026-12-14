@@ -46,12 +46,51 @@ public struct StyleCatalog: Sendable {
         var styles: [Style] = []
         let entries = (try? fm.contentsOfDirectory(
             at: root,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         )) ?? []
-        for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard !entry.lastPathComponent.hasPrefix(".") else { continue }
-            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+        let sorted = entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+        var candidates: [(url: URL, isDir: Bool)] = []
+        candidates.reserveCapacity(sorted.count)
+        var rootFiles: [String: URL] = [:]
+        rootFiles.reserveCapacity(sorted.count)
+        #if canImport(Darwin)
+        let caseInsensitiveRoot = (try? root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?.volumeSupportsCaseSensitiveNames != true
+        var rootFilesLower: [String: URL] = [:]
+        if caseInsensitiveRoot { rootFilesLower.reserveCapacity(sorted.count) }
+        #endif
+        for entry in sorted {
+            let name = entry.lastPathComponent
+            guard !name.hasPrefix(".") else { continue }
+            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let isDir = values?.isDirectory ?? false
+            candidates.append((entry, isDir))
+            guard !isDir else { continue }
+            if values?.isSymbolicLink == true {
+                var targetIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: entry.path, isDirectory: &targetIsDir), !targetIsDir.boolValue else {
+                    continue
+                }
+            }
+            rootFiles[name] = entry
+            #if canImport(Darwin)
+            if caseInsensitiveRoot {
+                let lower = name.lowercased()
+                if rootFilesLower[lower] == nil { rootFilesLower[lower] = entry }
+            }
+            #endif
+        }
+        func rootThumbnail(named base: String) -> URL? {
+            for ext in ["jpg", "jpeg", "png", "webp"] {
+                let filename = "\(base).\(ext)"
+                if let url = rootFiles[filename] { return url }
+                #if canImport(Darwin)
+                if caseInsensitiveRoot, let url = rootFilesLower[filename.lowercased()] { return url }
+                #endif
+            }
+            return nil
+        }
+        for (entry, isDir) in candidates {
             if isDir {
                 let design = entry.appendingPathComponent("design.md")
                 guard fm.fileExists(atPath: design.path) else { continue }
@@ -61,7 +100,7 @@ public struct StyleCatalog: Sendable {
                       entry.lastPathComponent.lowercased() != "readme.md" {
                 let slug = entry.deletingPathExtension().lastPathComponent
                 styles.append(parse(slug: slug, designURL: entry,
-                                    thumbnail: thumbnail(in: root, named: slug)))
+                                    thumbnail: rootThumbnail(named: slug)))
             }
         }
         return styles
@@ -71,122 +110,169 @@ public struct StyleCatalog: Sendable {
         let fm = FileManager.default
         for ext in ["jpg", "jpeg", "png", "webp"] {
             let url = dir.appendingPathComponent("\(base).\(ext)")
-            if fm.fileExists(atPath: url.path) { return url }
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue { return url }
         }
         return nil
     }
 
     // MARK: - design.md header parsing
 
+    private static let fieldTrimSet = CharacterSet(charactersIn: " *`\t")
+    private static let quoteTrimSet = CharacterSet(charactersIn: " \"'")
+    private static let frontTrimSet = CharacterSet(charactersIn: "\"'")
+    private static let bracketTrimSet = CharacterSet(charactersIn: "[]")
+
+    private static func splitLines(_ raw: String) -> [Substring] {
+        var lines: [Substring] = []
+        let scalars = raw.unicodeScalars
+        var start = scalars.startIndex
+        var i = start
+        while i < scalars.endIndex {
+            let v = scalars[i].value
+            if v == 13 || v == 10 {
+                lines.append(raw[start..<i])
+                let next = scalars.index(after: i)
+                if v == 13 && next < scalars.endIndex && scalars[next].value == 10 {
+                    i = scalars.index(after: next)
+                } else {
+                    i = next
+                }
+                start = i
+            } else {
+                i = scalars.index(after: i)
+            }
+        }
+        lines.append(raw[start..<scalars.endIndex])
+        return lines
+    }
+
     private func parse(slug: String, designURL: URL, thumbnail: URL?) -> Style {
         let rawText = (try? String(contentsOf: designURL, encoding: .utf8)) ?? ""
-        let text = rawText
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = Self.splitLines(rawText)
+
         // YAML frontmatter overrides name and tags when present, while keeping
         // the body's vibe, category, theme, palette swatches, and display font.
-        let front = frontmatter(text)
-        let body = front?.body ?? text
-        let name = front?.name ?? firstHeading(body) ?? titleCase(slug)
-        let vibe = field("Vibe", in: body)
-        let category = field("Category", in: body)
-        let theme = StyleTheme(rawValue: (field("Theme", in: body) ?? "").lowercased()) ?? .unknown
+        var frontName: String?
+        var frontTags: [String]?
+        var bodyStart = 0
+        if let first = lines.first, first.trimmingCharacters(in: .whitespaces) == "---" {
+            var candidateName: String?
+            var candidateTags: [String]?
+            for index in 1..<lines.count {
+                let line = lines[index]
+                if line.trimmingCharacters(in: .whitespaces) == "---" {
+                    frontName = candidateName
+                    frontTags = candidateTags
+                    bodyStart = index + 1
+                    break
+                }
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                if key == "name" {
+                    let trimmed = value.trimmingCharacters(in: Self.frontTrimSet)
+                    if !trimmed.isEmpty { candidateName = trimmed }
+                } else if key == "tags" {
+                    candidateTags = value.trimmingCharacters(in: Self.bracketTrimSet)
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: Self.quoteTrimSet) }
+                        .filter { !$0.isEmpty }
+                }
+            }
+        }
+
+        var heading: String?
+        var vibe: String?
+        var category: String?
+        var themeRaw: String?
+        var sawVibe = false
+        var sawCategory = false
+        var sawTheme = false
+        var swatches: [String] = []
+        var paletteState = 0 // 0 = before, 1 = inside, 2 = closed
+        var font: String?
+        var sawFont = false
+
+        func scanSwatches(in slice: Substring) {
+            guard swatches.count < 6 else { return }
+            var scan = slice
+            while swatches.count < 6, let hash = scan.firstIndex(of: "#") {
+                let rest = scan[scan.index(after: hash)...]
+                let hex = rest.prefix { $0.isHexDigit }
+                if hex.count == 6 || hex.count == 3 || hex.count == 8 {
+                    let value = "#" + hex.lowercased()
+                    if !swatches.contains(value) { swatches.append(value) }
+                }
+                scan = rest
+            }
+        }
+
+        for line in lines[bodyStart...] {
+            if paletteState == 1 {
+                if line.hasPrefix("## ") {
+                    paletteState = 2
+                } else {
+                    scanSwatches(in: line)
+                }
+            } else if paletteState == 0,
+                      let r = line.range(of: "## Color palette", options: .caseInsensitive) {
+                paletteState = 1
+                scanSwatches(in: line[r.upperBound...])
+            }
+
+            if !sawFont, let r = line.range(of: "Families:", options: .caseInsensitive) {
+                sawFont = true
+                font = parseDisplayFont(line[r.upperBound...])
+            }
+
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            if heading == nil, trimmed.hasPrefix("# ") {
+                heading = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            if !sawVibe, let r = trimmed.range(of: "**Vibe:**", options: .caseInsensitive) {
+                sawVibe = true
+                let v = trimmed[r.upperBound...].trimmingCharacters(in: Self.fieldTrimSet)
+                if !v.isEmpty { vibe = v }
+            }
+            if !sawCategory, let r = trimmed.range(of: "**Category:**", options: .caseInsensitive) {
+                sawCategory = true
+                let c = trimmed[r.upperBound...].trimmingCharacters(in: Self.fieldTrimSet)
+                if !c.isEmpty { category = c }
+            }
+            if !sawTheme, let r = trimmed.range(of: "**Theme:**", options: .caseInsensitive) {
+                sawTheme = true
+                let t = trimmed[r.upperBound...].trimmingCharacters(in: Self.fieldTrimSet)
+                if !t.isEmpty { themeRaw = t }
+            }
+        }
+
+        let name = frontName ?? heading ?? titleCase(slug)
+        let theme = StyleTheme(rawValue: (themeRaw ?? "").lowercased()) ?? .unknown
         // Theme rides along in tags so light/dark are one chip-tap (or text
         // search) away, same as category and vibe.
         let bodyTags = [category, vibe, theme == .unknown ? nil : theme.rawValue]
             .compactMap { $0?.lowercased() }
-        let tags = front?.tags ?? bodyTags
+        let tags = frontTags ?? bodyTags
         return Style(slug: slug, name: name, vibe: vibe, category: category, theme: theme,
-                     tags: tags, swatches: palette(body), displayFont: displayFont(body),
+                     tags: tags, swatches: swatches, displayFont: font,
                      thumbnailURL: thumbnail, designURL: designURL)
-    }
-
-    /// First `# Heading`.
-    private func firstHeading(_ text: String) -> String? {
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("# ") { return String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
-        }
-        return nil
-    }
-
-    /// A `**Key:** value` header field.
-    private func field(_ key: String, in text: String) -> String? {
-        let needle = "**\(key):**"
-        for line in text.split(separator: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if let r = t.range(of: needle, options: .caseInsensitive) {
-                let value = t[r.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " *`\t"))
-                return value.isEmpty ? nil : value
-            }
-        }
-        return nil
-    }
-
-    /// Hex colors under `## Color palette` (capped so a card stays legible).
-    private func palette(_ text: String) -> [String] {
-        guard let start = text.range(of: "## Color palette", options: .caseInsensitive) else { return [] }
-        let after = text[start.upperBound...]
-        let section = after.range(of: "\n## ").map { String(after[..<$0.lowerBound]) } ?? String(after)
-        var hexes: [String] = []
-        var scan = Substring(section)
-        while let hash = scan.firstIndex(of: "#") {
-            let rest = scan[scan.index(after: hash)...]
-            let hex = rest.prefix { $0.isHexDigit }
-            if hex.count == 6 || hex.count == 3 || hex.count == 8 {
-                let value = "#" + hex.lowercased()
-                if !hexes.contains(value) { hexes.append(value) }
-            }
-            scan = rest
-        }
-        return Array(hexes.prefix(6))
     }
 
     /// The first font family, unwrapping quoted CSS stacks like
     /// `"'CursorGothic', sans-serif"` → `CursorGothic`.
-    private func displayFont(_ text: String) -> String? {
-        guard let r = text.range(of: "Families:", options: .caseInsensitive) else { return nil }
-        var body = Substring(text[r.upperBound...])
+    private func parseDisplayFont(_ rawBody: Substring) -> String? {
+        var body = rawBody
         if let dot = body.range(of: ". Weights", options: .caseInsensitive) { body = body[..<dot.lowerBound] }
         var s = body.trimmingCharacters(in: .whitespaces)
         // Peel any wrapping quote characters, then take the first family token.
         while let q = s.first, q == "\"" || q == "'" { s = String(s.dropFirst()) }
-        if let i = s.firstIndex(where: { $0 == "," || $0 == "\"" || $0 == "'" || $0 == "." || $0 == "\n" }) {
+        if let i = s.firstIndex(where: { $0 == "," || $0 == "\"" || $0 == "'" || $0 == "." }) {
             s = String(s[..<i])
         }
-        let name = s.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+        let name = s.trimmingCharacters(in: Self.quoteTrimSet)
         return name.isEmpty ? nil : name
-    }
-
-    private func frontmatter(_ text: String) -> (name: String?, tags: [String]?, body: String)? {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        guard let first = lines.first,
-              first.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
-        var name: String?
-        var tags: [String]?
-        var closingIndex: Int?
-        for index in 1..<lines.count {
-            let line = lines[index]
-            if line.trimmingCharacters(in: .whitespaces) == "---" {
-                closingIndex = index
-                break
-            }
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if key == "name" {
-                let trimmed = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                if !trimmed.isEmpty { name = trimmed }
-            }
-            if key == "tags" {
-                tags = value.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-                    .split(separator: ",").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }
-                    .filter { !$0.isEmpty }
-            }
-        }
-        guard let closingIndex else { return nil }
-        let body = lines[(closingIndex + 1)...].joined(separator: "\n")
-        return (name, tags, body)
     }
 
     private func titleCase(_ slug: String) -> String {

@@ -333,25 +333,44 @@ public actor DeckCardIndex {
         return candidate == memberName ? nil : candidate
     }
 
+    private static func asciiLowercased(_ value: String) -> String {
+        guard value.utf8.contains(where: { $0 >= 65 && $0 <= 90 }) else { return value }
+        return String(decoding: value.utf8.map { ($0 >= 65 && $0 <= 90) ? ($0 + 32) : $0 }, as: UTF8.self)
+    }
+
     /// Resolve the presentation part via package `_rels/.rels` first (ECMA-376
     /// Part 2), falling back to `ppt/presentation.xml` or a suffix scan when
     /// package relationships are absent.
     static func presentationPartName(in zip: ZipReader) -> String? {
-        if let relsData = try? zip.data(forEntry: PackURI.packageRels.memberName),
+        var cachedEntryNames: [String]?
+        func entryNames() -> [String] {
+            if let cachedEntryNames { return cachedEntryNames }
+            let names = zip.entryNames
+            cachedEntryNames = names
+            return names
+        }
+        func matchingEntry(_ candidate: String) -> String? {
+            if zip.contains(candidate) { return candidate }
+            let lower = Self.asciiLowercased(candidate)
+            return entryNames().first { Self.asciiLowercased($0) == lower }
+        }
+        if let relsEntry = matchingEntry(PackURI.packageRels.memberName),
+           let relsData = try? zip.data(forEntry: relsEntry),
            let rels = try? Relationships.parse(relsData),
            let rel = rels.first(ofType: RelType.officeDocument, includeExternal: false)
                ?? rels.first(ofType: strictOfficeDocumentRelType, includeExternal: false),
            !rel.isExternal {
             let resolved = PackURI.resolve(target: rel.target, relativeTo: "/")
-            if zip.contains(resolved.memberName) { return resolved.memberName }
+            if let match = matchingEntry(resolved.memberName) { return match }
             if let decoded = Self.percentDecodedMemberName(resolved.memberName),
-               zip.contains(decoded) {
-                return decoded
+               let match = matchingEntry(decoded) {
+                return match
             }
         }
-        if zip.contains("ppt/presentation.xml") { return "ppt/presentation.xml" }
-        return zip.entryNames.first {
-            $0.hasSuffix("/presentation.xml") || $0 == "presentation.xml"
+        if let match = matchingEntry("ppt/presentation.xml") { return match }
+        return entryNames().first {
+            let lower = Self.asciiLowercased($0)
+            return lower.hasSuffix("/presentation.xml") || lower == "presentation.xml"
         }
     }
 
