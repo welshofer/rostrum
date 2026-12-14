@@ -42,33 +42,82 @@ public struct TemplateTableContent: Sendable {
 
     var measuresColumns: Bool { if case .measured = columnSizing { return true }; return false }
 
-    func widths(for width: EMU) throws -> [EMU] {
+    struct ValidatedWeights {
+        let columnCount: Int
+        let weights: [Double]
+        let total: Double
+    }
+
+    func validatedWeights() throws -> ValidatedWeights {
         let count = try validate()
         let weights: [Double]
+        let total: Double
         if let columnWeights {
-            guard columnWeights.count == count, columnWeights.allSatisfy({ $0.isFinite && $0 > 0 }),
-                  columnWeights.reduce(0, +).isFinite else {
+            guard columnWeights.count == count, columnWeights.allSatisfy({ $0.isFinite && $0 > 0 }) else {
+                throw LayoutError.cannotFit("Table column weights must be finite, positive and match the grid.")
+            }
+            let sum = columnWeights.reduce(0, +)
+            guard sum.isFinite else {
                 throw LayoutError.cannotFit("Table column weights must be finite, positive and match the grid.")
             }
             weights = columnWeights
+            total = sum
         } else {
-            let lengths = (0..<count).map { column in
-                sqrt(Double(max(4, min(160, rows.map { $0[column].count }.max() ?? 4))))
+            // Single row-major pass bounded at 160 characters per column.
+            var maxCounts = Array(repeating: 4, count: count)
+            for row in rows {
+                for column in 0..<count where maxCounts[column] < 160 {
+                    let cell = row[column]
+                    if cell.utf8.count <= maxCounts[column] { continue }
+                    var chars = 0
+                    for _ in cell {
+                        chars += 1
+                        if chars == 160 { break }
+                    }
+                    if chars > maxCounts[column] { maxCounts[column] = chars }
+                }
             }
-            let total = lengths.reduce(0, +)
-            weights = lengths.map { 0.5 / Double(count) + 0.5 * $0 / total }
+            var lengths = [Double](repeating: 0, count: count)
+            var lengthTotal = 0.0
+            for column in 0..<count {
+                let length = sqrt(Double(maxCounts[column]))
+                lengths[column] = length
+                lengthTotal += length
+            }
+            let halfEqual = 0.5 / Double(count)
+            var computed = [Double](repeating: 0, count: count)
+            var sum = 0.0
+            for column in 0..<count {
+                let weight = halfEqual + 0.5 * lengths[column] / lengthTotal
+                computed[column] = weight
+                sum += weight
+            }
+            weights = computed
+            total = sum
         }
+        return ValidatedWeights(columnCount: count, weights: weights, total: total)
+    }
+
+    func widths(for width: EMU) throws -> [EMU] {
+        try widths(for: width, precomputed: try validatedWeights())
+    }
+
+    func widths(for width: EMU, precomputed: ValidatedWeights) throws -> [EMU] {
+        let count = precomputed.columnCount
         guard width.rawValue >= count else {
             throw LayoutError.cannotFit("Table width is too narrow for \(count) columns.")
         }
-        let total = weights.reduce(0, +)
+        let weights = precomputed.weights
+        let total = precomputed.total
         // Reserve 1 EMU per column so extreme positive weights never round a column
         // to zero, then distribute the remaining EMUs with cumulative rounding so
         // the exact requested width is preserved.
         let distributable = width.rawValue - count
         var offset = 0, cumulative = 0.0
-        return weights.enumerated().map { index, weight in
-            cumulative += weight
+        var result: [EMU] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            cumulative += weights[index]
             let end: Int
             if index == count - 1 || distributable == 0 {
                 end = distributable
@@ -81,9 +130,10 @@ public struct TemplateTableContent: Sendable {
                     end = min(distributable, max(offset, Int(scaled)))
                 }
             }
-            defer { offset = end }
-            return EMU(1 + (end - offset))
+            result.append(EMU(1 + (end - offset)))
+            offset = end
         }
+        return result
     }
 
     private func validate() throws -> Int {
@@ -100,7 +150,9 @@ public struct TemplateTableContent: Sendable {
                   directed.insert(cell.row * count + cell.column).inserted else {
                 throw LayoutError.cannotFit("Cell text directions must have unique coordinates inside the table grid.")
             }
-            guard [.horizontal, .vertical, .vertical270].contains(cell.direction) else {
+            switch cell.direction {
+            case .horizontal, .vertical, .vertical270: break
+            default:
                 throw LayoutError.cannotFit("Measured tables support only horizontal and 90°/270° cell text.")
             }
         }
@@ -158,23 +210,39 @@ public struct TemplateTableContent: Sendable {
         }
     }
 
-    func planned(in presentation: Presentation, width: EMU, font: String, size: Double,
-                 theme: Theme, pagination: Bool = false, availableHeight: EMU? = nil,
-                 fixedColumnWidths: [EMU]? = nil) throws -> TableLayoutPlan {
-        guard size.isFinite, (1...4000).contains(size) else { throw LayoutError.cannotFit("Invalid table font size.") }
-        // Validate content even when fresh composition uses the accepted widths.
-        let widths: [EMU]
-        if let fixedColumnWidths { _ = try validate(); widths = fixedColumnWidths }
-        else { widths = try self.widths(for: width) }
+    func makePrototype(in presentation: Presentation, width: EMU, font: String, size: Double) throws -> Table {
         let prototype = try Table.layoutPrototype(contents: rows, width: width, font: font, size: size, package: presentation.package)
         try prototype.merge(merges)
         try applyTextDirections(to: prototype)
+        return prototype
+    }
+
+    func planned(in presentation: Presentation, width: EMU, font: String, size: Double,
+                 theme: Theme, pagination: Bool = false, availableHeight: EMU? = nil,
+                 fixedColumnWidths: [EMU]? = nil,
+                 precomputedWeights: ValidatedWeights? = nil,
+                 prototype: Table? = nil) throws -> TableLayoutPlan {
+        guard size.isFinite, (1...4000).contains(size) else { throw LayoutError.cannotFit("Invalid table font size.") }
+        // Validate content even when fresh composition uses the accepted widths.
+        let widths: [EMU]
+        if let fixedColumnWidths {
+            let expectedCount = try precomputedWeights?.columnCount ?? validate()
+            guard fixedColumnWidths.count == expectedCount else {
+                throw LayoutError.cannotFit("Table column widths must match the grid.")
+            }
+            widths = fixedColumnWidths
+        } else if let precomputedWeights {
+            widths = try self.widths(for: width, precomputed: precomputedWeights)
+        } else {
+            widths = try self.widths(for: width)
+        }
+        let tablePrototype = try prototype ?? makePrototype(in: presentation, width: width, font: font, size: size)
         if fixedColumnWidths == nil, case .measured(let constraints) = columnSizing {
-            return try TableColumnOptimizer(presentation: presentation, table: prototype, theme: theme,
+            return try TableColumnOptimizer(presentation: presentation, table: tablePrototype, theme: theme,
                 pagination: pagination, availableHeight: availableHeight,
                 headerRowCount: headerRowCount).plan(initial: widths, constraints: constraints)
         }
-        return try TableLayoutEngine(presentation: presentation).plan(prototype, columnWidths: widths,
+        return try TableLayoutEngine(presentation: presentation).plan(tablePrototype, columnWidths: widths,
             minimumRowHeight: .points(30), theme: theme, pagination: pagination)
     }
 
