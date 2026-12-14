@@ -2,15 +2,27 @@ import Foundation
 
 public extension Table {
     func columnWidth(_ column: Int) throws -> EMU {
-        let grid = TableGridSnapshot(tbl)
-        guard grid.columns.indices.contains(column) else { throw RostrumError.packageInvalid("table column out of range") }
-        return EMU(grid.columns[column].coordinate("w") ?? 0)
+        if column >= 0, let grid = tbl.firstChild(named: "a:tblGrid") {
+            var remaining = column
+            for node in grid.children {
+                guard case .element(let col) = node, col.name == "a:gridCol" else { continue }
+                if remaining == 0 { return EMU(col.coordinate("w") ?? 0) }
+                remaining -= 1
+            }
+        }
+        throw RostrumError.packageInvalid("table column out of range")
     }
 
     func rowHeight(_ row: Int) throws -> EMU {
-        let grid = TableGridSnapshot(tbl)
-        guard grid.rows.indices.contains(row) else { throw RostrumError.packageInvalid("table row out of range") }
-        return EMU(grid.rows[row].coordinate("h") ?? 0)
+        if row >= 0 {
+            var remaining = row
+            for node in tbl.children {
+                guard case .element(let candidate) = node, candidate.name == "a:tr" else { continue }
+                if remaining == 0 { return EMU(candidate.coordinate("h") ?? 0) }
+                remaining -= 1
+            }
+        }
+        throw RostrumError.packageInvalid("table row out of range")
     }
 
     /// All merges in document order. Invalid foreign topology throws without

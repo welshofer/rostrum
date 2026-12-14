@@ -150,8 +150,11 @@ public struct TableStyleResolver {
         }
         private func referenceFill(_ style: XML.Element) -> Selection? {
             guard let reference = style.firstChild(named: "a:fillRef"),
-                  let index = reference[attribute: "idx"].flatMap(Int.init),
-                  let selected = OutlineImageFills.themeSelection(index: index, theme: resolver.theme) else { return nil }
+                  let index = reference[attribute: "idx"].flatMap(Int.init) else { return nil }
+            if index == 0 || index == 1000 {
+                return Selection(fill: nil, owner: resolver.theme.part)
+            }
+            guard let selected = OutlineImageFills.themeSelection(index: index, theme: resolver.theme) else { return nil }
             return Selection(fill: selected.element, owner: resolver.theme.part, namespaces: selected.namespaces)
         }
     }
@@ -233,11 +236,11 @@ public struct TableStyleResolver {
         if lastC && column == lastColumn { regions.append("lastCol") }
         if firstC && column == 0 { regions.append("firstCol") }
         if lastR && row == lastRow { regions.append("lastRow") }
-        if firstR && row == 0 { regions.append("firstRow") }
-        if firstR && firstC && row == 0 && column == 0 { regions.append("nwCell") }
-        if firstR && lastC && row == 0 && column == lastColumn { regions.append("neCell") }
-        if lastR && firstC && row == lastRow && column == 0 { regions.append("swCell") }
         if lastR && lastC && row == lastRow && column == lastColumn { regions.append("seCell") }
+        if lastR && firstC && row == lastRow && column == 0 { regions.append("swCell") }
+        if firstR && row == 0 { regions.append("firstRow") }
+        if firstR && lastC && row == 0 && column == lastColumn { regions.append("neCell") }
+        if firstR && firstC && row == 0 && column == 0 { regions.append("nwCell") }
         return regions
     }
 
@@ -273,7 +276,8 @@ public struct TableStyleResolver {
             pending.append(contentsOf: node.childElements.reversed())
             for (name, list) in [("a:fillRef", "a:fillStyleLst"), ("a:lnRef", "a:lnStyleLst"), ("a:effectRef", "a:effectStyleLst")] {
                 guard let reference = node.firstChild(named: name),
-                      let index = reference[attribute: "idx"].flatMap(Int.init), index > 0 else { continue }
+                      let index = reference[attribute: "idx"].flatMap(Int.init), index > 0,
+                      !(name == "a:fillRef" && index == 1000) else { continue }
                 let actualList = name == "a:fillRef" && index >= 1001 ? "a:bgFillStyleLst" : list
                 let offset = actualList == "a:bgFillStyleLst" ? index - 1001 : index - 1
                 guard let definitions = scheme.firstChild(named: actualList)?.childElements,
@@ -290,7 +294,9 @@ public struct TableStyleResolver {
 
     func effective(row: Int, column: Int) -> Effective {
         let base = styleProperties(row: row, column: column)
-        return applyingCell(row: row, column: column, to: base)
+        let direct = (grid.cells.indices.contains(row) && grid.cells[row].indices.contains(column))
+            ? grid.cells[row][column].firstChild(named: "a:tcPr") : nil
+        return applyingCell(direct: direct, to: base)
     }
 
     private func styleProperties(row: Int, column: Int) -> Effective {
@@ -308,8 +314,12 @@ public struct TableStyleResolver {
             case "lastCol": 3
             case "firstCol": 4
             case "lastRow": 5
-            case "firstRow": 6
-            default: 7
+            case "seCell": 6
+            case "swCell": 7
+            case "firstRow": 8
+            case "neCell": 9
+            case "nwCell": 10
+            default: 10
             }
         }
         func contains(_ name: String, row: Int, column: Int) -> Bool {
@@ -390,17 +400,33 @@ public struct TableStyleResolver {
         return Effective(properties: properties, text: text, fillOwner: fillOwner)
     }
 
-    private func applyingCell(row: Int, column: Int, to base: Effective, resolvedBase: Bool = false) -> Effective {
+    private static let fillChoiceNameSet = Set(Fill.choiceNames)
+
+    private static func hasChildElement(_ element: XML.Element) -> Bool {
+        for child in element.children {
+            if case .element = child { return true }
+        }
+        return false
+    }
+
+    private static func removeFillChildren(from element: XML.Element) {
+        element.children.removeAll {
+            if case .element(let child) = $0 { return fillChoiceNameSet.contains(child.name) }
+            return false
+        }
+    }
+
+    private func applyingCell(direct: XML.Element?, to base: Effective, resolvedBase: Bool = false) -> Effective {
         let properties = base.properties, text = base.text
         var fillOwner = base.fillOwner
-        if grid.cells.indices.contains(row), grid.cells[row].indices.contains(column),
-           let direct = grid.cells[row][column].firstChild(named: "a:tcPr") {
+        if let direct {
             for attribute in direct.attributes { properties[attribute: attribute.name] = attribute.value }
-            for child in direct.childElements {
+            for node in direct.children {
+                guard case .element(let child) = node else { continue }
                 let copy = child.deepCopy()
                 if resolvedBase { resolveColors(in: copy) }
-                if Fill.choiceNames.contains(child.name) {
-                    for name in Fill.choiceNames { properties.removeChildren(named: name) }
+                if Self.fillChoiceNameSet.contains(child.name) {
+                    Self.removeFillChildren(from: properties)
                     properties.appendElement(copy); fillOwner = table.part
                 } else {
                     properties.removeChildren(named: child.name); properties.appendElement(copy)
@@ -516,10 +542,10 @@ public struct TableStyleResolver {
                 }
             }
             if let direct = resolver.grid.cells[row][column].firstChild(named: "a:tcPr"),
-               !direct.attributes.isEmpty || !direct.childElements.isEmpty {
+               !direct.attributes.isEmpty || TableStyleResolver.hasChildElement(direct) {
                 // Overlay only replaces root attributes/children. Resolve copied
                 // direct children separately; cached descendants stay read-only.
-                return resolver.applyingCell(row: row, column: column,
+                return resolver.applyingCell(direct: direct,
                     to: Effective(properties: XML.Element(base.properties.name,
                         attributes: base.properties.attributes, children: base.properties.children),
                         text: base.text, fillOwner: base.fillOwner), resolvedBase: true)
@@ -549,7 +575,7 @@ public struct TableStyleResolver {
     }
 
     private func setFill(_ fill: XML.Element, on properties: XML.Element) {
-        for name in Fill.choiceNames { properties.removeChildren(named: name) }
+        Self.removeFillChildren(from: properties)
         properties.appendElement(fill.deepCopy())
     }
 
@@ -580,7 +606,9 @@ public struct TableStyleResolver {
 
     private func referenceFill(_ style: XML.Element) -> XML.Element? {
         guard let reference = style.firstChild(named: "a:fillRef"),
-              let index = reference[attribute: "idx"].flatMap(Int.init), index > 0,
+              let index = reference[attribute: "idx"].flatMap(Int.init) else { return nil }
+        if index == 0 || index == 1000 { return XML.Element("a:noFill") }
+        guard index > 0,
               let scheme = try? theme.part.dom().firstChild(named: "a:themeElements")?.firstChild(named: "a:fmtScheme") else { return nil }
         let fills = scheme.firstChild(named: index >= 1001 ? "a:bgFillStyleLst" : "a:fillStyleLst")?.childElements ?? []
         let offset = index >= 1001 ? index - 1001 : index - 1
@@ -591,7 +619,11 @@ public struct TableStyleResolver {
 
     private func referenceLine(_ wrapper: XML.Element) -> XML.Element? {
         guard let reference = wrapper.firstChild(named: "a:lnRef"),
-              let index = reference[attribute: "idx"].flatMap(Int.init), index > 0,
+              let index = reference[attribute: "idx"].flatMap(Int.init) else { return nil }
+        if index == 0 {
+            return XML.Element("a:ln", children: [.element(XML.Element("a:noFill"))])
+        }
+        guard index > 0,
               let scheme = try? theme.part.dom().firstChild(named: "a:themeElements")?.firstChild(named: "a:fmtScheme") else { return nil }
         let lines = scheme.firstChild(named: "a:lnStyleLst")?.childElements ?? []
         guard lines.indices.contains(index - 1) else { return nil }
@@ -608,7 +640,9 @@ public struct TableStyleResolver {
                 node.name = color.name; node.attributes = color.attributes
                 node.children = color.deepCopy().children + transforms
             }
-            stack.append(contentsOf: node.childElements)
+            for child in node.children {
+                if case .element(let element) = child { stack.append(element) }
+            }
         }
     }
 
@@ -619,9 +653,11 @@ public struct TableStyleResolver {
     private static func resolveColors(in root: XML.Element, theme: Theme) {
         var stack = [root]
         while let node = stack.popLast() {
-            if node.name == "a:srgbClr", node.childElements.isEmpty { continue }
+            if node.name == "a:srgbClr", !hasChildElement(node) { continue }
             guard DrawingColor.colorElementSet.contains(node.name) else {
-                stack.append(contentsOf: node.childElements)
+                for child in node.children {
+                    if case .element(let element) = child { stack.append(element) }
+                }
                 continue
             }
             let wrapper = XML.Element("color", children: [.element(node)])
@@ -633,7 +669,11 @@ public struct TableStyleResolver {
                 if let alpha = result?.alpha, alpha < 1 {
                     node.appendElement(XML.Element("a:alpha", attributes: [("val", String(Int((alpha * 100_000).rounded())))]))
                 }
-            } else { stack.append(contentsOf: node.childElements) }
+            } else {
+                for child in node.children {
+                    if case .element(let element) = child { stack.append(element) }
+                }
+            }
         }
     }
 
