@@ -17,8 +17,19 @@ enum InspectionFonts {
 
     static func families(in deck: Presentation, explicit: Set<String>? = nil, notes: NotesScope) throws -> [String] {
         var families = explicit ?? []
-        var types: Set<String> = [ContentType.slideLayout, ContentType.slideMaster, ContentType.theme,
-                                 ContentType.chart, "application/vnd.openxmlformats-officedocument.themeOverride+xml"]
+        var types: Set<String> = [
+            ContentType.slideLayout,
+            ContentType.slideMaster,
+            ContentType.theme,
+            ContentType.chart,
+            ContentType.extendedChart,
+            ContentType.presentationMain,
+            ContentType.presentationTemplateMain,
+            ContentType.slideShowMain,
+            ContentType.tableStyles,
+            "application/vnd.openxmlformats-officedocument.themeOverride+xml",
+            "application/vnd.ms-office.drawingml.diagramDrawing+xml",
+        ]
         // Inspection has already walked the slides. Other saved-deck callers
         // discover the same declarations without extracting the entire outline.
         if explicit == nil {

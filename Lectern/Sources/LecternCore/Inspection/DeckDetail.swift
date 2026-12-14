@@ -161,11 +161,26 @@ enum DeckDetailExtractor {
     }
 
     static func walk(_ presentation: Presentation) -> Result {
+        walkCore(presentation, enforceBudget: false, checkCancellation: {}, onBudgetExceeded: {})
+    }
+
+    static func walkEnforcingTableBudget(_ presentation: Presentation) throws -> Result {
+        try walkCore(presentation, enforceBudget: true,
+                     checkCancellation: { try Task.checkCancellation() },
+                     onBudgetExceeded: { throw TableTextExtractor.BudgetError() })
+    }
+
+    private static func walkCore(_ presentation: Presentation,
+                                 enforceBudget: Bool,
+                                 checkCancellation: () throws -> Void,
+                                 onBudgetExceeded: () throws -> Void) rethrows -> Result {
         var result = Result()
         var chartIndex = 0
         var remainingTableCells = TableTextExtractor.maximumTotalCells
+        var lexicalTableCells = TableTextExtractor.maximumTotalCells
 
         for index in 0..<presentation.slides.count {
+            try checkCancellation()
             let slide: Slide
             do {
                 slide = try presentation.slides.slide(at: index)
@@ -176,6 +191,18 @@ enum DeckDetailExtractor {
             }
 
             let shapes = flatten(slide.shapes.all)
+            if enforceBudget {
+                for shape in shapes {
+                    guard let table = (shape as? TableFrame)?.table else { continue }
+                    let rows = table.rowCount, columns = table.columnCount
+                    guard columns > 0 else { continue }
+                    guard rows <= lexicalTableCells / columns else {
+                        try onBudgetExceeded()
+                        return result
+                    }
+                    lexicalTableCells -= rows * columns
+                }
+            }
 
             var counts: [String: Int] = [:]
             for shape in shapes {
@@ -186,6 +213,10 @@ enum DeckDetailExtractor {
             if let dom = try? slide.part.dom() {
                 result.explicitFonts.formUnion(declaredFonts(in: dom))
                 let extraction = TableTextExtractor.extract(in: dom, remainingCells: &remainingTableCells)
+                if enforceBudget && extraction.budgetExceeded {
+                    try onBudgetExceeded()
+                    return result
+                }
                 tables = extraction.tables
                 result.issues += extraction.warnings.map { "slide \(index + 1): " + $0 }
             }
@@ -264,7 +295,11 @@ enum DeckDetailExtractor {
         return result
     }
 
-    /// Include table/default/field fonts, with namespace aliases and local rebinding.
+    private static let drawingMLTransitional = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    private static let drawingMLStrict = "http://purl.oclc.org/ooxml/drawingml/main"
+
+    /// Include table/default/field/bullet/symbol fonts across Transitional and
+    /// Strict DrawingML namespaces, with namespace aliases and local rebinding.
     /// Font registration later excludes theme tokens and preserves embedded faces.
     static func declaredFonts(in root: XML.Element) -> Set<String> {
         var names: Set<String> = []
@@ -272,16 +307,28 @@ enum DeckDetailExtractor {
         while let (element, inherited) = stack.popLast() {
             var namespaces = inherited
             for (name, value) in element.attributes {
-                if name == "xmlns" { namespaces[""] = value }
-                else if name.hasPrefix("xmlns:") { namespaces[String(name.dropFirst(6))] = value }
+                if name == "xmlns" {
+                    namespaces[""] = value
+                } else if name.hasPrefix("xmlns:") {
+                    namespaces[String(name.dropFirst(6))] = value
+                }
             }
-            let pieces = element.name.split(separator: ":", maxSplits: 1).map(String.init)
-            let prefix = pieces.count == 2 ? pieces[0] : ""
-            let local = pieces.last ?? ""
-            if namespaces[prefix] == "http://schemas.openxmlformats.org/drawingml/2006/main",
-               ["latin", "ea", "cs"].contains(local),
-               let name = element[attribute: "typeface"], !name.isEmpty, !name.hasPrefix("+") {
-                names.insert(name)
+            let rawName = element.name
+            let prefix: Substring
+            let local: Substring
+            if let colon = rawName.firstIndex(of: ":") {
+                prefix = rawName[..<colon]
+                local = rawName[rawName.index(after: colon)...]
+            } else {
+                prefix = ""
+                local = rawName[...]
+            }
+            if local == "latin" || local == "ea" || local == "cs" || local == "buFont" || local == "sym" {
+                let ns = prefix.isEmpty ? namespaces[""] : namespaces[String(prefix)]
+                if (ns == drawingMLTransitional || ns == drawingMLStrict),
+                   let name = element[attribute: "typeface"], !name.isEmpty, !name.hasPrefix("+") {
+                    names.insert(name)
+                }
             }
             for child in element.childElements { stack.append((child, namespaces)) }
         }

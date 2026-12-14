@@ -109,6 +109,80 @@ public final class PreviewFontResources {
             ?? Document(svg: svg, resources: [])
     }
 
+    private static let styleStart = Array("<style type=\"text/css\">".utf8)
+    private static let styleEnd = Array("</style>".utf8)
+    private static let separator = Array(";base64,".utf8)
+    private static let dataStart = Array("data:font/".utf8)
+    private static let otfSuffix = Array(") format('opentype');}".utf8)
+    private static let ttfSuffix = Array(") format('truetype');}".utf8)
+
+    private static let base64LUT: [UInt8] = {
+        var lut = [UInt8](repeating: 0xFF, count: 256)
+        for byte in UInt8(65)...UInt8(90) { lut[Int(byte)] = byte - 65 }
+        for byte in UInt8(97)...UInt8(122) { lut[Int(byte)] = byte - 97 + 26 }
+        for byte in UInt8(48)...UInt8(57) { lut[Int(byte)] = byte - 48 + 52 }
+        lut[43] = 62
+        lut[47] = 63
+        return lut
+    }()
+
+    /// Strict RFC 4648 base64 decoder operating directly on a UTF-8 buffer slice
+    /// without materializing an intermediate String. Rejects whitespace,
+    /// invalid characters, misplaced padding, and non-zero trailing pad bits.
+    private static func decodeBase64(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Data? {
+        let len = end - start
+        guard len > 0, len % 4 == 0 else { return nil }
+        let pad: Int
+        if bytes[end - 1] == 61 {
+            pad = bytes[end - 2] == 61 ? 2 : 1
+        } else {
+            pad = 0
+        }
+        let decodedCount = (len / 4) * 3 - pad
+        guard decodedCount > 0 else { return nil }
+        var data = Data(count: decodedCount)
+        let ok: Bool = data.withUnsafeMutableBytes { rawOut in
+            guard let dst = rawOut.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            let lut = base64LUT
+            var outIdx = 0
+            let fullEnd = end - 4
+            var i = start
+            while i < fullEnd {
+                let v0 = lut[Int(bytes[i])]
+                let v1 = lut[Int(bytes[i + 1])]
+                let v2 = lut[Int(bytes[i + 2])]
+                let v3 = lut[Int(bytes[i + 3])]
+                if (v0 | v1 | v2 | v3) >= 64 { return false }
+                dst[outIdx] = (v0 << 2) | (v1 >> 4)
+                dst[outIdx + 1] = (v1 << 4) | (v2 >> 2)
+                dst[outIdx + 2] = (v2 << 6) | v3
+                outIdx += 3
+                i += 4
+            }
+            let v0 = lut[Int(bytes[fullEnd])]
+            let v1 = lut[Int(bytes[fullEnd + 1])]
+            if (v0 | v1) >= 64 { return false }
+            if pad == 2 {
+                if (v1 & 0x0F) != 0 { return false }
+                dst[outIdx] = (v0 << 2) | (v1 >> 4)
+            } else if pad == 1 {
+                let v2 = lut[Int(bytes[fullEnd + 2])]
+                if v2 >= 64 || (v2 & 0x03) != 0 { return false }
+                dst[outIdx] = (v0 << 2) | (v1 >> 4)
+                dst[outIdx + 1] = (v1 << 4) | (v2 >> 2)
+            } else {
+                let v2 = lut[Int(bytes[fullEnd + 2])]
+                let v3 = lut[Int(bytes[fullEnd + 3])]
+                if (v2 | v3) >= 64 { return false }
+                dst[outIdx] = (v0 << 2) | (v1 >> 4)
+                dst[outIdx + 1] = (v1 << 4) | (v2 >> 2)
+                dst[outIdx + 2] = (v2 << 6) | v3
+            }
+            return true
+        }
+        return ok ? data : nil
+    }
+
     private func prepare(svg: String, bytes: UnsafeBufferPointer<UInt8>) -> Document {
         func find(_ needle: [UInt8], from: Int, to: Int) -> Int? {
             guard !needle.isEmpty, from <= to - needle.count else { return nil }
@@ -134,8 +208,9 @@ public final class PreviewFontResources {
             }
             return nil
         }
-        let styleStart = Array("<style type=\"text/css\">".utf8), styleEnd = Array("</style>".utf8)
-        let separator = Array(";base64,".utf8), dataStart = Array("data:font/".utf8)
+        let styleStart = Self.styleStart, styleEnd = Self.styleEnd
+        let separator = Self.separator, dataStart = Self.dataStart
+        let lut = Self.base64LUT
         var replacements: [(Range<Int>, String)] = []
         var active: [Key: Resource] = [:]
         var activeCost = 0
@@ -151,8 +226,9 @@ public final class PreviewFontResources {
                 guard Self.header.firstMatch(in: header, range: NSRange(header.startIndex..., in: header)) != nil,
                       let payloadEnd = find([41], from: payloadStart, to: end),
                       let urlStart = find(dataStart, from: cursor, to: marker) else { break }
-                let mime = header.hasSuffix("otf;base64,") ? "font/otf" : "font/ttf"
-                let suffix = Array((mime == "font/otf" ? ") format('opentype');}" : ") format('truetype');}").utf8)
+                let isOTF = header.hasSuffix("otf;base64,")
+                let mime = isOTF ? "font/otf" : "font/ttf"
+                let suffix = isOTF ? Self.otfSuffix : Self.ttfSuffix
                 guard find(suffix, from: payloadEnd, to: min(payloadEnd + suffix.count, end)) == payloadEnd else { break }
                 cursor = payloadEnd + suffix.count
                 let range = urlStart..<payloadEnd
@@ -163,20 +239,10 @@ public final class PreviewFontResources {
                       encodedCount <= cache.costLimit / 2 else { continue }
                 // Reject noncanonical trailing bits without re-encoding entire
                 // fonts. This keeps replacement reversible byte for byte.
-                func base64Value(_ byte: UInt8) -> UInt8? {
-                    switch byte {
-                    case 65...90: return byte - 65
-                    case 97...122: return byte - 97 + 26
-                    case 48...57: return byte - 48 + 52
-                    case 43: return 62
-                    case 47: return 63
-                    default: return nil
-                    }
-                }
                 if bytes[payloadEnd - 1] == 61 {
                     let doublePadding = bytes[payloadEnd - 2] == 61
-                    guard let lastValue = base64Value(bytes[payloadEnd - (doublePadding ? 3 : 2)]),
-                          lastValue & (doublePadding ? 15 : 3) == 0 else { continue }
+                    let lastValue = lut[Int(bytes[payloadEnd - (doublePadding ? 3 : 2)])]
+                    guard lastValue < 64, lastValue & (doublePadding ? 15 : 3) == 0 else { continue }
                 }
                 let lookupKey = Key(borrowed: UnsafeBufferPointer(rebasing: bytes[range]))
                 if let hit = active[lookupKey] {
@@ -188,8 +254,7 @@ public final class PreviewFontResources {
                 let resource: Resource
                 if let hit = cache.value(forKey: lookupKey) { resource = hit }
                 else {
-                    let encoded = String(decoding: bytes[payloadStart..<payloadEnd], as: UTF8.self)
-                    guard let data = Data(base64Encoded: encoded), !data.isEmpty else { continue }
+                    guard let data = Self.decodeBase64(bytes, start: payloadStart, end: payloadEnd) else { continue }
                     // Never reuse a URL for different bytes, including after an
                     // eviction. Font-family aliases can change between slides.
                     guard nextID < UInt64.max else { continue }
@@ -206,16 +271,16 @@ public final class PreviewFontResources {
             }
         }
         guard !replacements.isEmpty else { return Document(svg: svg, resources: []) }
-        var result = ""
         let removed = replacements.reduce(0) { $0 + $1.0.count - $1.1.utf8.count }
-        result.reserveCapacity(max(0, bytes.count - removed))
+        var output: [UInt8] = []
+        output.reserveCapacity(max(0, bytes.count - removed))
         var cursor = 0
         for (range, url) in replacements {
-            result.append(String(decoding: bytes[cursor..<range.lowerBound], as: UTF8.self))
-            result.append(url)
+            output.append(contentsOf: bytes[cursor..<range.lowerBound])
+            output.append(contentsOf: url.utf8)
             cursor = range.upperBound
         }
-        result.append(String(decoding: bytes[cursor..<bytes.count], as: UTF8.self))
-        return Document(svg: result, resources: active.values.sorted { $0.url < $1.url })
+        output.append(contentsOf: bytes[cursor..<bytes.count])
+        return Document(svg: String(decoding: output, as: UTF8.self), resources: active.values.sorted { $0.url < $1.url })
     }
 }
