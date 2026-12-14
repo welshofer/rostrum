@@ -129,7 +129,7 @@ public struct DeckTemplate: Sendable {
             try Task.checkCancellation()
             guard let rId = entry[attribute: "r:id"],
                   let rel = main.rels.relationship(withId: rId), !rel.isExternal, rel.type == RelType.slideMaster,
-                  deck.package.parts[PackURI.resolve(target: rel.target, relativeTo: main.uri.baseURI)] != nil else {
+                  (try? deck.package.part(at: PackURI.resolve(target: rel.target, relativeTo: main.uri.baseURI))) != nil else {
                 throw DeckTemplateError.invalid("The template has a slide master list entry with a missing or external relationship.")
             }
         }
@@ -138,7 +138,7 @@ public struct DeckTemplate: Sendable {
         for master in masters {
             try Task.checkCancellation()
             guard seenMasters.insert(master.part.uri).inserted else { continue }
-            guard let theme = master.theme, deck.package.parts[theme.part.uri] != nil else {
+            guard let theme = master.theme, (try? deck.package.part(at: theme.part.uri)) != nil else {
                 throw DeckTemplateError.invalid("The template has a slide master with a missing theme.")
             }
             let layoutEntries = try master.part.dom().firstChild(named: "p:sldLayoutIdLst")?.children(named: "p:sldLayoutId") ?? []
@@ -146,7 +146,7 @@ public struct DeckTemplate: Sendable {
                 try Task.checkCancellation()
                 guard let rId = entry[attribute: "r:id"],
                       let rel = master.part.rels.relationship(withId: rId), !rel.isExternal, rel.type == RelType.slideLayout,
-                      deck.package.parts[PackURI.resolve(target: rel.target, relativeTo: master.part.uri.baseURI)] != nil else {
+                      (try? deck.package.part(at: PackURI.resolve(target: rel.target, relativeTo: master.part.uri.baseURI))) != nil else {
                     throw DeckTemplateError.invalid("The template has a slide layout list entry with a missing or external relationship.")
                 }
             }
@@ -166,7 +166,7 @@ public struct DeckTemplate: Sendable {
         for rel in deck.package.rels.items where !rel.isExternal {
             try Task.checkCancellation()
             let target = PackURI.resolve(target: rel.target, relativeTo: "/")
-            guard deck.package.parts[target] != nil else {
+            guard (try? deck.package.part(at: target)) != nil else {
                 throw DeckTemplateError.invalid("Template relationship targets missing part \(target).")
             }
         }
@@ -175,7 +175,7 @@ public struct DeckTemplate: Sendable {
             for rel in part.rels.items where !rel.isExternal {
                 try Task.checkCancellation()
                 let target = PackURI.resolve(target: rel.target, relativeTo: part.uri.baseURI)
-                guard deck.package.parts[target] != nil else {
+                guard (try? deck.package.part(at: target)) != nil else {
                     throw DeckTemplateError.invalid("Template relationship targets missing part \(target).")
                 }
             }
@@ -217,12 +217,12 @@ public struct DeckTemplate: Sendable {
         // workbook or an attachment can contain the old presentation's data.
         // Protect package roots and every part outside the source-slide graph,
         // including orphan/unknown roots that may legitimately share an asset.
-        let packageRoots = Set(deck.package.rels.items.filter { !$0.isExternal }.map {
-            PackURI.resolve(target: $0.target, relativeTo: "/")
+        let packageRoots = Set(deck.package.rels.items.filter { !$0.isExternal }.compactMap {
+            (try? deck.package.part(at: PackURI.resolve(target: $0.target, relativeTo: "/")))?.uri
         })
         let retainedRoots = Set(deck.package.parts.keys).subtracting(sourceClosure).union(packageRoots)
         let retained = try reachable(from: retainedRoots, in: deck.package)
-        for uri in sourceClosure.subtracting(retained) where deck.package.parts[uri] != nil {
+        for uri in sourceClosure.subtracting(retained) where (try? deck.package.part(at: uri)) != nil {
             deck.package.removePart(at: uri)
         }
         deck.documentKind = .presentation
@@ -233,7 +233,8 @@ public struct DeckTemplate: Sendable {
         var visited: Set<PackURI> = []
         while let uri = pending.popLast() {
             try Task.checkCancellation()
-            guard visited.insert(uri).inserted, let part = package.parts[uri] else { continue }
+            guard let part = try? package.part(at: uri),
+                  visited.insert(part.uri).inserted else { continue }
             pending.append(contentsOf: part.rels.items.filter { !$0.isExternal }.map {
                 PackURI.resolve(target: $0.target, relativeTo: part.uri.baseURI)
             })

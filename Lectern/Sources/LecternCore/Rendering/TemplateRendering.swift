@@ -7,11 +7,52 @@ import CoreGraphics
 #endif
 
 enum TemplateRendering {
+    #if canImport(CoreText)
+    private final class FontCache: @unchecked Sendable {
+        private struct Key: Hashable {
+            let font: String
+            let sizeBits: UInt64
+            let bold: Bool
+            let italic: Bool
+        }
+        private let lock = NSLock()
+        private var entries: [Key: CTFont] = [:]
+
+        func font(for request: TextMeasureRequest) -> CTFont {
+            let key = Key(font: request.font, sizeBits: request.size.bitPattern, bold: request.bold, italic: request.italic)
+            lock.lock()
+            if let cached = entries[key] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+
+            var font = CTFontCreateWithName(request.font as CFString, request.size, nil)
+            var traits: CTFontSymbolicTraits = []
+            if request.bold { traits.insert(.boldTrait) }
+            if request.italic { traits.insert(.italicTrait) }
+            if !traits.isEmpty {
+                if let styled = CTFontCreateCopyWithSymbolicTraits(font, request.size, nil, traits, traits) {
+                    font = styled
+                } else {
+                    if request.bold, let bold = CTFontCreateCopyWithSymbolicTraits(font, request.size, nil, .boldTrait, .boldTrait) { font = bold }
+                    if request.italic, let italic = CTFontCreateCopyWithSymbolicTraits(font, request.size, nil, .italicTrait, .italicTrait) { font = italic }
+                }
+            }
+            lock.lock()
+            if entries.count >= 512 { entries.removeAll(keepingCapacity: true) }
+            entries[key] = font
+            lock.unlock()
+            return font
+        }
+    }
+    #endif
+
     static var measurer: TextHeightMeasurer? {
         #if canImport(CoreText)
+        let cache = FontCache()
         return { request in
-            var font = CTFontCreateWithName(request.font as CFString, request.size, nil)
-            if request.bold, let bold = CTFontCreateCopyWithSymbolicTraits(font, request.size, nil, .boldTrait, .boldTrait) { font = bold }
+            let font = cache.font(for: request)
             let text = NSAttributedString(string: request.text, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
                 NSAttributedString.Key(kCTKernAttributeName as String): request.tracking
@@ -239,7 +280,8 @@ enum TemplateRendering {
     }
 
     static func build(_ input: IRSlide, in deck: Presentation, template: PowerPointTemplate,
-                      image: Data?, warnings: inout [String], engine: TemplateLayoutEngine? = nil, variant: Int = 0) throws -> Slide {
+                      image: Data?, warnings: inout [String], engine: TemplateLayoutEngine? = nil,
+                      authoredEngine: AuthoredLayoutEngine? = nil, variant: Int = 0) throws -> Slide {
         let engine = engine ?? TemplateLayoutEngine(presentation: deck, measure: measurer)
         let planned = try plan(input, template: template, image: image, engine: engine, variant: variant)
         warnings += planned.warnings
@@ -276,22 +318,46 @@ enum TemplateRendering {
                       chart.series.allSatisfy({ $0.values.count == chart.categories.count }) else {
                     throw LayoutError.cannotFit("\(title): chart data is incomplete or exceeds 255 series.")
                 }
+                let chartTitle = chart.series.count == 1 ? chart.series[0].name : nil
+                let labelledAxis = AxisOptions(hidden: true, gridlines: false)
+                var options: ChartOptions
+                switch kind {
+                case .pie, .doughnut:
+                    options = ChartOptions(title: chartTitle, legend: .right,
+                                           dataLabels: DataLabelOptions(showPercent: true))
+                case .radar, .radarFilled, .area:
+                    options = ChartOptions(title: chartTitle, legend: .bottom)
+                case .barStacked, .barPercentStacked:
+                    options = ChartOptions(title: chartTitle, legend: .bottom,
+                                           dataLabels: DataLabelOptions(showValue: true, position: "ctr"),
+                                           valueAxis: labelledAxis)
+                case .line:
+                    options = ChartOptions(title: chartTitle,
+                                           legend: chart.series.count > 1 ? .bottom : nil,
+                                           dataLabels: DataLabelOptions(showValue: true, position: "t"),
+                                           valueAxis: labelledAxis)
+                default:
+                    let showLabels = chart.categories.count <= 8
+                    options = ChartOptions(title: chartTitle,
+                                           legend: chart.series.count > 1 ? .bottom : .none,
+                                           dataLabels: showLabels ? DataLabelOptions(showValue: true, position: "outEnd") : nil,
+                                           valueAxis: showLabels ? labelledAxis : AxisOptions(gridlines: false))
+                }
+                options.text = ChartTextStyle(font: style.bodyFont, color: style.ink, sizePt: 16 * engine.objectScale)
                 let shape = try slide.shapes.addChart(kind,
                     data: ChartData(categories: chart.categories, series: chart.series.map { .init(name: $0.name, values: $0.values) }),
-                    frame: objectFrame, options: ChartOptions(
-                        title: chart.series.count == 1 ? chart.series[0].name : nil,
-                        legend: chart.series.count > 1 || ["pie", "doughnut"].contains(chart.kind.lowercased()) ? .bottom : .none,
-                        dataLabels: chart.kind == "bar" && chart.categories.count <= 8 ? DataLabelOptions(showValue: true) : nil,
-                        valueAxis: AxisOptions(gridlines: false),
-                        text: ChartTextStyle(font: style.bodyFont, color: style.ink, sizePt: 16 * engine.objectScale)))
+                    frame: objectFrame, options: options)
                 try slide.replacePlaceholder(index: slot.index, with: shape)
             }
 
             if let caption = plan.captionFrame {
                 let shape = try slide.addText(source, in: caption, role: .caption, style: style)
-                let report = try AuthoredLayoutEngine(presentation: deck, measure: measurer).fitText(in: slide, only: [shape.shapeID!])
-                for skipped in report.skipped {
-                    warnings.append("\(title): the caption was kept at its authored size because it \(skipped.reason)")
+                if let shapeID = shape.shapeID {
+                    let fitter = authoredEngine ?? AuthoredLayoutEngine(presentation: deck, measure: measurer)
+                    let report = try fitter.fitText(in: slide, only: [shapeID])
+                    for skipped in report.skipped {
+                        warnings.append("\(title): the caption was kept at its authored size because it \(skipped.reason)")
+                    }
                 }
             }
         }
@@ -361,6 +427,10 @@ enum TemplateRendering {
             after += [b.xAxis, b.yAxis].compactMap { $0 }.map { LayoutParagraph($0) }
         case .statement: before += b.claim.map { [LayoutParagraph($0)] } ?? []
         case .callout: before += b.band.map { [LayoutParagraph($0)] } ?? []; before += bullets(b.bullets)
+        case .agenda:
+            before += (b.items ?? []).map { LayoutParagraph($0) }
+        case .bullets, .imageLeft, .imageRight:
+            before += bullets(b.bullets)
         default:
             before += (b.items ?? []).map { LayoutParagraph($0) }
             before += bullets(b.bullets)
