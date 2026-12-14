@@ -116,6 +116,23 @@ public final class Slide {
         part.markDirty()
     }
 
+    /// Container elements that cannot contain a descendant `p:cNvPr`. Note that
+    /// `a:graphic`, `a:graphicData`, `p:oleObj`, `mc:AlternateContent`, and
+    /// `p:extLst` are deliberately NOT skipped so embedded OLE pictures and
+    /// fallback shapes remain visible to shape-ID allocation.
+    private static let nonShapeIDContainers: Set<String> = [
+        "p:txBody", "p:spPr", "p:grpSpPr", "p:blipFill", "p:style", "p:xfrm",
+        "p:bg", "p:clrMapOvr", "p:transition", "p:timing", "p:nvPr",
+        "p:cNvSpPr", "p:cNvPicPr", "p:cNvCxnSpPr", "p:cNvGraphicFramePr",
+        "p:cNvGrpSpPr", "p:cNvPr",
+        "a:tbl", "a:txBody", "a:p", "a:r", "a:rPr", "a:pPr", "a:bodyPr",
+        "a:lstStyle", "a:xfrm", "a:prstGeom", "a:custGeom", "a:solidFill",
+        "a:gradFill", "a:blipFill", "a:pattFill", "a:noFill", "a:ln",
+        "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst",
+        "a:hlinkClick", "a:hlinkHover", "a:spLocks", "a:picLocks",
+        "a:cxnSpLocks", "a:graphicFrameLocks", "a:grpSpLocks",
+    ]
+
     /// Allocate the next free shape id on a slide (`p:cNvPr id` must be a
     /// unique nonzero uint per slide; id 1 is the root group).
     static func nextShapeID(of part: Part) throws -> Int {
@@ -125,11 +142,23 @@ public final class Slide {
             // An id outside the format's range is IGNORED, not clamped: a
             // clamp would let one hostile id pin maxID at the ceiling and
             // permanently refuse every future shape on the slide.
-            if element.name == "p:cNvPr",
-               let id = element.boundedInt("id", in: OOXMLBounds.drawingElementID) {
-                maxID = Swift.max(maxID, id)
+            if element.name == "p:cNvPr" {
+                if let id = element.boundedInt("id", in: OOXMLBounds.drawingElementID) {
+                    maxID = Swift.max(maxID, id)
+                }
+                continue
             }
-            stack.append(contentsOf: element.childElements)
+            for node in element.children {
+                if case .element(let child) = node {
+                    if child.name == "p:cNvPr" {
+                        if let id = child.boundedInt("id", in: OOXMLBounds.drawingElementID) {
+                            maxID = Swift.max(maxID, id)
+                        }
+                    } else if !Self.nonShapeIDContainers.contains(child.name) {
+                        stack.append(child)
+                    }
+                }
+            }
         }
         guard maxID < Self.maxShapeID else {
             throw RostrumError.packageInvalid(

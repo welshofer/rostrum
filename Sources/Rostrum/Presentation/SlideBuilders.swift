@@ -865,9 +865,10 @@ public extension Presentation {
     /// title they mark has nothing to inherit from. Falls back to whatever
     /// exists in a deck whose master was replaced by a template.
     private func titledCanvas(type: String) throws -> Slide {
-        guard let layout = layouts.first(where: { $0.type == type })
-                ?? layouts.first(where: { $0.type == "obj" })
-                ?? layouts.first(where: { $0.type == "title" }) else {
+        let available = layouts
+        guard let layout = available.first(where: { $0.type == type })
+                ?? (type == "obj" ? nil : available.first(where: { $0.type == "obj" }))
+                ?? (type == "title" ? nil : available.first(where: { $0.type == "title" })) else {
             return try blankCanvas()
         }
         return try slides.addBound(to: layout)

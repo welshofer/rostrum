@@ -208,6 +208,19 @@ public final class Presentation {
 
     // MARK: - Saving
 
+    private static let nonTextBodyContainers: Set<String> = [
+        "p:nvSpPr", "p:nvPicPr", "p:nvCxnSpPr", "p:nvGraphicFramePr", "p:nvGrpSpPr",
+        "p:spPr", "p:grpSpPr", "p:blipFill", "p:style", "p:xfrm", "p:bg",
+        "p:clrMapOvr", "p:transition", "p:timing", "p:sldIdLst", "p:sldMasterIdLst",
+        "p:sldLayoutIdLst", "p:sldSz", "p:notesSz", "p:defaultTextStyle", "p:txStyles",
+        "a:tcPr", "a:tblPr", "a:tblGrid", "a:spPr", "a:xfrm", "a:ln",
+        "a:solidFill", "a:gradFill", "a:blipFill", "a:effectLst",
+        "a:clrScheme", "a:fontScheme", "a:fmtScheme",
+        "dsp:nvSpPr", "dsp:spPr", "dsp:style",
+        "c:spPr", "c:cat", "c:val", "c:xVal", "c:yVal", "c:bubbleSize",
+        "c:numCache", "c:strCache",
+    ]
+
     /// Restore the required `a:bodyPr` + empty `a:p` on any mutated XML part
     /// whose text body had all paragraphs cleared via `TextFrame.clear()`.
     private func repairDirtyEmptyTextBodies() {
@@ -222,8 +235,14 @@ public final class Presentation {
             while let element = stack.popLast() {
                 if element.name == "p:txBody" || element.name == "a:txBody" || element.name == "dsp:txBody" {
                     TextFrame(txBody: element, part: part).ensureNonEmpty()
+                    continue
                 }
-                stack.append(contentsOf: element.childElements)
+                for node in element.children {
+                    if case .element(let child) = node,
+                       !Self.nonTextBodyContainers.contains(child.name) {
+                        stack.append(child)
+                    }
+                }
             }
         }
     }
