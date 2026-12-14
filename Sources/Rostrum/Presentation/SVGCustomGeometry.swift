@@ -41,66 +41,224 @@ enum SVGCustomGeometry {
         resolve(geometry, width: width, height: height)?.paths
     }
 
-    static func resolve(_ geometry: XML.Element, width: Double, height: Double) -> Resolved? {
-        guard width >= 0, height >= 0, width.isFinite, height.isFinite,
-              let list = geometry.firstChild(named: "a:pathLst"),
-              !list.childElements.isEmpty, list.childElements.count <= 4096 else { return nil }
-        var values: [String: Double] = ["w": width, "h": height, "l": 0, "t": 0,
-            "r": width, "b": height, "hc": width / 2, "vc": height / 2,
-            "ss": min(width, height), "ls": max(width, height), "cd2": 10800000,
-            "cd4": 5400000, "cd8": 2700000, "3cd4": 16200000,
-            "3cd8": 8100000, "5cd8": 13500000, "7cd8": 18900000]
-        for divisor in [2, 3, 4, 5, 6, 8, 10, 12, 16, 32] {
-            values["wd\(divisor)"] = width / Double(divisor)
-            values["hd\(divisor)"] = height / Double(divisor)
-            values["ssd\(divisor)"] = min(width, height) / Double(divisor)
+    private static let guideLimit = 1e60
+
+    private struct GuideScope {
+        let width: Double
+        let height: Double
+        let shortSide: Double
+        let longSide: Double
+        /// Authored `a:avLst` / `a:gdLst` values only. `Double.nan` acts as a
+        /// tombstone so a failed guide that shadows a built-in name does not
+        /// fall through to the built-in value.
+        var authored: [String: Double] = [:]
+
+        init(width: Double, height: Double) {
+            self.width = width
+            self.height = height
+            self.shortSide = min(width, height)
+            self.longSide = max(width, height)
         }
+
+        private func builtin(_ token: Substring) -> Double? {
+            switch token {
+            case "w", "r": return width
+            case "h", "b": return height
+            case "l", "t": return 0
+            case "hc": return width / 2
+            case "vc": return height / 2
+            case "ss": return shortSide
+            case "ls": return longSide
+            case "cd2": return 10_800_000
+            case "cd4": return 5_400_000
+            case "cd8": return 2_700_000
+            case "3cd4": return 16_200_000
+            case "3cd8": return 8_100_000
+            case "5cd8": return 13_500_000
+            case "7cd8": return 18_900_000
+            case "wd2": return width / 2
+            case "wd3": return width / 3
+            case "wd4": return width / 4
+            case "wd5": return width / 5
+            case "wd6": return width / 6
+            case "wd8": return width / 8
+            case "wd10": return width / 10
+            case "wd12": return width / 12
+            case "wd16": return width / 16
+            case "wd32": return width / 32
+            case "hd2": return height / 2
+            case "hd3": return height / 3
+            case "hd4": return height / 4
+            case "hd5": return height / 5
+            case "hd6": return height / 6
+            case "hd8": return height / 8
+            case "hd10": return height / 10
+            case "hd12": return height / 12
+            case "hd16": return height / 16
+            case "hd32": return height / 32
+            case "ssd2": return shortSide / 2
+            case "ssd3": return shortSide / 3
+            case "ssd4": return shortSide / 4
+            case "ssd5": return shortSide / 5
+            case "ssd6": return shortSide / 6
+            case "ssd8": return shortSide / 8
+            case "ssd10": return shortSide / 10
+            case "ssd12": return shortSide / 12
+            case "ssd16": return shortSide / 16
+            case "ssd32": return shortSide / 32
+            default: return nil
+            }
+        }
+
+        func value(_ token: Substring) -> Double? {
+            if !authored.isEmpty, let hit = authored[String(token)] {
+                return hit.isFinite && abs(hit) <= SVGCustomGeometry.guideLimit ? hit : nil
+            }
+            if let number = builtin(token) ?? Double(token),
+               number.isFinite, abs(number) <= SVGCustomGeometry.guideLimit {
+                return number
+            }
+            return nil
+        }
+
+        func value(_ token: String?) -> Double? {
+            guard let token else { return nil }
+            if !authored.isEmpty, let hit = authored[token] {
+                return hit.isFinite && abs(hit) <= SVGCustomGeometry.guideLimit ? hit : nil
+            }
+            if let number = builtin(token[...]) ?? Double(token),
+               number.isFinite, abs(number) <= SVGCustomGeometry.guideLimit {
+                return number
+            }
+            return nil
+        }
+
+        mutating func evaluateList(_ list: XML.Element?) -> Bool {
+            guard let list else { return true }
+            var guideCount = 0
+            for node in list.children {
+                guard case .element(let guide) = node else { continue }
+                guideCount += 1
+                guard guideCount <= 4096 else { return false }
+                guard let name = guide[attribute: "name"], let formula = guide[attribute: "fmla"] else { continue }
+                // Scan op and up to 3 argument tokens without allocating [String] or [Double].
+                var idx = formula.startIndex
+                let end = formula.endIndex
+                func nextToken() -> Substring? {
+                    while idx < end && formula[idx].isWhitespace { formula.formIndex(after: &idx) }
+                    guard idx < end else { return nil }
+                    let start = idx
+                    while idx < end && !formula[idx].isWhitespace { formula.formIndex(after: &idx) }
+                    return formula[start..<idx]
+                }
+                guard let op = nextToken() else { continue }
+                let t0 = nextToken()
+                let t1 = t0 != nil ? nextToken() : nil
+                let t2 = t1 != nil ? nextToken() : nil
+                let t3 = t2 != nil ? nextToken() : nil
+                guard t3 == nil else { authored[name] = .nan; continue }
+                let a0: Double? = t0.flatMap { value($0) }
+                let a1: Double? = t1.flatMap { value($0) }
+                let a2: Double? = t2.flatMap { value($0) }
+                let argCount: Int
+                if t0 == nil {
+                    argCount = 0
+                } else if t1 == nil {
+                    guard a0 != nil else { authored[name] = .nan; continue }
+                    argCount = 1
+                } else if t2 == nil {
+                    guard a0 != nil, a1 != nil else { authored[name] = .nan; continue }
+                    argCount = 2
+                } else {
+                    guard a0 != nil, a1 != nil, a2 != nil else { authored[name] = .nan; continue }
+                    argCount = 3
+                }
+                let result: Double?
+                switch (op, argCount) {
+                case ("val", 1): result = a0!
+                case ("*/", 3): result = a2! == 0 ? nil : a0! * a1! / a2!
+                case ("+-", 3): result = a0! + a1! - a2!
+                case ("+/", 3): result = a2! == 0 ? nil : (a0! + a1!) / a2!
+                case ("?:", 3): result = a0! > 0 ? a1! : a2!
+                case ("abs", 1): result = abs(a0!)
+                case ("min", 2): result = min(a0!, a1!)
+                case ("max", 2): result = max(a0!, a1!)
+                case ("sqrt", 1): result = a0! >= 0 ? sqrt(a0!) : nil
+                case ("pin", 3): result = max(a0!, min(a1!, a2!))
+                case ("mod", 3): result = hypot(hypot(a0!, a1!), a2!)
+                case ("sin", 2): result = a0! * sin(a1! * .pi / 10_800_000)
+                case ("cos", 2): result = a0! * cos(a1! * .pi / 10_800_000)
+                case ("tan", 2): result = a0! * tan(a1! * .pi / 10_800_000)
+                case ("at2", 2): result = atan2(a1!, a0!) * 10_800_000 / .pi
+                case ("cat2", 3): result = a0! * cos(atan2(a2!, a1!))
+                case ("sat2", 3): result = a0! * sin(atan2(a2!, a1!))
+                default: result = nil
+                }
+                if let r = result, r.isFinite, abs(r) <= SVGCustomGeometry.guideLimit {
+                    authored[name] = r
+                } else {
+                    authored[name] = .nan
+                }
+            }
+            return true
+        }
+    }
+
+    private static func evaluateGuides(_ geometry: XML.Element, width: Double, height: Double) -> GuideScope? {
         // Guides hold intermediate products (the circular-arrow presets square
         // EMU lengths twice), so they get far more headroom than the 1e14
         // bound that emitted coordinates and radii must still satisfy.
-        let guideLimit = 1e60
-        func value(_ token: String?) -> Double? {
-            guard let token, let number = values[token] ?? Double(token),
-                  number.isFinite, abs(number) <= guideLimit else { return nil }
-            return number
-        }
         // Unsupported, unused connection-site guides do not invalidate paths.
         // A path that references one fails explicitly rather than inventing 0.
-        for name in ["a:avLst", "a:gdLst"] {
-            let guides = geometry.firstChild(named: name)?.childElements ?? []
-            guard guides.count <= 4096 else { return nil }
-            for guide in guides {
-                guard let name = guide[attribute: "name"], let formula = guide[attribute: "fmla"] else { continue }
-                let tokens = formula.split(whereSeparator: \.isWhitespace).map(String.init)
-                guard let op = tokens.first else { continue }
-                let args = tokens.dropFirst().compactMap { value($0) }
-                guard args.count == tokens.count - 1 else { values[name] = nil; continue }
-                let result: Double?
-                switch (op, args.count) {
-                case ("val", 1): result = args[0]
-                case ("*/", 3): result = args[2] == 0 ? nil : args[0] * args[1] / args[2]
-                case ("+-", 3): result = args[0] + args[1] - args[2]
-                case ("+/", 3): result = args[2] == 0 ? nil : (args[0] + args[1]) / args[2]
-                case ("?:", 3): result = args[0] > 0 ? args[1] : args[2]
-                case ("abs", 1): result = abs(args[0])
-                case ("min", 2): result = min(args[0], args[1])
-                case ("max", 2): result = max(args[0], args[1])
-                case ("sqrt", 1): result = args[0] >= 0 ? sqrt(args[0]) : nil
-                case ("pin", 3): result = max(args[0], min(args[1], args[2]))
-                case ("mod", 3): result = hypot(hypot(args[0], args[1]), args[2])
-                case ("sin", 2): result = args[0] * sin(args[1] * .pi / 10800000)
-                case ("cos", 2): result = args[0] * cos(args[1] * .pi / 10800000)
-                case ("tan", 2): result = args[0] * tan(args[1] * .pi / 10800000)
-                case ("at2", 2): result = atan2(args[1], args[0]) * 10800000 / .pi
-                case ("cat2", 3): result = args[0] * cos(atan2(args[2], args[1]))
-                case ("sat2", 3): result = args[0] * sin(atan2(args[2], args[1]))
-                default: result = nil
-                }
-                values[name] = result.flatMap { $0.isFinite && abs($0) <= guideLimit ? $0 : nil }
+        var scope = GuideScope(width: width, height: height)
+        guard scope.evaluateList(geometry.firstChild(named: "a:avLst")),
+              scope.evaluateList(geometry.firstChild(named: "a:gdLst")) else { return nil }
+        return scope
+    }
+
+    private static func resolveTextRect(_ geometry: XML.Element, scope: GuideScope) -> (left: Double, top: Double, right: Double, bottom: Double)? {
+        guard let rect = geometry.firstChild(named: "a:rect"),
+              let left = scope.value(rect[attribute: "l"]), let top = scope.value(rect[attribute: "t"]),
+              let right = scope.value(rect[attribute: "r"]), let bottom = scope.value(rect[attribute: "b"]),
+              left.isFinite, top.isFinite, right.isFinite, bottom.isFinite,
+              abs(left) <= 1e14, abs(top) <= 1e14, abs(right) <= 1e14, abs(bottom) <= 1e14,
+              right >= left, bottom >= top,
+              right - left <= 1e14, bottom - top <= 1e14 else { return nil }
+        return (left, top, right, bottom)
+    }
+
+    /// Evaluates `a:avLst`, `a:gdLst`, and `a:rect` without formatting `a:pathLst`
+    /// commands, used by `SVGPresetGeometry.textFrame` for generated presets.
+    static func textRect(_ geometry: XML.Element, width: Double, height: Double) -> (left: Double, top: Double, right: Double, bottom: Double)? {
+        guard width >= 0, height >= 0, width.isFinite, height.isFinite,
+              geometry.firstChild(named: "a:rect") != nil,
+              let list = geometry.firstChild(named: "a:pathLst") else { return nil }
+        var pathCount = 0
+        for node in list.children {
+            if case .element = node {
+                pathCount += 1
+                if pathCount > 4096 { return nil }
             }
         }
+        guard pathCount > 0, let scope = evaluateGuides(geometry, width: width, height: height) else { return nil }
+        return resolveTextRect(geometry, scope: scope)
+    }
+
+    static func resolve(_ geometry: XML.Element, width: Double, height: Double) -> Resolved? {
+        guard width >= 0, height >= 0, width.isFinite, height.isFinite,
+              let list = geometry.firstChild(named: "a:pathLst") else { return nil }
+        var pathCount = 0
+        for node in list.children {
+            if case .element = node {
+                pathCount += 1
+                if pathCount > 4096 { return nil }
+            }
+        }
+        guard pathCount > 0, let scope = evaluateGuides(geometry, width: width, height: height) else { return nil }
         var result: [Path] = [], commands = 0
-        for path in list.childElements {
+        result.reserveCapacity(pathCount)
+        for pathNode in list.children {
+            guard case .element(let path) = pathNode else { continue }
             guard path.name == "a:path", let shade = shades[path[attribute: "fill"] ?? "norm"] else { return nil }
             let explicitW: Double?
             if let rawW = path[attribute: "w"] {
@@ -121,8 +279,10 @@ enum SVGCustomGeometry {
             let sy = explicitH.map { height / $0 } ?? 1.0
             guard sx.isFinite, sy.isFinite else { return nil }
             var parts: [String] = [], hasPoint = false, hasClose = false
+            parts.reserveCapacity(path.children.count)
             var currentX = 0.0, currentY = 0.0, startX = 0.0, startY = 0.0
-            for command in path.childElements {
+            for cmdNode in path.children {
+                guard case .element(let command) = cmdNode else { continue }
                 commands += 1
                 guard commands <= 65536 else { return nil }
                 if command.name == "a:close" {
@@ -134,11 +294,13 @@ enum SVGCustomGeometry {
                     continue
                 }
                 if command.name == "a:arcTo" {
-                    guard hasPoint, command.childElements.isEmpty,
-                          let wR = value(command[attribute: "wR"]),
-                          let hR = value(command[attribute: "hR"]),
-                          let stAng = value(command[attribute: "stAng"]),
-                          let swAng = value(command[attribute: "swAng"]),
+                    var hasChildElement = false
+                    for c in command.children { if case .element = c { hasChildElement = true; break } }
+                    guard hasPoint, !hasChildElement,
+                          let wR = scope.value(command[attribute: "wR"]),
+                          let hR = scope.value(command[attribute: "hR"]),
+                          let stAng = scope.value(command[attribute: "stAng"]),
+                          let swAng = scope.value(command[attribute: "swAng"]),
                           wR > 0, hR > 0, abs(swAng) <= 21_600_000 else { return nil }
                     let rx = wR * sx, ry = hR * sy
                     guard rx.isFinite, ry.isFinite, rx > 0, ry > 0,
@@ -187,14 +349,17 @@ enum SVGCustomGeometry {
                 default: return nil
                 }
                 guard command.name == "a:moveTo" || hasPoint else { return nil }
-                let points = command.children(named: "a:pt")
-                guard points.count == count else { return nil }
-                var coordinates: [String] = []
-                for point in points {
-                    guard let x = value(point[attribute: "x"]), let y = value(point[attribute: "y"]),
+                var ptCount = 0
+                var segment = letter
+                for ptNode in command.children {
+                    guard case .element(let point) = ptNode, point.name == "a:pt" else { continue }
+                    ptCount += 1
+                    guard ptCount <= count else { return nil }
+                    guard let x = scope.value(point[attribute: "x"]), let y = scope.value(point[attribute: "y"]),
                           (x * sx).isFinite, (y * sy).isFinite,
                           abs(x * sx) <= 1e14, abs(y * sy) <= 1e14 else { return nil }
-                    coordinates.append(SVGNumber.decimal(x * sx) + " " + SVGNumber.decimal(y * sy))
+                    if ptCount > 1 { segment += " " }
+                    segment += SVGNumber.decimal(x * sx) + " " + SVGNumber.decimal(y * sy)
                     currentX = x
                     currentY = y
                     if command.name == "a:moveTo" {
@@ -202,24 +367,15 @@ enum SVGCustomGeometry {
                         startY = y
                     }
                 }
-                parts.append(letter + coordinates.joined(separator: " ")); hasPoint = true
+                guard ptCount == count else { return nil }
+                parts.append(segment); hasPoint = true
             }
             guard hasPoint else { return nil }
             result.append(Path(data: parts.joined(separator: " "), fill: path[attribute: "fill"] != "none",
                 stroke: !["0", "false"].contains(path[attribute: "stroke"] ?? "1"),
                 closed: hasClose, shade: shade))
         }
-        var textRect: (left: Double, top: Double, right: Double, bottom: Double)?
-        if let rect = geometry.firstChild(named: "a:rect"),
-           let left = value(rect[attribute: "l"]), let top = value(rect[attribute: "t"]),
-           let right = value(rect[attribute: "r"]), let bottom = value(rect[attribute: "b"]),
-           left.isFinite, top.isFinite, right.isFinite, bottom.isFinite,
-           abs(left) <= 1e14, abs(top) <= 1e14, abs(right) <= 1e14, abs(bottom) <= 1e14,
-           right >= left, bottom >= top,
-           right - left <= 1e14, bottom - top <= 1e14 {
-            textRect = (left, top, right, bottom)
-        }
-        return Resolved(paths: result, textRect: textRect)
+        return Resolved(paths: result, textRect: resolveTextRect(geometry, scope: scope))
     }
 
     static func render(_ paths: [Path], x: Int, y: Int, fill: String, stroke: String, openMarkerAttrs: String = "") -> String {

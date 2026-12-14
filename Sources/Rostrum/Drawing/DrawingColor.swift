@@ -58,35 +58,54 @@ enum DrawingColor {
     }
 
     static func resolve(in container: XML.Element, theme: Theme?) -> Resolved? {
-        guard let node = container.childElements.first(where: { colorElementSet.contains($0.name) }) else { return nil }
+        for child in container.children {
+            if case .element(let node) = child, colorElementSet.contains(node.name) {
+                return resolve(colorNode: node, theme: theme)
+            }
+        }
+        return nil
+    }
+
+    static func resolve(colorNode node: XML.Element, theme: Theme?) -> Resolved? {
+        var hasTransforms = false
+        for child in node.children {
+            if case .element = child { hasTransforms = true; break }
+        }
         var rgb: RGB
         var alpha = 1.0
 
         switch node.name {
         case "a:srgbClr":
             guard let color = node[attribute: "val"].flatMap(Color.init(validating:)) else { return nil }
+            if !hasTransforms { return Resolved(color: color, alpha: 1.0) }
             rgb = RGB(color)
         case "a:sysClr":
+            let color: Color
             if let rawLast = node[attribute: "lastClr"] {
-                guard let color = Color(validating: rawLast) else { return nil }
-                rgb = RGB(color)
+                guard let parsed = Color(validating: rawLast) else { return nil }
+                color = parsed
             } else if let val = node[attribute: "val"],
                       let hex = DrawingColorTables.systemColors[val],
-                      let color = Color(validating: hex) {
-                rgb = RGB(color)
+                      let parsed = Color(validating: hex) {
+                color = parsed
             } else {
                 return nil
             }
+            if !hasTransforms { return Resolved(color: color, alpha: 1.0) }
+            rgb = RGB(color)
         case "a:schemeClr":
             guard let scheme = node[attribute: "val"].flatMap(SchemeColor.init(rawValue:)),
                   let color = theme?.resolve(scheme) else { return nil }
+            if !hasTransforms { return Resolved(color: color, alpha: 1.0) }
             rgb = RGB(color)
         case "a:prstClr":
             guard let val = node[attribute: "val"] else { return nil }
             if val == "transparent" {
+                if !hasTransforms { return Resolved(color: .black, alpha: 0) }
                 rgb = RGB(r: 0, g: 0, b: 0)
                 alpha = 0
             } else if let hex = DrawingColorTables.presets[val], let color = Color(validating: hex) {
+                if !hasTransforms { return Resolved(color: color, alpha: 1.0) }
                 rgb = RGB(color)
             } else {
                 return nil
@@ -101,18 +120,19 @@ enum DrawingColor {
                 return s * 255
             }
             rgb = RGB(r: toSRGB(rawR), g: toSRGB(rawG), b: toSRGB(rawB))
+            if !hasTransforms { return Resolved(color: rgb.color, alpha: 1.0) }
         case "a:hslClr":
             guard let hue = node.boundedInt("hue", in: 0...21_600_000),
                   let sat = percentage(node[attribute: "sat"]), (0...1).contains(sat),
                   let lum = percentage(node[attribute: "lum"]), (0...1).contains(lum) else { return nil }
             rgb = RGB(hue: Double(hue) / 21_600_000, saturation: sat, lightness: lum)
+            if !hasTransforms { return Resolved(color: rgb.color, alpha: 1.0) }
         default:
             return nil
         }
 
-        guard !node.childElements.isEmpty else { return Resolved(color: rgb.color, alpha: alpha) }
-
-        for transform in node.childElements {
+        for child in node.children {
+            guard case .element(let transform) = child else { continue }
             switch transform.name {
             case "a:comp": rgb = rgb.adjustingHSL { ($0 + 0.5, $1, $2) }; continue
             case "a:inv": rgb = rgb.map { 255 - $0 }; continue
@@ -133,7 +153,7 @@ enum DrawingColor {
             }
             // DrawingML percentages use integer thousandths of one percent (or % suffix).
             // Reject malformed/unbounded input before arithmetic or SVG output.
-            if ["a:hue", "a:hueOff"].contains(transform.name) {
+            if transform.name == "a:hue" || transform.name == "a:hueOff" {
                 guard let raw = transform.boundedInt("val", in: -2_147_483_648...2_147_483_647) else { continue }
                 switch transform.name {
                 case "a:hue" where (0..<21_600_000).contains(raw):

@@ -14,9 +14,13 @@ public extension Color {
     var blue: Int { channel(4) }
 
     private func channel(_ offset: Int) -> Int {
-        let start = hex.index(hex.startIndex, offsetBy: offset)
-        let end = hex.index(start, offsetBy: 2)
-        return Int(hex[start..<end], radix: 16) ?? 0
+        @inline(__always) func nibble(_ byte: UInt8) -> Int {
+            byte <= 0x39 ? Int(byte &- 0x30) : Int(byte &- 55)
+        }
+        let utf8 = hex.utf8
+        let i0 = utf8.index(utf8.startIndex, offsetBy: offset)
+        let i1 = utf8.index(after: i0)
+        return (nibble(utf8[i0]) << 4) | nibble(utf8[i1])
     }
 
     /// WCAG 2.x relative luminance — gamma-correct, 0 (black) … 1 (white).
