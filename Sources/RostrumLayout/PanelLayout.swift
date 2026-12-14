@@ -12,18 +12,23 @@ public enum PanelLayout {
               region.width > .zero, region.height > .zero else {
             throw LayoutError.cannotFit("\(kind.rawValue) needs \(allowed.lowerBound)–\(allowed.upperBound) panels and a positive region.")
         }
-        let gap = 18 * scale
-        let columns = kind == .threeColumn ? 3 : (kind == .numberedSteps ? 1 : 2)
-        let rows = (count + columns - 1) / columns
-        let width = (region.width.points - Double(columns - 1) * gap) / Double(columns)
-        let height = (region.height.points - Double(rows - 1) * gap) / Double(rows)
-        guard width >= 96 * scale, height >= 48 * scale else {
+        let maxSafePoints = Double(Int.max / EMU.perPoint / 16)
+        let gap = 18.0 * scale
+        guard gap.isFinite, gap < maxSafePoints, 96.0 * scale < maxSafePoints else {
             throw LayoutError.cannotFit("The content region is too small for readable panels.")
         }
+        let columns = kind == .threeColumn ? 3 : (kind == .numberedSteps ? 1 : 2)
+        let rows = (count + columns - 1) / columns
         let gapEMU = EMU.points(gap).rawValue
-        let cellWidth = (region.width.rawValue - (columns - 1) * gapEMU) / columns
-        let cellHeight = (region.height.rawValue - (rows - 1) * gapEMU) / rows
-        guard cellWidth > 0, cellHeight > 0 else {
+        let totalGapX = (columns - 1) * gapEMU
+        let totalGapY = (rows - 1) * gapEMU
+        guard region.width.rawValue > totalGapX, region.height.rawValue > totalGapY else {
+            throw LayoutError.cannotFit("The content region is too small for readable panels.")
+        }
+        let cellWidth = (region.width.rawValue - totalGapX) / columns
+        let cellHeight = (region.height.rawValue - totalGapY) / rows
+        guard cellWidth > 0, cellHeight > 0,
+              EMU(cellWidth).points >= 96 * scale, EMU(cellHeight).points >= 48 * scale else {
             throw LayoutError.cannotFit("The content region is too small for readable panels.")
         }
         return (0..<count).map { index in
@@ -49,33 +54,41 @@ public enum PanelLayout {
         return result
     }
     private static func plan(kind: PanelKind, items: [StructuredItem], in region: Rect,
-                             style: DeckStyle, engine: TemplateLayoutEngine) throws -> [TextPlan] {
-        let scale = engine.objectScale, inset = (kind == .numberedSteps ? 8.0 : 12.0) * engine.objectScale
+                             style: DeckStyle, engine: TemplateLayoutEngine) throws -> (plans: [TextPlan], local: DeckStyle, scale: Double) {
+        let scale = engine.objectScale, inset = (kind == .numberedSteps ? 8.0 : 12.0) * scale
         let local = typography(style, scale: scale)
+        let headingStyle = local.type(.heading)
+        let bodyStyle = local.type(.body)
         let cells = try frames(kind: kind, count: items.count, in: region, scale: scale)
-        return try zip(items, cells).map { item, cell in
+        let plans = try zip(items, cells).map { item, cell -> TextPlan in
+            try Task.checkCancellation()
             let numberSpace = kind == .numberedSteps ? 44 * scale : 0
             let width = cell.width.points - 2 * inset - numberSpace
             let sideBySide = kind == .numberedSteps && !item.detail.isEmpty
             let headingWidth = sideBySide ? width * 0.30 : width
             let detailWidth = sideBySide ? width - headingWidth - 16 * scale : width
-            let hh = engine.measuredHeight(item.heading, style: local.type(.heading), width: headingWidth)
-            let dh = item.detail.isEmpty ? 0 : engine.measuredHeight(item.detail, style: local.type(.body), width: detailWidth)
+            guard !item.heading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  width > 0, headingWidth > 0, (item.detail.isEmpty || detailWidth > 0) else {
+                let available = cell.height.points - 2 * inset
+                throw LayoutError.cannotFit("\(kind.rawValue) panel ‘\(item.heading.prefix(80))’ needs more width; the frame allows \(available.rounded(.down)) pt. Choose a roomier layout or less content.")
+            }
+            let hh = engine.measuredHeight(item.heading, style: headingStyle, width: headingWidth)
+            let dh = item.detail.isEmpty ? 0 : engine.measuredHeight(item.detail, style: bodyStyle, width: detailWidth)
             let gap = dh > 0 ? 8 * scale : 0
             let needed = sideBySide ? max(hh, dh) : hh + gap + dh
-            guard !item.heading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  width > 0, hh.isFinite, dh.isFinite, needed <= cell.height.points - 2 * inset else {
+            guard hh.isFinite, dh.isFinite, needed <= cell.height.points - 2 * inset else {
                 let available = cell.height.points - 2 * inset
                 throw LayoutError.cannotFit("\(kind.rawValue) panel ‘\(item.heading.prefix(80))’ needs \(needed.rounded(.up)) pt of height; the frame allows \(available.rounded(.down)) pt. Choose a roomier layout or less content.")
             }
             let heading = Rect(x: cell.x + .points(inset + numberSpace),
-                y: cell.y + .points(sideBySide ? (cell.height.points - hh) / 2 : inset),
+                y: cell.y + .points(kind == .numberedSteps ? (cell.height.points - hh) / 2 : inset),
                 width: .points(headingWidth), height: .points(hh))
             let detail = Rect(x: sideBySide ? heading.maxX + .points(16 * scale) : heading.x,
                 y: sideBySide ? cell.y + .points((cell.height.points - dh) / 2) : heading.maxY + .points(gap),
                 width: .points(detailWidth), height: .points(dh))
             return TextPlan(cell: cell, heading: heading, detail: detail)
         }
+        return (plans, local, scale)
     }
 
     public static func validate(kind: PanelKind, items: [StructuredItem], in region: Rect,
@@ -87,8 +100,7 @@ public enum PanelLayout {
     public static func compose(kind: PanelKind, items: [StructuredItem], in region: Rect,
                                on slide: Slide, style: DeckStyle, engine: TemplateLayoutEngine) throws -> Shape {
         // Complete preflight before writing even the boundary shape.
-        let plans = try plan(kind: kind, items: items, in: region, style: style, engine: engine)
-        let scale = engine.objectScale, local = typography(style, scale: scale)
+        let (plans, local, scale) = try plan(kind: kind, items: items, in: region, style: style, engine: engine)
         let boundary = try slide.shapes.addShape(.rectangle, frame: region, fill: .none)
         for (index, pair) in zip(items, plans).enumerated() {
             let (item, plan) = pair, accent = style.accent(index + 1)
