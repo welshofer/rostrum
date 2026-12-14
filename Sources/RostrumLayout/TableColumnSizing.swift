@@ -62,6 +62,7 @@ final class TableColumnOptimizer {
         let initialVisits = reuse.measuredCells
         var bestOccupied = reuse.occupiedWidths
         var bestScore = score(best, bounds: bounds, groups: groups)
+        var bestGeneration = 0
         var tried: Set<[EMU]> = [seed], evaluated = 1, exhausted = false
         func evaluate(_ widths: [EMU]) throws {
             try Task.checkCancellation()
@@ -75,6 +76,7 @@ final class TableColumnOptimizer {
             let candidateScore = score(candidate, bounds: bounds, groups: groups)
             if candidateScore.precedes(bestScore) {
                 best = candidate; bestScore = candidateScore; bestOccupied = reuse.occupiedWidths
+                bestGeneration += 1
             }
         }
         if bounds.preferred.contains(where: { $0 != nil }) {
@@ -99,34 +101,50 @@ final class TableColumnOptimizer {
         if !recipients.isEmpty { try evaluate(bounds.project(compact, preferredRecipients: recipients)) }
 
         // Coarse-to-fine transfers keep the search deterministic and bounded.
-        // Rank movable donors by spare measured width and movable receivers by
-        // invalid-cell count first, then wrapping height.
+        // Rank clean movable donors by spare measured width and movable receivers by
+        // invalid-cell count first, then excess height above 30pt, then total wrapping height.
+        var computedGeneration = -1
+        var donors: [Int] = []
+        var receivers: [Int] = []
         for fraction in [0.08, 0.04, 0.02] where evaluated < 24 {
             try Task.checkCancellation()
-            let base = best.columnWidths
-            var pressure = [Double](repeating: 0, count: base.count)
-            var invalid = [Int](repeating: 0, count: base.count)
-            for cell in best.cells where !cell.isMergeContinuation {
-                if cell.columnSpan == 1 {
-                    pressure[cell.column] += cell.requiredHeight.points
-                    if !cell.issues.isEmpty { invalid[cell.column] += 1 }
-                } else {
-                    let columns = cell.column..<(cell.column + cell.columnSpan)
-                    let total = base[columns].reduce(.zero, +).points
-                    for column in columns {
-                        pressure[column] += cell.requiredHeight.points * base[column].points / total
-                        if !cell.issues.isEmpty { invalid[column] += 1 }
+            if computedGeneration != bestGeneration {
+                computedGeneration = bestGeneration
+                let base = best.columnWidths
+                var excess = [Double](repeating: 0, count: base.count)
+                var pressure = [Double](repeating: 0, count: base.count)
+                var invalid = [Int](repeating: 0, count: base.count)
+                for cell in best.cells where !cell.isMergeContinuation {
+                    let pts = cell.requiredHeight.points
+                    let extra = max(0.0, pts - 30.0)
+                    let isInvalid = !cell.issues.isEmpty
+                    if cell.columnSpan == 1 {
+                        excess[cell.column] += extra
+                        pressure[cell.column] += pts
+                        if isInvalid { invalid[cell.column] += 1 }
+                    } else {
+                        let columns = cell.column..<(cell.column + cell.columnSpan)
+                        let total = base[columns].reduce(.zero, +).points
+                        for column in columns {
+                            let share = base[column].points / total
+                            excess[column] += extra * share
+                            pressure[column] += pts * share
+                            if isInvalid { invalid[column] += 1 }
+                        }
                     }
                 }
+                donors = Array(base.indices.filter { base[$0] > bounds.minimum[$0] }.sorted {
+                    let aClean = invalid[$0] == 0, bClean = invalid[$1] == 0
+                    if aClean != bClean { return aClean }
+                    let a = base[$0] - bestOccupied[$0], b = base[$1] - bestOccupied[$1]
+                    return a == b ? $0 < $1 : a > b
+                }.prefix(4))
+                receivers = Array(base.indices.filter { base[$0] < bounds.maximum[$0] }.sorted {
+                    if invalid[$0] != invalid[$1] { return invalid[$0] > invalid[$1] }
+                    if excess[$0] != excess[$1] { return excess[$0] > excess[$1] }
+                    return pressure[$0] == pressure[$1] ? $0 < $1 : pressure[$0] > pressure[$1]
+                }.prefix(4))
             }
-            let donors = base.indices.filter { base[$0] > bounds.minimum[$0] }.sorted {
-                let a = base[$0] - bestOccupied[$0], b = base[$1] - bestOccupied[$1]
-                return a == b ? $0 < $1 : a > b
-            }.prefix(4)
-            let receivers = base.indices.filter { base[$0] < bounds.maximum[$0] }.sorted {
-                if invalid[$0] != invalid[$1] { return invalid[$0] > invalid[$1] }
-                return pressure[$0] == pressure[$1] ? $0 < $1 : pressure[$0] > pressure[$1]
-            }.prefix(4)
             for donor in donors { for receiver in receivers where donor != receiver && evaluated < 24 {
                 try Task.checkCancellation()
                 let amount = min(bounds.total * fraction, best.columnWidths[donor] - bounds.minimum[donor],
@@ -162,14 +180,23 @@ final class TableColumnOptimizer {
             if pagination {
                 let header = groups.height(0..<headerRowCount, in: plan.rowHeights, capacity: availableHeight)
                 let capacity = header.map { availableHeight - $0 } ?? .zero
-                unplaceable = (header == nil ? 1 : 0)
-                    + (groups.isEmpty ? plan.rowHeights.dropFirst(headerRowCount).filter { $0 > capacity }.count
-                        : groups.unplaceableCount(heights: plan.rowHeights, capacity: capacity, startingAt: headerRowCount))
-                pages = (try? TemplateLayoutEngine.tablePageRanges(heights: plan.rowHeights, available: availableHeight,
-                    groups: groups, headerRowCount: headerRowCount).count) ?? Int.max
+                unplaceable = header == nil ? 1 : 0
+                if groups.isEmpty {
+                    let start = min(headerRowCount, plan.rowHeights.count)
+                    for row in start..<plan.rowHeights.count where plan.rowHeights[row] > capacity {
+                        unplaceable += 1
+                    }
+                } else {
+                    unplaceable += groups.unplaceableCount(heights: plan.rowHeights, capacity: capacity, startingAt: headerRowCount)
+                }
+                pages = unplaceable > 0 ? Int.max
+                    : ((try? TemplateLayoutEngine.tablePageRanges(heights: plan.rowHeights, available: availableHeight,
+                        groups: groups, headerRowCount: headerRowCount).count) ?? Int.max)
             } else { unplaceable = plan.totalHeight > availableHeight ? 1 : 0 }
         }
-        return Score(invalidCells: plan.cells.filter { !$0.issues.isEmpty }.count + (plan.fits ? 0 : 1),
+        var invalidCells = plan.fits ? 0 : 1
+        for cell in plan.cells where !cell.issues.isEmpty { invalidCells += 1 }
+        return Score(invalidCells: invalidCells,
             unplaceableRows: unplaceable, pages: pages, height: plan.totalHeight,
             preferenceDistance: plan.columnWidths.indices.reduce(0) { result, index in
                 result + (bounds.preferred[index].map { abs($0.points - plan.columnWidths[index].points) } ?? 0)
@@ -181,12 +208,21 @@ final class TableColumnOptimizer {
         let minimum: [EMU], maximum: [EMU], preferred: [EMU?]
         init(initial: [EMU], constraints: [TableColumnConstraint]) throws {
             let limit = EMU.points(1_000_000)
-            guard !initial.isEmpty, initial.allSatisfy({ $0 > .zero && $0 <= limit }),
-                  initial.reduce(0.0, { $0 + $1.points }) <= limit.points,
-                  constraints.isEmpty || constraints.count == initial.count else {
+            var totalRaw = 0
+            var initialValid = !initial.isEmpty && (constraints.isEmpty || constraints.count == initial.count)
+            if initialValid {
+                for w in initial {
+                    if w.rawValue <= 0 || w.rawValue > limit.rawValue || w.rawValue > limit.rawValue - totalRaw {
+                        initialValid = false
+                        break
+                    }
+                    totalRaw += w.rawValue
+                }
+            }
+            guard initialValid else {
                 throw LayoutError.cannotFit("Column constraints must match the grid and its bounded positive width.")
             }
-            total = initial.reduce(.zero, +)
+            total = EMU(totalRaw)
             let values = constraints.isEmpty ? initial.map { _ in TableColumnConstraint() } : constraints
             var lower: [EMU] = [], upper: [EMU] = [], wants: [EMU?] = []
             var minimumSum = EMU.zero, maximumSum = EMU.zero

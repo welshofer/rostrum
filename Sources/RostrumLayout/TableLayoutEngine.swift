@@ -55,12 +55,14 @@ public struct TableLayoutPlan: Sendable {
 /// Operation-local reuse for column trials on one immutable prospective table.
 /// No entry survives changes to content, styles, themes or registered fonts.
 final class TableColumnMeasurements {
+    private struct UnmergedKey: Hashable { let column: Int; let width: EMU }
     struct Key: Hashable { let column: Int; let width: EMU; var spanWidths: [EMU] = [] }
     struct Column {
         let cells: [TableCellLayout]; let occupiedWidth: EMU
         var spanningOccupiedWidths: [Int: EMU] = [:]
     }
     var source: TableLayoutSource
+    private var unmergedColumns: [UnmergedKey: Column] = [:]
     private(set) var columns: [Key: Column] = [:]
     var occupiedWidths: [EMU] = []
     var measuredCells = 0, reusedCells = 0
@@ -78,19 +80,32 @@ final class TableColumnMeasurements {
         }
         self.spans = spans.mapValues { $0.sorted() }
     }
-    func keys(for widths: [EMU]) -> [Key] {
-        widths.indices.map { column in
-            Key(column: column, width: widths[column], spanWidths: (spans[column] ?? []).map {
-                widths[column..<(column + $0)].reduce(.zero, +)
-            })
+    private func spannedKey(for column: Int, widths: [EMU], columnSpans: [Int]) -> Key {
+        Key(column: column, width: widths[column], spanWidths: columnSpans.map {
+            widths[column..<(column + $0)].reduce(.zero, +)
+        })
+    }
+    func cachedColumn(at column: Int, widths: [EMU]) -> Column? {
+        if let columnSpans = spans[column] {
+            return columns[spannedKey(for: column, widths: widths, columnSpans: columnSpans)]
         }
+        return unmergedColumns[UnmergedKey(column: column, width: widths[column])]
     }
     func missingCells(for widths: [EMU]) -> Int {
-        keys(for: widths).filter { columns[$0] == nil }.count * source.rowCount
+        var missing = 0
+        for column in widths.indices where cachedColumn(at: column, widths: widths) == nil {
+            missing += 1
+        }
+        return missing * source.rowCount
     }
-    func retain(_ column: Column, at key: Key) {
-        guard columns.count < 128, column.cells.count <= remainingCells else { return }
-        columns[key] = column; remainingCells -= column.cells.count
+    func retain(_ columnData: Column, at column: Int, widths: [EMU]) {
+        guard columns.count + unmergedColumns.count < 128, columnData.cells.count <= remainingCells else { return }
+        if let columnSpans = spans[column] {
+            columns[spannedKey(for: column, widths: widths, columnSpans: columnSpans)] = columnData
+        } else {
+            unmergedColumns[UnmergedKey(column: column, width: widths[column])] = columnData
+        }
+        remainingCells -= columnData.cells.count
     }
 }
 
@@ -125,10 +140,19 @@ public final class TableLayoutEngine {
         defer { reuse?.source = source }
         let widths = columnWidths ?? source.columnWidths
         let limit = EMU.points(1_000_000)
-        guard !widths.isEmpty, source.rowCount > 0, widths.count == source.columnWidths.count,
+        var totalWidthRaw = 0
+        var widthsValid = !widths.isEmpty && widths.count == source.columnWidths.count
+        if widthsValid {
+            for w in widths {
+                if w.rawValue <= 0 || w.rawValue > limit.rawValue || w.rawValue > limit.rawValue - totalWidthRaw {
+                    widthsValid = false
+                    break
+                }
+                totalWidthRaw += w.rawValue
+            }
+        }
+        guard widthsValid, source.rowCount > 0,
               source.merges.allSatisfy({ $0.rowSpan <= Int(Int32.max) && $0.columnSpan <= Int(Int32.max) }),
-              widths.allSatisfy({ $0 > .zero && $0 <= limit }),
-              widths.reduce(0.0, { $0 + $1.points }) <= limit.points,
               minimumRowHeight >= .zero, minimumRowHeight <= limit,
               maximumHeight.map({ $0 >= .zero && $0 <= limit }) ?? true else {
             throw LayoutError.cannotFit("Table dimensions must be positive, bounded and match its grid.")
@@ -146,21 +170,28 @@ public final class TableLayoutEngine {
         // The physical grid is already validated. Allocate once instead of
         // repeatedly copying cell metadata as every width trial grows its array.
         cells.reserveCapacity(source.rowCount * widths.count)
-        let columnKeys = reuse?.keys(for: widths)
-        let cachedColumns = reuse.map { reuse in columnKeys!.map { reuse.columns[$0] } }
+        let cachedColumns = reuse.map { reuse in widths.indices.map { reuse.cachedColumn(at: $0, widths: widths) } }
         var occupiedWidths = reuse.map { _ in [EMU](repeating: .zero, count: widths.count) } ?? []
+        if let cachedColumns {
+            for column in widths.indices {
+                if let cached = cachedColumns[column] {
+                    occupiedWidths[column] = cached.occupiedWidth
+                }
+            }
+        }
         var occupiedSpans = reuse?.hasSpans == true
             ? cachedColumns!.map { $0?.spanningOccupiedWidths ?? [:] } : []
         let hasSpans = !source.merges.isEmpty
         let hasRowSpans = source.merges.contains { $0.rowSpan > 1 }
         var rotatedCells = Set<Int>()
+        var uncachedRotatedInputs: [Int: [TableCellInput]] = [:]
         for row in 0..<source.rowCount {
             try Task.checkCancellation()
             for column in widths.indices {
                 if let cached = cachedColumns?[column] {
                     let cell = cached.cells[row]
                     if !hasRowSpans || cell.rowSpan == 1 { heights[row] = max(heights[row], cell.requiredHeight) }
-                    cells.append(cell); occupiedWidths[column] = cached.occupiedWidth
+                    cells.append(cell)
                     continue
                 }
                 let extent = hasSpans ? source.span(row: row, column: column) : (rows: 1, columns: 1)
@@ -171,13 +202,21 @@ public final class TableLayoutEngine {
                     continue
                 }
                 let cellWidth = span == 1 ? widths[column] : widths[column..<(column + span)].reduce(.zero, +)
-                let inputs = reuse?.preparation.inputs(source: &source, row: row, column: column, pagination: pagination,
+                var inputs = reuse?.preparation.inputs(source: &source, row: row, column: column, pagination: pagination,
                     prepareText: (reuse?.measuredCells ?? 0) > 0)
                     ?? TableCellInput.resolve(source: &source, row: row, column: column, pagination: pagination)
                 var cellHeight = EMU.zero
                 var cellIssues: [TableLayoutIssue] = [], diagnostics: [ShapingDiagnostic] = []
-                if inputs.first?.rotated == true {
-                    rotatedCells.insert(cells.count)
+                let cellIndex = cells.count
+                let isRotated = inputs.first?.rotated == true
+                if isRotated {
+                    rotatedCells.insert(cellIndex)
+                    if reuse == nil {
+                        for idx in inputs.indices where inputs[idx].preparation == nil && inputs[idx].issues.isEmpty {
+                            inputs[idx].preparation = .init()
+                        }
+                        uncachedRotatedInputs[cellIndex] = inputs
+                    }
                 }
                 for input in inputs {
                     let margins = input.insets
@@ -201,16 +240,25 @@ public final class TableLayoutEngine {
                                 if geometry.overflowsWidth { issues.append(.horizontalOverflow) }
                                 if margins.left + margins.right >= cellWidth.points { issues.append(.horizontalOverflow) }
                                 let required = geometry.contentHeight + margins.top + margins.bottom
-                                if !required.isFinite || required > limit.points { issues.append(.heightLimit) }
-                                // Round upwards at EMU precision so serialization cannot make
-                                // a measured cell shorter than the accepted line geometry.
-                                measurement = Measurement(height: .points(ceil(required * Double(EMU.perPoint)) / Double(EMU.perPoint)),
+                                let measuredHeight: EMU
+                                if !required.isFinite || required > limit.points {
+                                    issues.append(.heightLimit)
+                                    measuredHeight = limit
+                                } else if required <= 0 {
+                                    measuredHeight = .zero
+                                } else {
+                                    // Round upwards at EMU precision so serialization cannot make
+                                    // a measured cell shorter than the accepted line geometry.
+                                    let emu = ceil(required * Double(EMU.perPoint))
+                                    measuredHeight = emu >= Double(limit.rawValue) ? limit : EMU(Int(emu))
+                                }
+                                measurement = Measurement(height: measuredHeight,
                                     occupiedWidth: reuse == nil ? .zero : .points(ceil((geometry.lines.map(\.width).max() ?? 0)
                                         + margins.left + margins.right)),
                                     issues: issues, diagnostics: geometry.diagnostics)
                             }
                             let cost = key.input.body.count + key.input.style.count + 256
-                            if cache.count < 64 && cost <= remainingBytes {
+                            if cache.count < 1024 && cost <= remainingBytes {
                                 cache[key] = measurement; remainingBytes -= cost
                             }
                         }
@@ -236,8 +284,9 @@ public final class TableLayoutEngine {
             // Recompute after every width trial, including column-cache hits:
             // a span's deficit depends on ordinary cells in other columns too.
             // Only grow rows, so intersecting row ranges retain earlier fits.
-            // Disjoint merge rectangles bound total visits by physical cells.
-            for cell in cells where cell.rowSpan > 1 {
+            // source.merges is guaranteed row-major by TableMergeTopology.
+            for region in source.merges where region.rowSpan > 1 {
+                let cell = cells[region.row * widths.count + region.column]
                 let rows = cell.row..<(cell.row + cell.rowSpan)
                 var deficit = cell.requiredHeight
                 for row in rows { deficit -= min(deficit, heights[row]) }
@@ -255,7 +304,7 @@ public final class TableLayoutEngine {
                     reuse.measuredCells += source.rowCount
                     reuse.retain(.init(cells: (0..<source.rowCount).map { cells[$0 * widths.count + column] },
                         occupiedWidth: occupiedWidths[column],
-                        spanningOccupiedWidths: occupiedSpans.isEmpty ? [:] : occupiedSpans[column]), at: columnKeys![column])
+                        spanningOccupiedWidths: occupiedSpans.isEmpty ? [:] : occupiedSpans[column]), at: column, widths: widths)
                 }
             }
             // A span constrains the combined width, not each constituent column.
@@ -290,10 +339,13 @@ public final class TableLayoutEngine {
             guard cell.issues.isEmpty else { continue }
             let width = widths[cell.column..<(cell.column + cell.columnSpan)].reduce(.zero, +)
             let height = heights[cell.row..<(cell.row + cell.rowSpan)].reduce(.zero, +)
-            var issues = cell.issues, diagnostics = cell.diagnostics
             let inputs = reuse?.preparation.inputs(source: &source, row: cell.row, column: cell.column,
                 pagination: pagination, prepareText: true)
+                ?? uncachedRotatedInputs[index]
                 ?? TableCellInput.resolve(source: &source, row: cell.row, column: cell.column, pagination: pagination)
+            // Single-style rotated cells were already verified at their exact requiredHeight.
+            if inputs.count == 1 && height == cell.requiredHeight { continue }
+            var issues = cell.issues, diagnostics = cell.diagnostics
             for input in inputs {
                 let geometry = RotatedTableCellMeasurement.layout(input, width: width, height: height,
                     fonts: presentation.fonts, theme: theme)
@@ -304,10 +356,19 @@ public final class TableLayoutEngine {
             cells[index] = TableCellLayout(row: cell.row, column: cell.column, requiredHeight: cell.requiredHeight,
                 issues: issues, diagnostics: diagnostics, columnSpan: cell.columnSpan, rowSpan: cell.rowSpan)
         }
-        let total = heights.reduce(0.0) { $0 + $1.points }
-        let totalHeight = EMU.points(min(total, limit.points))
+        var totalRaw = 0
+        var totalExceedsLimit = false
+        for h in heights {
+            if h.rawValue > limit.rawValue - totalRaw {
+                totalRaw = limit.rawValue
+                totalExceedsLimit = true
+                break
+            }
+            totalRaw += h.rawValue
+        }
+        let totalHeight = EMU(totalRaw)
         return TableLayoutPlan(columnWidths: widths, rowHeights: heights, cells: cells, totalHeight: totalHeight,
-            fits: total <= limit.points && cells.allSatisfy { $0.issues.isEmpty }
+            fits: !totalExceedsLimit && cells.allSatisfy { $0.issues.isEmpty }
                 && (maximumHeight.map { totalHeight <= $0 } ?? true))
     }
 }
