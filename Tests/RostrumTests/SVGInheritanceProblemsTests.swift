@@ -36,6 +36,31 @@ import Testing
         #expect(try deck.renderSVGReportingProblems(slideAt: 0).svg == result.svg)
     }
 
+    @Test(arguments: [false, true])
+    func masterVisibilityHonorsBothBooleanSpellings(onLayout: Bool) throws {
+        let deck = try Presentation()
+        let parts = try deck.slides[0].inheritanceParts
+        try #require(parts.count == 3)
+        for (index, color) in ["882211", "227733", "334499"].enumerated() {
+            try ShapeCollection(part: parts[index], package: deck.package).addShape(.rectangle,
+                frame: Rect(x: .inches(Double(index)), y: .zero, width: .inches(1), height: .inches(1)),
+                fill: .solid(Color(color)))
+        }
+        let owner = parts[onLayout ? 1 : 0]
+        let visible = try deck.renderSVG(slideAt: 0)
+        #expect(visible.contains("#334499"))
+        for flag in ["0", "false", "1", "true"] {
+            try owner.dom()[attribute: "showMasterSp"] = flag
+            owner.markDirty()
+            let bytes = try deck.serializedData()
+            let reopened = try Presentation(data: bytes)
+            let svg = try reopened.renderSVG(slideAt: 0)
+            #expect(svg.contains("#882211") && svg.contains("#227733"))
+            #expect(svg.contains("#334499") == (flag == "1" || flag == "true"), "showMasterSp=\(flag)")
+            #expect(try reopened.serializedData() == bytes)
+        }
+    }
+
     /// The slide's link to its layout is gone. The old code folded this into a
     /// bare `(nil, nil)`; now it is named — and only it, not the master.
     @Test func missingLayoutRelationshipIsReported() throws {

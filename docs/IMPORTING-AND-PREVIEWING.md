@@ -165,7 +165,7 @@ or other source structures. Text fitting is a separate, explicit editing operati
 | Imported text | Inherits body/list styles; applies all-caps before measuring; anchors exact-spacing blocks without a trailing line gap | Small capitals and broader text-layout features remain diagnosed |
 | Lists | Empty paragraphs keep spacing without markers or numbering increments; font/size choices inherit together | Automatic numbers use paragraph text faces; character bullets use their own face |
 | Missing-font runs | Viewer advances prevent estimated mixed-run overlap; explicit measured fallback stabilizes wrapping | Unavailable native fonts still prevent identical typography |
-| Hidden content | Hidden shapes and groups stay out of the preview | Content remains in the source package |
+| Hidden content | Hidden shapes and groups stay out of the preview. A slide or layout with `showMasterSp="0"` or `showMasterSp="false"` hides master decorations. | Layout and slide artwork remain visible; no source content is removed |
 
 See the [format matrix](FORMAT_SUPPORT.md) and [conformance record](CONFORMANCE.md)
 for broader feature support and remaining failures.
