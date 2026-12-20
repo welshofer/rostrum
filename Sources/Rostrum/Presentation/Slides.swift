@@ -88,15 +88,20 @@ public final class Slides: Sequence {
 
     private func slideURI(for entry: XML.Element, base: String) -> PackURI? {
         guard let rId = entry[attribute: "r:id"],
-              let rel = presentationPart.rels.relationship(withId: rId) else { return nil }
+              let rel = presentationPart.rels.relationship(withId: rId),
+              rel.type == RelType.slide, !rel.isExternal else { return nil }
         return PackURI.resolve(target: rel.target, relativeTo: base)
     }
 
     private func resolve(_ uri: PackURI?, at index: Int) throws -> Slide {
         guard let uri else {
-            throw RostrumError.packageInvalid("sldId at index \(index) has no resolvable r:id")
+            throw RostrumError.packageInvalid("sldId at index \(index) has no resolvable internal slide relationship")
         }
-        return Slide(part: try package.part(at: uri), package: package)
+        let part = try package.part(at: uri)
+        guard part.contentType == ContentType.slide || LegacyComments.mediaType(of: part.contentType) == ContentType.slide else {
+            throw RostrumError.packageInvalid("sldId at index \(index) targets a non-slide part: \(part.uri)")
+        }
+        return Slide(part: part, package: package)
     }
 
     /// Snapshot identities, not parts. Keep a slot for broken relationships so
@@ -119,8 +124,8 @@ public final class Slides: Sequence {
         }
     }
 
-    /// Iterates an operation-local snapshot of the resolvable slide identities. Entries whose relationship or part is
-    /// missing are skipped — `for`-`in` cannot throw, and a malformed deck
+    /// Iterates an operation-local snapshot of the resolvable slide identities.
+    /// Invalid relationships and parts are skipped — `for`-`in` cannot throw, and a malformed deck
     /// must never abort the host process. Use `slide(at:)` to surface the
     /// underlying error for a specific index.
     public func makeIterator() -> AnyIterator<Slide> {
@@ -177,7 +182,7 @@ public final class Slides: Sequence {
     }
 
     /// Remove the slide at `index`: drops its `sldId` entry, its relationship,
-    /// and its part.
+    /// and its part. Refuses unresolved or non-slide targets before mutation.
     public func remove(at index: Int) throws {
         guard let list = try editableSlideList() else {
             throw RostrumError.packageInvalid("slide index \(index) out of range 0..<0")
@@ -193,6 +198,10 @@ public final class Slides: Sequence {
         guard let entry = targetEntry else {
             throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(total)")
         }
+        guard let rId = entry[attribute: "r:id"] else {
+            throw RostrumError.packageInvalid("sldId at index \(index) has no r:id")
+        }
+        let slidePart = try resolve(entry, at: index).part
         let sectionManager = Sections(package: package, presentationPart: presentationPart)
         let sections = sectionManager.hasPotentialSectionExtension()
             ? try {
@@ -210,17 +219,12 @@ public final class Slides: Sequence {
                 return try sectionManager.maintainSectionMembership(order: remainingIDs)
             }()
             : nil
-        if let rId = entry[attribute: "r:id"],
-           let rel = presentationPart.rels.relationship(withId: rId) {
-            let uri = PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI)
-            let slidePart = try package.part(at: uri)
-            let annotations = try annotationRemovalPlan(for: slidePart)
-            presentationPart.rels.remove(rId: rId)
-            package.removePart(at: slidePart.uri)
-            for annotationURI in annotations.removed { package.removePart(at: annotationURI) }
-            for (part, relationships) in annotations.retained {
-                part.rels.setItems(relationships)
-            }
+        let annotations = try annotationRemovalPlan(for: slidePart)
+        presentationPart.rels.remove(rId: rId)
+        package.removePart(at: slidePart.uri)
+        for annotationURI in annotations.removed { package.removePart(at: annotationURI) }
+        for (part, relationships) in annotations.retained {
+            part.rels.setItems(relationships)
         }
         list.removeChild(entry)
         sections?.commit()
