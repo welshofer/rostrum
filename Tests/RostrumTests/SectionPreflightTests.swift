@@ -112,6 +112,81 @@ import Testing
         #expect(try reopened.presentationPart.dom().firstChild(named: "p:extLst")?.serialized() == extensionMarkup)
     }
 
+    @Test func movingSectionsCannotDropAnUnidentifiedSlideOutsideThePartition() throws {
+        let source = try sectionedDeck(containerPrefix: "pres").deck
+        let list = try #require(try source.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        let members = try #require(try source.sections[0].element.firstChild(named: "p14:sldIdLst"))
+        // The section references cover every parseable ID, but not every slide.
+        list.childElements[0][attribute: "id"] = nil
+        members.removeChild(try #require(members.firstChild(named: "p14:sldId")))
+        source.presentationPart.markDirty()
+        let saved = try source.serializedData()
+        let uris = source.slides.map(\.part.uri)
+        let edits: [(Presentation) throws -> Void] = [
+            { try $0.sections.move(from: 1, to: 0) },
+            { try $0.sections.remove(at: 0) },
+            { _ = try $0.slides.add() },
+            { _ = try $0.addSection("Split", startingAtSlide: 1) },
+        ]
+        for edit in edits {
+            let deck = try Presentation(data: saved)
+            #expect(deck.slides.count == 3)
+            #expect(deck.sections.flatMap(\.slideIndices) == [1, 2])
+            #expect(throws: RostrumError.self) { try edit(deck) }
+            #expect(deck.slides.map(\.part.uri) == uris)
+            #expect(!deck.presentationPart.isDirty)
+            #expect(try deck.serializedData() == saved)
+        }
+    }
+
+    @Test(arguments: ["missing", "invalid", "duplicate", "foreign", "shadowed list", "multiple lists"])
+    func ambiguousSlideIDsDoNotCreateSections(kind: String) throws {
+        let source = try Presentation()
+        try source.slides.add()
+        let root = try source.presentationPart.dom()
+        let list = try #require(root.firstChild(named: "p:sldIdLst"))
+        let first = list.childElements[0]
+        switch kind {
+        case "missing": first[attribute: "id"] = nil
+        case "invalid": first[attribute: "id"] = "not-a-number"
+        case "duplicate": first[attribute: "id"] = list.childElements[1][attribute: "id"]
+        case "foreign": first[attribute: "xmlns:p"] = "urn:foreign"
+        case "shadowed list":
+            let shadow = XML.Element("p:sldIdLst", attributes: [("xmlns:p", "urn:foreign")])
+            root.children.insert(.element(shadow), at: 0)
+        default: root.appendElement(list.deepCopy())
+        }
+        source.presentationPart.markDirty()
+        let saved = try source.serializedData()
+        let deck = try Presentation(data: saved)
+        #expect(throws: RostrumError.self) { try deck.setSections([("All", 0)]) }
+        #expect(throws: RostrumError.self) { _ = try deck.addSection("First", startingAtSlide: 0) }
+        #expect(deck.sections.count == 0)
+        #expect(!deck.presentationPart.isDirty)
+        #expect(try deck.serializedData() == saved)
+    }
+
+    @Test func slideInsertionsCannotShadowAnAliasedSectionedSlideList() throws {
+        let source = try sectionedDeck(containerPrefix: "pres").deck
+        let list = try #require(try source.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        list.name = "pres:sldIdLst"
+        list[attribute: "xmlns:pres"] = MinimalTemplate.nsP
+        source.presentationPart.markDirty()
+        let saved = try source.serializedData()
+        let deck = try Presentation(data: saved)
+        #expect(throws: RostrumError.self) { _ = try deck.slides.add() }
+        #expect(throws: RostrumError.self) { _ = try deck.slides.importAll(from: Presentation()) }
+        #expect(!deck.presentationPart.isDirty)
+        #expect(try deck.presentationPart.dom().firstChild(named: "p:sldIdLst") == nil)
+        #expect(try deck.serializedData() == saved)
+
+        // Section-only moves can target the actual list by namespace.
+        try deck.sections.move(from: 1, to: 0)
+        let reopened = try Presentation(data: deck.serializedData())
+        #expect(reopened.sections.map(\.name) == ["Last", "First"])
+        #expect(reopened.sections.map(\.slideIndices) == [[0], [1, 2]])
+    }
+
     @Test func publicDOMCanGainSectionsAfterAnAbsentLookup() throws {
         let deck = try Presentation()
         let slides = deck.slides

@@ -218,6 +218,30 @@ private struct SectionNamespaces {
         memberList(section).map { children($0, "sldId") } ?? []
     }
 
+    /// An edit must cover every slide slot. Compacting unreadable IDs can
+    /// make a partial partition look complete and drop slides on reorder.
+    func slideOrderForEditing(in presentation: XML.Element) throws -> (list: XML.Element?, ids: [Int]) {
+        let lists = children(presentation, "sldIdLst", namespace: MinimalTemplate.nsP)
+        let literal = presentation.firstChild(named: "p:sldIdLst")
+        guard lists.count <= 1, literal == nil || literal === lists.first else {
+            throw RostrumError.packageInvalid("ambiguous slide list prevents section maintenance")
+        }
+        guard let list = lists.first else { return (nil, []) }
+        var ids: [Int] = []
+        var seen: Set<Int> = []
+        for case let .element(entry) in list.children {
+            guard matches(entry, "sldId", namespace: MinimalTemplate.nsP),
+                  let id = entry[attribute: "id"].flatMap(Int.init) else {
+                throw RostrumError.packageInvalid("cannot resolve a slide ID at index \(ids.count) for section maintenance")
+            }
+            guard seen.insert(id).inserted else {
+                throw RostrumError.packageInvalid("duplicate slide IDs prevent section maintenance")
+            }
+            ids.append(id)
+        }
+        return (list, ids)
+    }
+
     /// New descendants reuse the parent's vocabulary spelling. Existing nodes
     /// retain their own spelling, even when the document mixes valid prefixes.
     static func childName(_ local: String, of parent: XML.Element) -> String {
@@ -281,10 +305,7 @@ public final class Sections: Sequence {
 
     private func slideIds() throws -> [Int] {
         let dom = try presentationPart.dom()
-        let names = SectionNamespaces(dom)
-        return names.children(dom, "sldIdLst", namespace: MinimalTemplate.nsP).first
-            .map { names.children($0, "sldId", namespace: MinimalTemplate.nsP) }?
-            .compactMap { $0[attribute: "id"].flatMap(Int.init) } ?? []
+        return try SectionNamespaces(dom).slideOrderForEditing(in: dom).ids
     }
 
     func hasPotentialSectionExtension() -> Bool {
@@ -511,7 +532,7 @@ public final class Sections: Sequence {
             throw RostrumError.packageInvalid("section start slide is outside this deck")
         }
         // Namespace/structural errors are never repaired by treating the deck
-        // as sectionless. The historical boundary repair still handles bad IDs.
+        // as sectionless. Only section references, not slide IDs, may be repaired.
         _ = try sectionListElement(creatingIfMissing: false)
         guard let current = try? membership() else {
             // addSection historically repairs malformed foreign boundaries.
@@ -695,6 +716,7 @@ struct SectionMembershipPlan {
 extension Sections {
     struct Membership {
         let sections: [XML.Element]
+        let slideList: XML.Element?
         let liveIDs: [Int]
         let owner: [Int: Int]
         fileprivate let names: SectionNamespaces
@@ -706,12 +728,7 @@ extension Sections {
         guard let (dom, list, names) = try existingSectionListWithNamespaces() else { return nil }
         let sections = names.children(list, "section")
         guard !sections.isEmpty else { return nil }
-        let liveIDs = names.children(dom, "sldIdLst", namespace: MinimalTemplate.nsP).first
-            .map { names.children($0, "sldId", namespace: MinimalTemplate.nsP) }?
-            .compactMap { $0[attribute: "id"].flatMap(Int.init) } ?? []
-        guard Set(liveIDs).count == liveIDs.count else {
-            throw RostrumError.packageInvalid("duplicate slide IDs prevent section maintenance")
-        }
+        let (slideList, liveIDs) = try names.slideOrderForEditing(in: dom)
         let live = Set(liveIDs)
         var owner: [Int: Int] = [:]
         var ordered: [Int] = []
@@ -727,7 +744,7 @@ extension Sections {
         guard ordered == liveIDs else {
             throw RostrumError.packageInvalid("sections must cover every slide once in presentation order")
         }
-        return Membership(sections: sections, liveIDs: liveIDs, owner: owner, names: names)
+        return Membership(sections: sections, slideList: slideList, liveIDs: liveIDs, owner: owner, names: names)
     }
 
     /// Insertion before a boundary belongs to the following section; appends
@@ -738,6 +755,10 @@ extension Sections {
                                    insertedIDs: [Int] = [], duplicateOf original: Int? = nil,
                                    moving movedID: Int? = nil) throws -> SectionMembershipPlan? {
         guard let current = try membership() else { return nil }
+        // Slides and DeckMerge would create a second list if only an alias exists.
+        if let list = current.slideList, list.name != "p:sldIdLst" {
+            throw RostrumError.packageInvalid("slide edit cannot target an aliased sectioned slide list")
+        }
         var owner = current.owner
         if !insertedIDs.isEmpty || movedID != nil {
             let remaining = current.liveIDs.filter { $0 != movedID }
@@ -810,7 +831,7 @@ extension Sections {
         guard let current = try membership(), current.sections.indices.contains(from),
               current.sections.indices.contains(to),
               let list = try sectionListElement(creatingIfMissing: false),
-              let slides = current.names.children(try presentationPart.dom(), "sldIdLst", namespace: MinimalTemplate.nsP).first else {
+              let slides = current.slideList else {
             throw RostrumError.packageInvalid("section move index out of range")
         }
         var sections = current.sections
