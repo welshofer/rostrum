@@ -3,6 +3,27 @@ import Testing
 @testable import Rostrum
 
 @Suite struct RelationshipsIndexingAndNamespaceTests {
+    @Test(arguments: ["append", "explicit", "replace", "adopt"])
+    func newReferencesAfterTailRemovalPreventDeletingTheRemainingPart(change: String) throws {
+        let deck = try Presentation()
+        try deck.slides.add()
+        try deck.slides.remove(at: 1)
+        let rels = deck.presentationPart.rels
+        let other = Relationship(rId: "alias", type: RelType.slide, target: "SLIDES/slide1.xml", isExternal: false)
+        switch change {
+        case "append": rels.add(type: other.type, target: other.target)
+        case "explicit": rels.add(rId: other.rId, type: other.type, target: other.target)
+        case "replace": rels.setItems(rels.items + [other])
+        default:
+            let replacement = Relationships()
+            replacement.setItems(rels.items + [other])
+            rels.adopt(replacement)
+        }
+        let before = try deck.serializedData()
+        #expect(throws: RostrumError.self) { try deck.slides.remove(at: 0) }
+        #expect(try deck.serializedData() == before)
+    }
+
     @Test func parsesNamespacePrefixedRelationshipsAndPreservesPristineBytes() throws {
         let prefixed = Data("""
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>

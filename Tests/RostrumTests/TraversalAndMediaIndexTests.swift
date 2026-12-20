@@ -111,6 +111,77 @@ import Testing
         #expect(deck.slides.count == 0)
     }
 
+    @Test(arguments: ["shared ID", "duplicate record", "alias target", "extra owner"])
+    func removingASharedPresentationTargetRefusesBeforeMutation(kind: String) throws {
+        let source = try Presentation()
+        try source.slides[0].setNotes("Keep these notes")
+        try source.slides.add()
+        try source.setSections([("First", 0), ("Second", 1)])
+        let main = source.presentationPart
+        let entries = try #require(try main.dom().firstChild(named: "p:sldIdLst")).childElements
+        let firstID = try #require(entries[0][attribute: "r:id"])
+        switch kind {
+        case "shared ID": entries[1][attribute: "r:id"] = firstID
+        case "duplicate record":
+            main.rels.add(rId: firstID, type: "urn:other", target: "unrelated", isExternal: true)
+        case "alias target":
+            entries[1][attribute: "r:id"] = main.rels.add(type: RelType.slide, target: "SLIDES/slide%31.xml")
+        default:
+            main.rels.add(type: "urn:other", target: "./slides/slide1.xml")
+        }
+        main.markDirty()
+        let bytes = try source.serializedData()
+        let deck = try Presentation(data: bytes)
+        let before = deck.slides.map(\.part.uri)
+        #expect(before.count == 2)
+        #expect(throws: RostrumError.self) { try deck.slides.remove(at: 0) }
+        #expect(deck.slides.map(\.part.uri) == before)
+        #expect(try deck.slides[0].notesText == "Keep these notes")
+        #expect(deck.sections.map(\.slideIndices) == [[0], [1]])
+        #expect(!deck.presentationPart.isDirty)
+        #expect(try deck.serializedData() == bytes)
+    }
+
+    @Test func removingASlideDistinguishesLiteralPartsFromEncodedFallbacks() throws {
+        let deck = try Presentation()
+        let first = try deck.slides[0].part
+        let literal = deck.package.addPart(uri: PackURI("/ppt/slides/slide%31.xml"),
+                                           contentType: ContentType.slide, blob: try first.decodedData())
+        let rels = deck.presentationPart.rels
+        let encoded = rels.add(type: "urn:literal", target: "slides/slide%31.xml")
+        let external = rels.add(type: RelType.slide, target: "slides/slide1.xml", isExternal: true)
+        try deck.slides.remove(at: 0)
+        #expect(deck.package.parts[first.uri] == nil)
+        #expect(deck.package.parts[literal.uri] === literal)
+        #expect(rels.relationship(withId: encoded) != nil)
+        #expect(rels.relationship(withId: external)?.isExternal == true)
+    }
+
+    @Test(arguments: ["encoded", "case", "duplicate ID"])
+    func removalChecksLiveAliasesAfterAnUnrelatedDeletion(kind: String) throws {
+        let deck = try Presentation()
+        let first = try deck.slides[0].part
+        try deck.slides.add()
+        let rels = deck.presentationPart.rels
+        var shadow: PackURI?
+        if kind == "duplicate ID" {
+            let id = try #require(rels.first(ofType: RelType.slide)?.rId)
+            rels.add(rId: id, type: "urn:other", target: "other.bin", isExternal: true)
+        } else {
+            let target = kind == "encoded" ? "slides/slide%31.xml" : "SLIDES/slide1.xml"
+            let uri = PackURI("/ppt/" + target)
+            deck.package.addPart(uri: uri, contentType: ContentType.slide, blob: try first.decodedData())
+            rels.add(type: "urn:other", target: target)
+            shadow = uri
+        }
+        try deck.slides.remove(at: 1)
+        // The same relationship now resolves by fallback to the remaining slide.
+        if let shadow { deck.package.removePart(at: shadow) }
+        let before = try deck.serializedData()
+        #expect(throws: RostrumError.self) { try deck.slides.remove(at: 0) }
+        #expect(try deck.serializedData() == before)
+    }
+
     @Test func throwingBulkOperationsKeepOriginalIndicesAndStopAtBrokenSlots() throws {
         let deck = try Presentation()
         let first = try deck.slides[0]

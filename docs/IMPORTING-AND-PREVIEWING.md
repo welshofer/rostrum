@@ -10,6 +10,9 @@ A slide reference must resolve through an internal slide relationship to a
 slide part. Indexed reads throw for an invalid target; iteration skips it,
 and the outline reports its original slide number. Removing or duplicating
 that slot also throws rather than treating a master or other part as a slide.
+Single-slide removal also refuses a repeated slide-list reference, a duplicate
+relationship ID or a second internal relationship from the presentation to the
+same part. This check does not rewrite hyperlinks in other slides.
 
 The imported-artwork and explicit preview-fallback APIs shipped in 1.0.0. The
 font embedding/import hardening and unified Lectern preview workflow described
