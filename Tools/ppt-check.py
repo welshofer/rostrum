@@ -12,11 +12,15 @@ import subprocess
 import tempfile
 import zipfile
 
+from conformance.powerpoint_check import office_alias
+
 OBSERVE = r'''
 on run argv
     set targetPath to item 1 of argv
     set targetName to item 2 of argv
     set targetURI to item 3 of argv
+    set aliasPath to item 4 of argv
+    set aliasURI to item 5 of argv
     set acceptedSamples to 0
     repeat 25 times
         delay 1
@@ -29,7 +33,7 @@ on run argv
                     -- with nested buttons, not the older top-level modal button.
                     if role of w is "AXDialog" or subrole of w is "AXDialog" then
                         try
-                            if (value of attribute "AXDocument" of w) is targetURI then return "REJECTED-DIALOG"
+                            if (value of attribute "AXDocument" of w) is in {targetURI, aliasURI} then return "REJECTED-DIALOG"
                         end try
                     end if
                     if windowName contains targetName or windowName is "" or windowName is "Microsoft PowerPoint" then
@@ -51,8 +55,10 @@ on run argv
             set expectedName to targetName & ".pptx"
             if exists presentation expectedName then
                 set targetPresentation to presentation expectedName
-                if (full name of targetPresentation as text) is targetPath then
-                    set foundTarget to true
+                considering case
+                    set foundTarget to ((full name of targetPresentation as text) is in {targetPath, aliasPath})
+                end considering
+                if foundTarget then
                     set acceptedSamples to acceptedSamples + 1
                     if acceptedSamples >= 2 then
                         if not saved of targetPresentation then return "UNSAVED-COPY"
@@ -80,11 +86,13 @@ def main():
     target = folder / (folder.name + ".pptx")
     try:
         shutil.copy2(source, target)
+        alias = office_alias(target)
         opened = subprocess.run(["open", "-a", "Microsoft PowerPoint", str(target)],
                                 capture_output=True, text=True, timeout=15)
         if opened.returncode:
             raise RuntimeError("LaunchServices could not open the copy")
-        observed = subprocess.run(["osascript", "-", str(target), target.stem, target.as_uri()],
+        observed = subprocess.run(["osascript", "-", str(target), target.stem, target.as_uri(),
+                                   str(alias), alias.as_uri()],
                                   input=OBSERVE, capture_output=True, text=True, timeout=90)
         if observed.returncode:
             raise RuntimeError("PowerPoint observation failed: " + observed.stderr.strip())
