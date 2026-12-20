@@ -142,8 +142,10 @@ public extension Presentation {
     /// `firstSlide` skips the opener: a title slide already says what the deck
     /// is, so a footer repeating it and a "1" under it are noise.
     private func forEachSlide(from firstSlide: Int = 0, _ body: (Int, Slide) throws -> Void) throws {
-        guard firstSlide < slides.count else { return }
-        for i in Swift.max(0, firstSlide)..<slides.count { try body(i, slides[i]) }
+        let start = Swift.max(0, firstSlide)
+        for (offset, entry) in slides.indexedSnapshot(from: start).enumerated() {
+            try body(start + offset, entry.get())
+        }
     }
 }
 

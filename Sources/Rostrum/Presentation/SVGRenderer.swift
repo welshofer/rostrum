@@ -3727,12 +3727,14 @@ public extension Presentation {
     /// it would have inherited.
     func renderSVGReportingProblems(slideAt index: Int, pixelWidth: Int = 1280, strictRendering: Bool = false)
         throws -> (svg: String, problems: SlideRenderProblems) {
-        let slide = try slides[index]
-        let result = try SVGRenderer(slidePart: slide.part, slideSize: slideSize,
-                        theme: slide.resolvedTheme, package: package, fonts: fonts,
-                        slideNumber: index + 1).render(pixelWidth: pixelWidth)
+        let result = try renderer(for: slides[index], at: index).render(pixelWidth: pixelWidth)
         if strictRendering && !result.problems.isEmpty { throw StrictRenderingError(problems: result.problems) }
         return result
+    }
+
+    private func renderer(for slide: Slide, at index: Int) -> SVGRenderer {
+        SVGRenderer(slidePart: slide.part, slideSize: slideSize, theme: slide.resolvedTheme,
+                    package: package, fonts: fonts, slideNumber: index + 1)
     }
 
     /// Write one `slide-N.svg` per slide into `directory`; returns the URLs.
@@ -3740,9 +3742,12 @@ public extension Presentation {
     func exportSVG(to directory: URL) throws -> [URL] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var urls: [URL] = []
-        for i in 0..<slides.count {
+        let entries = slides.indexedSnapshot()
+        urls.reserveCapacity(entries.count)
+        for (i, entry) in entries.enumerated() {
             let url = directory.appendingPathComponent(String(format: "slide-%02d.svg", i + 1))
-            try renderSVG(slideAt: i).write(to: url, atomically: true, encoding: .utf8)
+            let rendered = try renderer(for: entry.get(), at: i).render(pixelWidth: 1280)
+            try rendered.svg.write(to: url, atomically: true, encoding: .utf8)
             urls.append(url)
         }
         return urls
