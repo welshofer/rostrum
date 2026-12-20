@@ -53,27 +53,28 @@ public extension Chart {
     /// reads back faithfully rather than collapsing to nil the way the
     /// category-shaped `data` does.
     var xySeries: [XYSeries] {
-        seriesElements.compactMap { element in
-            guard let yWrapper = element.firstChild(named: "c:yVal") else { return nil }
-            let name = element.firstChild(named: "c:tx")
-                .map { readStrings(in: $0).first ?? "" } ?? ""
-            let xWrapper = element.firstChild(named: "c:xVal")
-            // A c:xVal is a choice: numeric (the usual case) or text. Only one
-            // of the two reads back, and which one it was must stay visible.
-            let xValues = xWrapper.map { readNumbers(in: $0) } ?? []
-            let xLabels = xValues.isEmpty
-                ? (xWrapper.map { readStrings(in: $0) } ?? []) : []
-            let yValues = readNumbers(in: yWrapper)
-            let sizes = element.firstChild(named: "c:bubbleSize")
-                .map { readNumbers(in: $0) } ?? []
-            let count = max(max(xValues.count, xLabels.count), max(yValues.count, sizes.count))
-            let points = (0..<count).map { index in
-                XYPoint(x: index < xValues.count ? xValues[index] : nil,
-                        y: index < yValues.count ? yValues[index] : nil,
-                        size: index < sizes.count ? sizes[index] : nil)
-            }
-            return XYSeries(name: name, points: points, xLabels: xLabels)
+        seriesElements.compactMap { readXYSeries(in: $0, limit: .max) }
+    }
+
+    internal func readXYSeries(in element: XML.Element, limit: Int) -> XYSeries? {
+        guard let yWrapper = element.firstChild(named: "c:yVal") else { return nil }
+        let name = element.firstChild(named: "c:tx").flatMap { readStrings(in: $0, limit: 1).first } ?? ""
+        let xWrapper = element.firstChild(named: "c:xVal")
+        // A c:xVal is a choice: numeric (the usual case) or text. Only one
+        // of the two reads back, and which one it was must stay visible.
+        let xValues = xWrapper.map { readNumbers(in: $0, limit: limit) } ?? []
+        let xLabels = xValues.isEmpty
+            ? (xWrapper.map { readStrings(in: $0, limit: limit) } ?? []) : []
+        let yValues = readNumbers(in: yWrapper, limit: limit)
+        let sizes = element.firstChild(named: "c:bubbleSize")
+            .map { readNumbers(in: $0, limit: limit) } ?? []
+        let count = max(max(xValues.count, xLabels.count), max(yValues.count, sizes.count))
+        let points = (0..<count).map { index in
+            XYPoint(x: index < xValues.count ? xValues[index] : nil,
+                    y: index < yValues.count ? yValues[index] : nil,
+                    size: index < sizes.count ? sizes[index] : nil)
         }
+        return XYSeries(name: name, points: points, xLabels: xLabels)
     }
 }
 
