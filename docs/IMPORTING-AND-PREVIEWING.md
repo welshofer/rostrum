@@ -6,6 +6,11 @@ An untouched part retains its original bytes; supported edits change the relevan
 parts. Unknown XML does not imply preview support or permission to edit an
 otherwise unsupported object.
 
+A slide reference must resolve through an internal slide relationship to a
+slide part. Indexed reads throw for an invalid target; iteration skips it,
+and the outline reports its original slide number. Removing or duplicating
+that slot also throws rather than treating a master or other part as a slide.
+
 The imported-artwork and explicit preview-fallback APIs shipped in 1.0.0. The
 font embedding/import hardening and unified Lectern preview workflow described
 below are later changes on `main`; see the [changelog](../CHANGELOG.md#unreleased)

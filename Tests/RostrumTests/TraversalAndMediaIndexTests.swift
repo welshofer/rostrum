@@ -48,6 +48,69 @@ import Testing
         #expect(deck.outline().slides.map(\.number) == [1, 2, 4])
     }
 
+    @Test(arguments: ["master", "external", "wrong relationship", "wrong part", "missing ID", "missing relationship"])
+    func invalidSlideTargetsCannotBeReadCopiedOrDeleted(kind: String) throws {
+        let source = try Presentation()
+        let second = try source.slides.add()
+        try source.setSections([("Both", 0)])
+        let main = source.presentationPart
+        let entry = try #require(try main.dom().firstChild(named: "p:sldIdLst")?.childElements.first)
+        let master = try #require(main.rels.first(ofType: RelType.slideMaster))
+        let slide = try #require(main.rels.first(ofType: RelType.slide))
+        switch kind {
+        case "master": entry[attribute: "r:id"] = master.rId
+        case "missing ID": entry[attribute: "r:id"] = nil
+        case "missing relationship": entry[attribute: "r:id"] = "missing"
+        case "external":
+            entry[attribute: "r:id"] = main.rels.add(type: RelType.slide, target: slide.target, isExternal: true)
+        case "wrong relationship":
+            entry[attribute: "r:id"] = main.rels.add(type: RelType.image, target: slide.target)
+        default:
+            entry[attribute: "r:id"] = main.rels.add(type: RelType.slide, target: master.target)
+        }
+        main.markDirty()
+        let bytes = try source.serializedData()
+        let deck = try Presentation(data: bytes)
+        #expect(deck.slides.count == 2)
+        #expect(throws: RostrumError.self) { _ = try deck.slides[0] }
+        #expect(deck.slides.map(\.part.uri) == [second.part.uri])
+        #expect(try deck.sections[0].slides.map(\.part.uri) == [second.part.uri])
+        let outline = deck.outline()
+        #expect(outline.slides.map(\.number) == [2])
+        #expect(outline.warnings.first?.hasPrefix("slide 1 could not be read:") == true)
+
+        let destination = try Presentation()
+        let original = try destination.serializedData()
+        #expect(throws: RostrumError.self) { _ = try destination.slides.importAll(from: deck) }
+        #expect(try destination.serializedData() == original)
+        let copy = try Presentation(data: bytes)
+        #expect(throws: RostrumError.self) { _ = try copy.slides.duplicate(at: 0) }
+        #expect(try copy.serializedData() == bytes)
+        let parts = Set(deck.package.parts.keys)
+        let relationships = deck.presentationPart.rels.items
+        #expect(throws: RostrumError.self) { try deck.slides.remove(at: 0) }
+        #expect(Set(deck.package.parts.keys) == parts)
+        #expect(deck.presentationPart.rels.items == relationships)
+        #expect(try deck.serializedData() == bytes)
+    }
+
+    @Test func slideReferencesKeepPackageLookupAndMediaTypeSemantics() throws {
+        let source = try Presentation()
+        let slide = try source.slides[0]
+        let main = source.presentationPart
+        let id = try #require(main.rels.first(ofType: RelType.slide)?.rId)
+        main.rels.remove(rId: id)
+        main.rels.add(rId: id, type: RelType.slide, target: "SLIDES/slide%31.xml")
+        let type = ContentType.slide.uppercased() + "; charset=UTF-8"
+        source.package.contentTypes.setOverride(partName: slide.part.uri, contentType: type)
+        let deck = try Presentation(data: source.serializedData())
+        #expect(try deck.slides[0].part.contentType == type)
+        #expect(deck.slides.map(\.part.uri) == [slide.part.uri])
+        try deck.slides.remove(at: 0)
+        #expect(deck.package.parts[slide.part.uri] == nil)
+        #expect(deck.slides.count == 0)
+    }
+
     @Test func throwingBulkOperationsKeepOriginalIndicesAndStopAtBrokenSlots() throws {
         let deck = try Presentation()
         let first = try deck.slides[0]
