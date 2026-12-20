@@ -318,21 +318,9 @@ struct SVGRenderer {
             } else {
                 childGroupFill = groupFill
             }
-            let groupLocation = diagnostics.location
-            var occurrences: [String: Int] = [:]
-            let children = node.childElements.map { child in
-                occurrences[child.name, default: 0] += 1
-                // Match the scanner's same-name indices, including hidden
-                // siblings, and restore the group before visiting the next child.
-                diagnostics.location = FidelityLocation(slideIndex: groupLocation.slideIndex,
-                    partURI: owner.uri.description,
-                    shapeID: child.childElements.first?.firstChild(named: "p:cNvPr")?[attribute: "id"],
-                    path: groupLocation.path + "/\(child.name)[\(occurrences[child.name]!)]")
-                defer { diagnostics.location = groupLocation }
-                return renderNode(child, ownedBy: owner, defs: &defs, problems: &problems,
-                           inherited: inherited, depth: depth + 1, flippedTextH: textFlipH, flippedTextV: textFlipV,
-                           groupFill: childGroupFill)
-            }.joined()
+            let children = renderChildren(of: node, under: diagnostics.location.path, ownedBy: owner, defs: &defs,
+                problems: &problems, inherited: inherited, depth: depth, flippedTextH: textFlipH, flippedTextV: textFlipV,
+                groupFill: childGroupFill)
             let transform = ShapeTransform.element(of: node)
             guard let outer = ShapeTransform.rect(transform),
                   let child = ShapeTransform.childSpace(transform),
@@ -366,6 +354,18 @@ struct SVGRenderer {
         case "p:pic": content = renderPicture(node, ownedBy: owner, defs: &defs, problems: &problems)
         case "p:cxnSp": content = renderConnector(node, defs: &defs, problems: &problems)
         case "p:graphicFrame": content = renderGraphicFrame(node, ownedBy: owner, defs: &defs, problems: &problems)
+        case "mc:AlternateContent":
+            // Equations and ink arrive as a choice the preview cannot draw
+            // and a fallback picture or shape it can. The wrapper has no
+            // transform of its own, so its branch's shapes are drawn as-is.
+            guard let selected = MarkupCompatibility.selectedBranch(of: node) else {
+                problems.record("Preview omitted alternate content that has no fallback.")
+                return ""
+            }
+            return renderChildren(of: selected.branch,
+                under: diagnostics.location.path + "/\(selected.branch.name)[\(selected.occurrence)]",
+                ownedBy: owner, defs: &defs, problems: &problems, inherited: inherited, depth: depth,
+                flippedTextH: textFlipH, flippedTextV: textFlipV, groupFill: groupFill)
         default:
             problems.record("Preview omitted an unsupported shape-tree element.")
             return ""
@@ -391,6 +391,28 @@ struct SVGRenderer {
             return "<a href=\"\(escape(href))\">\(transformed)</a>"
         }
         return transformed
+    }
+
+    /// A group's or alternate-content branch's shapes, in paint order.
+    private func renderChildren(of container: XML.Element, under path: String, ownedBy owner: Part,
+                                defs: inout SVGDefinitions, problems: inout SlideRenderProblems,
+                                inherited: Bool, depth: Int, flippedTextH: Bool, flippedTextV: Bool,
+                                groupFill: (properties: XML.Element, owner: Part)?) -> String {
+        let containerLocation = diagnostics.location
+        var occurrences: [String: Int] = [:]
+        return container.childElements.map { child in
+            occurrences[child.name, default: 0] += 1
+            // Match the scanner's same-name indices, including hidden
+            // siblings, and restore the container before visiting the next child.
+            diagnostics.location = FidelityLocation(slideIndex: containerLocation.slideIndex,
+                partURI: owner.uri.description,
+                shapeID: child.childElements.first?.firstChild(named: "p:cNvPr")?[attribute: "id"],
+                path: path + "/\(child.name)[\(occurrences[child.name]!)]")
+            defer { diagnostics.location = containerLocation }
+            return renderNode(child, ownedBy: owner, defs: &defs, problems: &problems,
+                       inherited: inherited, depth: depth + 1, flippedTextH: flippedTextH, flippedTextV: flippedTextV,
+                       groupFill: groupFill)
+        }.joined()
     }
 
     private func renderConnector(_ node: XML.Element, defs: inout SVGDefinitions,
@@ -522,8 +544,9 @@ struct SVGRenderer {
         diagnoseReferencedEffects(of: sp, properties: spPr)
         let f = resolvedFrame(of: sp, spPr: spPr, ownedBy: owner)
         var out = ""
-        let custom = spPr.firstChild(named: "a:custGeom")
-        let preset = spPr.firstChild(named: "a:prstGeom")
+        let inherited = inheritedPlaceholderProperties(of: sp, spPr: spPr, ownedBy: owner, problems: &problems)
+        let custom = spPr.firstChild(named: "a:custGeom") ?? inherited.geometry.flatMap { $0.name == "a:custGeom" ? $0 : nil }
+        let preset = spPr.firstChild(named: "a:prstGeom") ?? inherited.geometry.flatMap { $0.name == "a:prstGeom" ? $0 : nil }
         let prst = custom != nil ? "rect" : preset?[attribute: "prst"] ?? "rect"
         let isNotesSlideImage = notesContext != nil && NotesPageRenderContext.placeholderType(sp) == "sldImg"
         let resolvedCustom = (!isNotesSlideImage ? custom : nil)
@@ -536,11 +559,18 @@ struct SVGRenderer {
         // so `userSpaceOnUse` gradients and image patterns must use local `(0, 0, f.2, f.3)` coordinates.
         let paintBox = (resolvedCustom != nil || resolvedGeneratedPreset != nil) ? (0, 0, f.2, f.3) : f
         let style = sp.firstChild(named: "p:style")
-        let selectedFill = effectiveFill(spPr, reference: style?.firstChild(named: "a:fillRef"), ownedBy: owner, groupFill: groupFill)
+        let usesGroupFill = spPr.firstChild(named: "a:grpFill") != nil
+        let selectedFill = effectiveFill(spPr, reference: style?.firstChild(named: "a:fillRef"), ownedBy: owner,
+                                         groupFill: groupFill, inherited: inherited.fill)
+        if usesGroupFill, let groupFill,
+           groupFill.properties.childElements.contains(where: { ["a:gradFill", "a:blipFill"].contains($0.name) }) {
+            diagnostics.record(.unsupportedFill, .approximation, "Group gradient and picture fills are painted within each shape, not across the group.")
+        }
         let fill: String?
         let shapeRotation = ShapeTransform.rotation(of: sp).truncatingRemainder(dividingBy: 360)
         if let blip = selectedFill.properties.firstChild(named: "a:blipFill") {
-            if selectedFill.properties !== spPr {
+            // An inherited placeholder or group fill was inspected at its own location.
+            if selectedFill.properties !== spPr && inherited.fill == nil && !usesGroupFill {
                 // Direct paint was inspected with the shape. Referenced paint
                 // belongs to the theme and must use that same owner for both
                 // diagnostics and drawing, including colliding relationship IDs.
@@ -553,7 +583,8 @@ struct SVGRenderer {
         } else {
             fill = paint(for: selectedFill.properties, box: paintBox, defs: &defs, ownedBy: selectedFill.owner, shapeRotation: shapeRotation)
         }
-        let lineProperties = effectiveLine(spPr, reference: style?.firstChild(named: "a:lnRef"))
+        let lineProperties = effectiveLine(inherited.line.map { XML.Element("p:spPr", children: [.element($0)]) } ?? spPr,
+                                           reference: style?.firstChild(named: "a:lnRef"))
         let stroke = strokeAttrs(lineProperties)
         if let notesContext, NotesPageRenderContext.placeholderType(sp) == "sldImg" {
             if NotesPageRenderContext.suppressesSlideImage(spPr) { return out }
@@ -797,12 +828,28 @@ struct SVGRenderer {
     /// renderer's defaults instead of the template's typography — the one thing
     /// applying a template is supposed to change.
     private func inheritedRunDefaults(for sp: XML.Element, ownedBy owner: Part) -> XML.Element? {
-        guard owner === slidePart else { return nil }
         // Ordinary slide shapes share the same final master style. Placeholder
         // matching and notes inheritance remain specific to each shape.
-        let ordinary = notesContext == nil && Placeholders.phElement(of: sp) == nil
+        let ordinary = owner === slidePart && notesContext == nil && Placeholders.phElement(of: sp) == nil
         if ordinary && ordinaryInheritedDefaults.resolved { return ordinaryInheritedDefaults.value }
-        let styles = notesContext?.styles(for: sp) ?? RichTextLayout.inheritedStyles(for: sp, owner: owner, package: package)
+        var styles: [XML.Element]
+        let slideChain: Bool
+        if owner === slidePart {
+            styles = notesContext?.styles(for: sp) ?? RichTextLayout.inheritedStyles(for: sp, owner: owner, package: package)
+            slideChain = true
+        } else {
+            // A layout's or master's own text (its placeholders are not drawn)
+            // inherits the master's ordinary text style, as slide text does.
+            // Other owners, such as a SmartArt drawing, have no such chain.
+            styles = RichTextLayout.inheritedStyles(forFurnitureOwnedBy: owner, package: package)
+            slideChain = !styles.isEmpty
+        }
+        // The presentation's default text style is the base of every slide's
+        // chain; notes pages take their defaults from the notes master instead.
+        if notesContext == nil, slideChain,
+           let defaults = (try? package.mainDocumentPart().dom())?.firstChild(named: "p:defaultTextStyle") {
+            styles.append(defaults)
+        }
         guard !styles.isEmpty else {
             if ordinary { ordinaryInheritedDefaults.resolved = true }
             return nil
@@ -1192,8 +1239,9 @@ struct SVGRenderer {
         let shapeLocation = diagnostics.location
         diagnoseReferencedEffects(of: pic, properties: spPr)
         let f = resolvedFrame(of: pic, spPr: spPr, ownedBy: owner)
-        let custom = spPr.firstChild(named: "a:custGeom")
-        let preset = spPr.firstChild(named: "a:prstGeom")
+        let inherited = inheritedPlaceholderProperties(of: pic, spPr: spPr, ownedBy: owner, problems: &problems)
+        let custom = spPr.firstChild(named: "a:custGeom") ?? inherited.geometry.flatMap { $0.name == "a:custGeom" ? $0 : nil }
+        let preset = spPr.firstChild(named: "a:prstGeom") ?? inherited.geometry.flatMap { $0.name == "a:prstGeom" ? $0 : nil }
         let prst = custom != nil ? "rect" : preset?[attribute: "prst"] ?? "rect"
         let resolvedCustom = custom.flatMap { SVGCustomGeometry.resolve($0, width: Double(f.2), height: Double(f.3)) }
         let resolvedGeneratedPreset = (custom == nil)
@@ -1206,7 +1254,8 @@ struct SVGRenderer {
             problems.record("Preview could not resolve a picture or its crop bounds."); return ""
         }
         let style = pic.firstChild(named: "p:style")
-        let lineProperties = effectiveLine(spPr, reference: style?.firstChild(named: "a:lnRef"))
+        let lineProperties = effectiveLine(inherited.line.map { XML.Element("p:spPr", children: [.element($0)]) } ?? spPr,
+                                           reference: style?.firstChild(named: "a:lnRef"))
         let stroke = strokeAttrs(lineProperties)
         let out: String
         if custom != nil {
@@ -3377,15 +3426,77 @@ struct SVGRenderer {
         return copy
     }
 
-    private func effectiveFill(_ properties: XML.Element, reference: XML.Element?, ownedBy owner: Part, groupFill: (properties: XML.Element, owner: Part)? = nil)
+    private func effectiveFill(_ properties: XML.Element, reference: XML.Element?, ownedBy owner: Part,
+                               groupFill: (properties: XML.Element, owner: Part)? = nil,
+                               inherited: (fill: XML.Element, owner: Part)? = nil)
         -> (properties: XML.Element, owner: Part) {
         if properties.firstChild(named: "a:grpFill") != nil, let groupFill {
             return groupFill
         }
-        let fills = ["a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:noFill"]
-        guard !properties.childElements.contains(where: { fills.contains($0.name) }),
-              let fill = styleEntry(reference, list: "a:fillStyleLst", backgroundList: "a:bgFillStyleLst") else { return (properties, owner) }
+        guard !properties.childElements.contains(where: { Self.fillNames.contains($0.name) }) else { return (properties, owner) }
+        if let inherited { return (XML.Element("p:spPr", children: [.element(inherited.fill)]), inherited.owner) }
+        guard let fill = styleEntry(reference, list: "a:fillStyleLst", backgroundList: "a:bgFillStyleLst") else { return (properties, owner) }
         return (XML.Element("p:spPr", children: [.element(fill)]), theme.part)
+    }
+
+    private static let fillNames: Set<String> = ["a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:noFill"]
+
+    /// What a slide placeholder leaves unset in its own shape properties and
+    /// takes from its layout, then master, placeholder.
+    private struct PlaceholderProperties {
+        var geometry: XML.Element?
+        var fill: (fill: XML.Element, owner: Part)?
+        var line: XML.Element?
+    }
+
+    /// Inherited geometry, fill and line are inspected where they are written,
+    /// so their diagnostics name the layout or master that owns them.
+    private func inheritedPlaceholderProperties(of sp: XML.Element, spPr: XML.Element, ownedBy owner: Part,
+                                                problems: inout SlideRenderProblems) -> PlaceholderProperties {
+        var inherited = PlaceholderProperties()
+        guard owner === slidePart, notesContext == nil, Placeholders.phElement(of: sp) != nil else { return inherited }
+        let geometries: Set<String> = ["a:prstGeom", "a:custGeom"]
+        let own = Set(spPr.childElements.map(\.name))
+        var needsGeometry = own.isDisjoint(with: geometries)
+        var needsFill = own.isDisjoint(with: Self.fillNames)
+        var needsLine = !own.contains("a:ln")
+        guard needsGeometry || needsFill || needsLine else { return inherited }
+        let location = diagnostics.location
+        defer { diagnostics.location = location }
+        let slide = Slide(part: slidePart, package: package)
+        for source in slide.inheritedPlaceholders(of: Shape(element: sp, part: slidePart, package: package)) {
+            guard let properties = source.element.firstChild(named: "p:spPr"),
+                  let tree = Slide.existingSpTree(of: source.part),
+                  let index = tree.childElements.firstIndex(where: { $0 === source.element }) else { continue }
+            let path = "/p:cSld/p:spTree/\(source.element.name)[\(index + 1)]/p:spPr[1]"
+            func inspect(_ element: XML.Element) {
+                let occurrence = properties.childElements.prefix(while: { $0 !== element }).filter { $0.name == element.name }.count + 1
+                diagnostics.inspect(element, owner: source.part, slideIndex: slideNumber - 1,
+                    path: path + "/\(element.name)[\(occurrence)]", package: package)
+            }
+            if needsGeometry, let geometry = properties.childElements.first(where: { geometries.contains($0.name) }) {
+                inherited.geometry = geometry
+                needsGeometry = false
+                if geometry.name == "a:prstGeom", let preset = geometry[attribute: "prst"],
+                   !SVGPresetGeometry.supported.contains(preset) {
+                    diagnostics.location = FidelityLocation(slideIndex: location.slideIndex, partURI: source.part.uri.description,
+                        shapeID: source.element.childElements.first?.firstChild(named: "p:cNvPr")?[attribute: "id"], path: path + "/a:prstGeom[1]")
+                    diagnostics.record(.unsupportedGeometry, .approximation, "Preset \(preset) is approximated by a rectangle.")
+                    problems.record("Preview approximates custom or unsupported shape geometry as a rectangle.")
+                }
+            }
+            if needsFill, let fill = properties.childElements.first(where: { Self.fillNames.contains($0.name) }) {
+                inherited.fill = (fill: fill, owner: source.part)
+                needsFill = false
+                if fill.name != "a:noFill" && fill.name != "a:grpFill" { inspect(fill) }
+            }
+            if needsLine, let line = properties.firstChild(named: "a:ln") {
+                inherited.line = line
+                needsLine = false
+                inspect(line)
+            }
+        }
+        return inherited
     }
 
     private func effectiveLine(_ properties: XML.Element, reference: XML.Element?) -> XML.Element {

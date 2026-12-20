@@ -190,6 +190,17 @@ import Testing
         #expect(result.svg.contains("rgba(0,0,0,0.0)"))
     }
 
+    @Test func unknownPresetColorsAndTransformsRemainVisible() throws {
+        let deck = try Presentation(), part = try deck.slides[0].part
+        let shape = try XML.parse(Data("""
+        <p:sp><p:nvSpPr><p:cNvPr id="5"/></p:nvSpPr><p:spPr><a:solidFill><a:prstClr val="notAColor"/></a:solidFill><a:ln><a:solidFill><a:hslClr hue="0" sat="100000" lum="50000"><a:unknownTransform val="1"/></a:hslClr></a:solidFill></a:ln></p:spPr></p:sp>
+        """.utf8))
+        let collector = RenderDiagnosticCollector()
+        collector.inspect(shape, owner: part, slideIndex: 0, path: "/p:sp[1]", package: deck.package)
+        let colors = collector.issues.filter { $0.code == .unsupportedColor }
+        #expect(colors.map(\.impact).sorted { $0.rawValue < $1.rawValue } == [.approximation, .omission])
+    }
+
     @Test func unresolvedTableStylePropertiesAreReportedAtTheirOwningPart() throws {
         let deck = try Presentation()
         let table = try deck.slides[0].shapes.addTable(rows: 1, columns: 1,
