@@ -144,6 +144,9 @@ Reports distinguish damaged inheritance links from omissions, approximations and
 missing resources. `strictRendering: true` throws `StrictRenderingError` when
 known issues are present, including missing fonts even with a preview fallback.
 An empty report is not certification of complete PowerPoint equivalence.
+Background diagnostics follow the same slide, layout and master lookup as
+painting. If a solid color cannot be resolved and a theme fill is inherited,
+the report identifies the original theme entry, not the slide that uses it.
 
 For a command-line preview with exact registered fonts:
 

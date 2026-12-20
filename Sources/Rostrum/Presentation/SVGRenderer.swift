@@ -91,21 +91,6 @@ struct SVGRenderer {
         if notesContext == nil && (inheritedProblems.layoutUnresolved || inheritedProblems.masterUnresolved) {
             diagnostics.record(.unresolvedInheritance, .missingResource, "The slide layout/master inheritance chain is incomplete.")
         }
-        for owner in [slidePart, chain.layout, chain.master].compactMap({ $0 }) {
-            guard let background = (try? owner.dom())?.firstChild(named: "p:cSld")?.firstChild(named: "p:bg") else { continue }
-            diagnostics.inspect(background, owner: owner, slideIndex: slideNumber - 1,
-                path: "/p:cSld/p:bg", package: package)
-            if let reference = background.firstChild(named: "p:bgRef"), let index = reference[attribute: "idx"].flatMap(Int.init),
-               let format = (try? theme.part.dom())?.firstChild(named: "a:themeElements")?.firstChild(named: "a:fmtScheme") {
-                let list = index >= 1001 ? "a:bgFillStyleLst" : "a:fillStyleLst"
-                let offset = index >= 1001 ? index - 1001 : index - 1
-                if let fills = format.firstChild(named: list)?.childElements, fills.indices.contains(offset) {
-                    diagnostics.inspect(fills[offset], owner: theme.part, slideIndex: slideNumber - 1,
-                        path: "/a:theme/a:themeElements/a:fmtScheme/\(list)[\(offset + 1)]", package: package)
-                }
-            }
-            break
-        }
         body += box(0, 0, w, h,
                     fill: backgroundFill(chain: chain, box: (0, 0, w, h), defs: &defs) ?? "#FFFFFF")
 
@@ -163,7 +148,10 @@ struct SVGRenderer {
     private func backgroundFill(chain: (layout: Part?, master: Part?),
                                 box f: (Int, Int, Int, Int), defs: inout SVGDefinitions) -> String? {
         let parts = [slidePart, chain.layout, chain.master].compactMap { $0 }
-        guard let selected = BackgroundResolver.fill(chain: parts, theme: theme) else { return nil }
+        let background = BackgroundResolver.fill(chain: parts, theme: theme) { node, owner, path in
+            diagnostics.inspect(node, owner: owner, slideIndex: slideNumber - 1, path: path, package: package)
+        }
+        guard let selected = background else { return nil }
         if let blip = selected.paint.firstChild(named: "a:blipFill") {
             return imagePattern(blip, ownedBy: selected.owner, box: f, defs: &defs)
         }

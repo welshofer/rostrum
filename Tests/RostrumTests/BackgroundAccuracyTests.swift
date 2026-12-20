@@ -33,11 +33,37 @@ import Testing
         try slide.part.dom().appendElement(own)
         #expect(slide.effectiveBackgroundColor == Color("112233"))
     }
+    @Test func diagnosticsFollowInvalidSolidFallbackToTheSelectedThemeFill() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let layout = try #require(slide.inheritanceParts.dropFirst().first)
+        let common = try #require(layout.dom().firstChild(named: "p:cSld"))
+        common.removeChildren(named: "p:bg")
+        common.children.insert(.element(try XML.parse(Data("""
+        <p:bg><p:bgRef idx="1003"><a:schemeClr val="accent1"/></p:bgRef></p:bg>
+        """.utf8))), at: 0)
+        layout.markDirty()
+        try background(slide, "<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"invalid\"/></a:solidFill></p:bgPr></p:bg>")
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        let result = try reopened.renderSVGReportingProblems(slideAt: 0)
+        #expect(result.svg.contains("linearGradient"))
+        let gradients = result.problems.fidelityIssues.filter { $0.code == .gradientApproximation }
+        #expect(gradients.map(\.location.partURI) == [reopened.theme.part.uri.description])
+        #expect(gradients.first?.location.path == "/a:theme/a:themeElements/a:fmtScheme/a:bgFillStyleLst[3]")
+        #expect(throws: StrictRenderingError.self) { try reopened.renderSVG(slideAt: 0, strictRendering: true) }
+        #expect(try reopened.serializedData() == bytes)
+
+        try reopened.slides[0].setBackground(.solid(Color("112233")))
+        let overridden = try reopened.renderSVG(slideAt: 0, strictRendering: true)
+        #expect(overridden.contains("#112233") && !overridden.contains("linearGradient"))
+    }
     @Test func referenceIndexSelectsActualPaint() throws {
         let p = try Presentation(); let slide = try p.slides[0]
-        for index in [0, 1000, 9999] {
+        for index in [Int.min, -1, 0, 1000, 9999, Int.max] {
             try background(slide, "<p:bg><p:bgRef idx=\"\(index)\"><a:srgbClr val=\"FF0000\"/></p:bgRef></p:bg>")
             #expect(slide.effectiveBackground == .none)
+            #expect(try !p.renderSVG(slideAt: 0).contains("#FF0000"))
         }
         let matrix = try #require(p.theme.part.dom().firstChild(named: "a:themeElements")?.firstChild(named: "a:fmtScheme"))
         let list = matrix.getOrAddChild("a:bgFillStyleLst")
