@@ -105,8 +105,24 @@ public extension Presentation {
         guard !deck.slideMasters.isEmpty, !deck.allLayouts.isEmpty else {
             throw RostrumError.packageInvalid("The template has no usable masters or layouts.")
         }
-        _ = try deck.slides.editableSlideList()
-        let originalSlides = Set(deck.slides.map { $0.part.uri })
+        let slides = deck.slides
+        let list = try slides.editableSlideList()
+        var starters: [Part] = []
+        var originalSlides: Set<PackURI> = []
+        var starterIDs: Set<String> = []
+        for case let .element(entry) in list?.children ?? [] {
+            let part = try slides.resolve(entry, at: starters.count).part
+            guard let id = entry[attribute: "r:id"], starterIDs.insert(id).inserted,
+                  originalSlides.insert(part.uri).inserted else {
+                throw RostrumError.packageInvalid("Template has repeated starter slide references.")
+            }
+            starters.append(part)
+        }
+        let relationships = deck.presentationPart.rels
+        let retained = relationships.items.filter { !starterIDs.contains($0.rId) }
+        guard relationships.items.count - retained.count == starterIDs.count else {
+            throw RostrumError.packageInvalid("Template has ambiguous starter slide relationship IDs.")
+        }
         var originalSlidesLower = Set<String>()
         for uri in originalSlides {
             originalSlidesLower.insert(OPCPackage.asciiLowercased(uri.value))
@@ -156,7 +172,17 @@ public extension Presentation {
                 dom.removeChild(ext)
             }
         }
-        while deck.slides.count > 0 { try deck.slides.remove(at: deck.slides.count - 1) }
+        if let list, !starters.isEmpty {
+            // Shared notes can point back to a surviving owner during cleanup.
+            for part in starters.reversed() {
+                try slides.removeSlidePart(part, relationshipID: nil)
+            }
+            relationships.setItems(retained)
+            list.children.removeAll { node in
+                if case .element = node { return true }
+                return false
+            }
+        }
         deck.documentKind = .presentation
         deck.presentationPart.markDirty()
 

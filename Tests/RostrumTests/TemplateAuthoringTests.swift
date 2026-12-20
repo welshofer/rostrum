@@ -88,6 +88,62 @@ import Testing
         #expect(try Presentation(data: bytes).slides.count == 2)
     }
 
+    @Test func starterRemovalPreservesListMarkupAndUnrelatedRelationships() throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        let first = try source.slides[0]
+        try first.setNotes("Shared starter notes")
+        let notes = try first.part.related(by: RelType.notesSlide, in: source.package)
+        let other = try source.slides.add()
+        other.part.rels.add(type: RelType.notesSlide, target: other.part.uri.relativeReference(to: notes.uri))
+        try other.addComment("Starter review", author: "Reviewer")
+        try source.setSections([("Starter", 0)])
+        let main = source.presentationPart
+        let list = try #require(try main.dom().firstChild(named: "p:sldIdLst"))
+        list.children.insert(.comment("keep"), at: 1)
+        list.children.append(.processingInstruction(target: "order", data: "retained"))
+        main.markDirty()
+        let extra = source.package.addPart(uri: PackURI("/ppt/other.bin"),
+                                           contentType: "application/octet-stream", blob: Data([1, 2, 3]))
+        main.rels.add(type: "urn:other", target: "other.bin")
+        let expected = main.rels.items.filter { $0.type != RelType.slide }
+        let deck = try Presentation.fromTemplate(data: source.serializedData())
+        #expect(deck.slides.count == 0)
+        #expect(deck.sections.count == 0)
+        #expect(deck.presentationPart.rels.items == expected)
+        #expect(deck.package.parts[notes.uri] == nil)
+        #expect(!deck.package.parts.values.contains { $0.contentType == ModernComments.commentsContentType })
+        try deck.slides.add()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let order = try #require(try reopened.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        #expect(order.serialized().contains("<!--keep--><?order retained?>"))
+        #expect(try reopened.slides[0].notesText == "")
+        #expect(try reopened.package.part(at: extra.uri).decodedData() == extra.decodedData())
+        #expect(try reopened.serializedData() == saved)
+    }
+
+    @Test(arguments: ["duplicate relationship", "shared part", "missing relationship"])
+    func templateExtractionRefusesAmbiguousOrUnresolvedStarters(kind: String) throws {
+        let deck = try Presentation()
+        deck.documentKind = .template
+        try deck.slides.add()
+        let main = deck.presentationPart
+        let entries = try #require(try main.dom().firstChild(named: "p:sldIdLst")).childElements
+        let firstID = try #require(entries[0][attribute: "r:id"])
+        switch kind {
+        case "duplicate relationship":
+            main.rels.add(rId: firstID, type: "urn:other", target: "other.bin", isExternal: true)
+        case "shared part":
+            entries[1][attribute: "r:id"] = main.rels.add(type: RelType.slide, target: "SLIDES/slide%31.xml")
+        default: entries[1][attribute: "r:id"] = "missing"
+        }
+        main.markDirty()
+        let bytes = try deck.serializedData()
+        #expect(throws: RostrumError.self) { _ = try Presentation.fromTemplate(data: bytes) }
+        #expect(try Presentation(data: bytes).serializedData() == bytes)
+    }
+
     @Test func publishedLayoutHasNoSlideTextAndGeometryReallyInherits() throws {
         let deck = try Presentation()
         try deck.compileThemeMaster()

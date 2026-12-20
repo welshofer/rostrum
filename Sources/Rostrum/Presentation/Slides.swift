@@ -219,16 +219,21 @@ public final class Slides: Sequence {
                 return try sectionManager.maintainSectionMembership(order: remainingIDs)
             }()
             : nil
+        try removeSlidePart(slidePart, relationshipID: rId)
+        list.removeChild(entry)
+        sections?.commit()
+        presentationPart.markDirty()
+    }
+
+    /// Template extraction removes the presentation relationships in one batch.
+    func removeSlidePart(_ slidePart: Part, relationshipID: String?) throws {
         let annotations = try annotationRemovalPlan(for: slidePart)
-        presentationPart.rels.remove(rId: rId)
+        if let relationshipID { presentationPart.rels.remove(rId: relationshipID) }
         package.removePart(at: slidePart.uri)
         for annotationURI in annotations.removed { package.removePart(at: annotationURI) }
         for (part, relationships) in annotations.retained {
             part.rels.setItems(relationships)
         }
-        list.removeChild(entry)
-        sections?.commit()
-        presentationPart.markDirty()
     }
 
     /// Move the slide at `from` to position `to` (positions after removal,

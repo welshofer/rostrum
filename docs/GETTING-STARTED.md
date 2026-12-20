@@ -194,6 +194,9 @@ and [column constraints](LAYOUT-ENGINE.md#measured-table-column-widths).
 starter slides and their unused parts while retaining masters, layouts, themes,
 slide dimensions and linked template assets. This is an explicit authoring
 operation; ordinary `Presentation(contentsOf:)` preserves the original document.
+A starter slide must resolve to a unique part through an unambiguous
+relationship ID. Rostrum checks the full slide order before clearing its
+entries and presentation relationships in bulk.
 A template resource that points to a removed starter slide is rejected rather
 than left with a broken relationship.
 
