@@ -136,6 +136,95 @@ import Testing
         #expect(try reopened.serializedData() == saved)
     }
 
+    @Test func savedLineAndAreaBreakAtGapsWithoutLosingIsolatedObservations() throws {
+        let values: [Double?] = [nil, 1, 2, nil, nil, 5, nil, 3, 4, nil]
+        for kind in [ChartKind.line, .area] {
+            let deck = try make(kind, categories: values.indices.map { "C\($0)" },
+                series: [.init(name: "Measured", values: values)], options: .init(dataLabels: .init(showValue: true)))
+            let saved = try deck.serializedData()
+            let reopened = try Presentation(data: saved)
+            let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+            let runs = descendants(svg, "polyline").compactMap { $0[attribute: "points"]?.split(separator: " ").count }
+            #expect(runs == [2, 2])
+            let areas = descendants(svg, "polygon").compactMap { $0[attribute: "points"]?.split(separator: " ").count }
+            #expect(areas == (kind == .area ? [4, 4] : []))
+            #expect(try groups(reopened, role: "data-label").map(\.textContent) == ["1", "2", "5", "3", "4"])
+            #expect(reopened.charts.first?.series.first?.values == values)
+            #expect(try reopened.serializedData() == saved)
+        }
+    }
+
+    @Test func lineSpanAndZeroAffectGeometryButNotDataOrMarkers() throws {
+        let deck = try make(.line, categories: ["A", "B", "C", "D", "E"],
+                            series: [.init(name: "S", values: [0, 3, nil, 4, 5])])
+        let chart = try #require(deck.charts.first)
+        let node = try #require(chart.root?.firstChild(named: "c:chart"))
+        let mode = try #require(node.firstChild(named: "c:dispBlanksAs"))
+        let series = try #require(chart.seriesElements.first)
+        series.firstChild(named: "c:marker")?.firstChild(named: "c:symbol")?[attribute: "val"] = "circle"
+        for policy in ["span", "zero"] {
+            mode[attribute: "val"] = policy
+            let svg = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+            let lines = descendants(svg, "polyline")
+            try #require(lines.count == 1)
+            let points = try #require(lines[0][attribute: "points"]).split(separator: " ")
+            try #require(points.count == (policy == "span" ? 4 : 5))
+            if policy == "zero" {
+                #expect(points[2].split(separator: ",").last == points[0].split(separator: ",").last)
+            }
+            #expect(descendants(svg, "circle").count == 4)
+            #expect(chart.series[0].values[2] == nil)
+        }
+        node.removeChildren(named: "c:dispBlanksAs")
+        series.firstChild(named: "c:smooth")?[attribute: "val"] = "1"
+        let curves = descendants(try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8)), "path")
+        #expect(curves.count == 2)
+        #expect(curves.allSatisfy { $0[attribute: "d"]?.filter { $0 == "C" }.count == 1 })
+    }
+
+    @Test func cachedNAConnectsUnlessOfficeExplicitlyTreatsItAsBlank() throws {
+        let deck = try make(.line, categories: ["A", "B", "C", "D", "E"],
+                            series: [.init(name: "S", values: [1, 2, 3, 4, 5])])
+        let chart = try #require(deck.charts.first)
+        let wrapper = try #require(chart.seriesElements.first?.firstChild(named: "c:val"))
+        let cache = try #require(Chart.numberCache(in: wrapper))
+        let error = try #require(cache.children(named: "c:pt").first { $0[attribute: "idx"] == "2" })
+        error.firstChild(named: "c:v")?.children = [.text("#N/A")]
+        let node = try #require(chart.root?.firstChild(named: "c:chart"))
+        let connected = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+        #expect(descendants(connected, "polyline").compactMap { $0[attribute: "points"]?.split(separator: " ").count } == [4])
+        node.appendElement(try XML.parse(Data("""
+        <c:extLst><c:ext uri="{56B9EC1D-385E-4148-901F-78D8002777C0}" xmlns:c16r3="http://schemas.microsoft.com/office/drawing/2017/03/chart">
+          <c16r3:dataDisplayOptions16><c16r3:dispNaAsBlank val="1"/></c16r3:dataDisplayOptions16>
+        </c:ext></c:extLst>
+        """.utf8)))
+        chart.part.markDirty()
+        let reopened = try Presentation(data: deck.serializedData())
+        let split = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+        #expect(descendants(split, "polyline").compactMap { $0[attribute: "points"]?.split(separator: " ").count } == [2, 2])
+    }
+
+    @Test func scatterGapsKeepOriginalXYMarkersAndDoNotConnectAcrossMissingY() throws {
+        let deck = try Presentation()
+        try deck.slides[0].shapes.addScatterChart(.init(points: [(1, 1), (2, 3), (3, 5), (4, 6), (5, 4)]), frame: frame)
+        let chart = try #require(deck.charts.first)
+        let wrapper = try #require(chart.seriesElements.first?.firstChild(named: "c:yVal"))
+        let cache = try #require(Chart.numberCache(in: wrapper))
+        let missing = try #require(cache.children(named: "c:pt").first { $0[attribute: "idx"] == "2" })
+        cache.removeChild(missing)
+        chart.part.markDirty()
+        let reopened = try Presentation(data: deck.serializedData())
+        let source = try #require(reopened.charts.first)
+        let mode = try #require(source.root?.firstChild(named: "c:chart")?.firstChild(named: "c:dispBlanksAs"))
+        for (policy, expected) in [("gap", [2, 2]), ("span", [4]), ("zero", [5])] {
+            mode[attribute: "val"] = policy
+            let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+            let runs = descendants(svg, "polyline").compactMap { $0[attribute: "points"]?.split(separator: " ").count }
+            #expect(runs == expected)
+            #expect(descendants(svg, "circle").count == 4)
+        }
+    }
+
     @Test func pieLabelsRenderPercentagesAndPackWithoutCollisions() throws {
         for kind in [ChartKind.pie, .doughnut] {
             let deck = try make(kind, categories: ["First contribution", "Second contribution", "Third contribution", "Final contribution"],
