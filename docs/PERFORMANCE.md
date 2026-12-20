@@ -1,5 +1,13 @@
 # Performance measurements
 
+## Slide-order reads
+
+Iteration, outline extraction and prevailing-background queries snapshot the
+ordered slide targets once per operation using the existing relationship ID
+index. Parts are resolved as needed. Outline warnings keep the original slide
+numbers even when a relationship or part is missing. A later operation sees
+edits to the slide order without requiring explicit cache invalidation.
+
 ## Latest reconciled measurements
 
 The 2026-11-20 archive slice and codec follow-up replaces single-byte `CRC32`

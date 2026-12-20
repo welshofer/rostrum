@@ -46,27 +46,44 @@ public final class Slides: Sequence {
     public func slide(at index: Int) throws -> Slide {
         let list = try existingSldIdLst()
         var total = 0
-        var targetEntry: XML.Element?
         if let list {
-            for node in list.children {
-                if case .element(let element) = node {
-                    if total == index {
-                        targetEntry = element
-                        break
-                    }
-                    total += 1
+            for case let .element(entry) in list.children {
+                if total == index {
+                    return try resolve(slideURI(for: entry, base: presentationPart.uri.baseURI), at: index)
                 }
+                total += 1
             }
         }
-        guard let entry = targetEntry else {
-            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(total)")
-        }
+        throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(total)")
+    }
+
+    private func slideURI(for entry: XML.Element, base: String) -> PackURI? {
         guard let rId = entry[attribute: "r:id"],
-              let rel = presentationPart.rels.relationship(withId: rId) else {
+              let rel = presentationPart.rels.relationship(withId: rId) else { return nil }
+        return PackURI.resolve(target: rel.target, relativeTo: base)
+    }
+
+    private func resolve(_ uri: PackURI?, at index: Int) throws -> Slide {
+        guard let uri else {
             throw RostrumError.packageInvalid("sldId at index \(index) has no resolvable r:id")
         }
-        let uri = PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI)
         return Slide(part: try package.part(at: uri), package: package)
+    }
+
+    /// Snapshot identities, not parts. Keep a slot for broken relationships so
+    /// numbered readers can report them without renumbering later slides.
+    func indexedSnapshot() -> some RandomAccessCollection<Result<Slide, Error>> {
+        var uris: [PackURI?] = []
+        if let list = try? existingSldIdLst() {
+            let base = presentationPart.uri.baseURI
+            uris.reserveCapacity(list.children.count)
+            for case let .element(entry) in list.children {
+                uris.append(slideURI(for: entry, base: base))
+            }
+        }
+        return uris.indices.lazy.map { index in
+            Result { try self.resolve(uris[index], at: index) }
+        }
     }
 
     /// Iterates an operation-local snapshot of the resolvable slide identities. Entries whose relationship or part is
@@ -74,27 +91,7 @@ public final class Slides: Sequence {
     /// must never abort the host process. Use `slide(at:)` to surface the
     /// underlying error for a specific index.
     public func makeIterator() -> AnyIterator<Slide> {
-        // Snapshot the operation, not the mutable DOM's lifetime. This avoids
-        // rescanning the entire slide-id list and relationships for each item.
-        guard let list = try? existingSldIdLst() else { return AnyIterator { nil } }
-        var byID: [String: Relationship] = [:]
-        byID.reserveCapacity(presentationPart.rels.items.count)
-        for rel in presentationPart.rels.items where byID[rel.rId] == nil { byID[rel.rId] = rel }
-        var uris: [PackURI] = []
-        uris.reserveCapacity(list.children.count)
-        for node in list.children {
-            guard case .element(let entry) = node,
-                  let id = entry[attribute: "r:id"],
-                  let rel = byID[id] else { continue }
-            uris.append(PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI))
-        }
-        var iterator = uris.makeIterator()
-        return AnyIterator {
-            while let uri = iterator.next() {
-                if let part = try? self.package.part(at: uri) { return Slide(part: part, package: self.package) }
-            }
-            return nil
-        }
+        AnyIterator(indexedSnapshot().lazy.compactMap { try? $0.get() }.makeIterator())
     }
 
     // MARK: - Mutation

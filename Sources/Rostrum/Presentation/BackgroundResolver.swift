@@ -232,8 +232,7 @@ public extension Presentation {
     var prevailingBackground: Color? {
         var tally: [Color: Int] = [:]
         var counted = 0
-        for index in 0..<slides.count {
-            guard let slide = try? slides[index] else { continue }
+        for slide in slides {
             counted += 1
             if let colour = slide.effectiveBackgroundColor { tally[colour, default: 0] += 1 }
         }
