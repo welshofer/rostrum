@@ -49,12 +49,16 @@ public final class Slides: Sequence {
         if let list {
             for case let .element(entry) in list.children {
                 if total == index {
-                    return try resolve(slideURI(for: entry, base: presentationPart.uri.baseURI), at: index)
+                    return try resolve(entry, at: index)
                 }
                 total += 1
             }
         }
         throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(total)")
+    }
+
+    func resolve(_ entry: XML.Element, at index: Int) throws -> Slide {
+        try resolve(slideURI(for: entry, base: presentationPart.uri.baseURI), at: index)
     }
 
     private func slideURI(for entry: XML.Element, base: String) -> PackURI? {

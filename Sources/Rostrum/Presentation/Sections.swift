@@ -576,16 +576,28 @@ public final class Section {
     /// The section's GUID id.
     public var id: String { element[attribute: "id"] ?? "" }
 
-    /// Indices (into the deck's slide order) of the slides in this section.
-    public var slideIndices: [Int] {
+    private func compactMapMembers<T>(_ transform: (XML.Element, Int) -> T?) -> [T] {
         guard let root = try? presentationPart.dom() else { return [] }
         let names = SectionNamespaces(root)
-        let ids = names.children(root, "sldIdLst", namespace: MinimalTemplate.nsP).first
-            .map { names.children($0, "sldId", namespace: MinimalTemplate.nsP) }?
-            .compactMap { $0[attribute: "id"].flatMap(Int.init) } ?? []
-        let indexOf = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        return names.members(element).compactMap { $0[attribute: "id"].flatMap(Int.init) }
-            .compactMap { indexOf[$0] }
+        guard let list = names.children(root, "sldIdLst", namespace: MinimalTemplate.nsP).first else { return [] }
+        // Slides counts every element slot, even when its ID cannot identify a member.
+        let entries = list.childElements
+        var indexOf: [Int: Int] = [:]
+        indexOf.reserveCapacity(entries.count)
+        for (index, entry) in entries.enumerated() {
+            guard names.matches(entry, "sldId", namespace: MinimalTemplate.nsP),
+                  let id = entry[attribute: "id"].flatMap(Int.init), indexOf[id] == nil else { continue }
+            indexOf[id] = index
+        }
+        return names.members(element).compactMap { member in
+            guard let id = member[attribute: "id"].flatMap(Int.init), let index = indexOf[id] else { return nil }
+            return transform(entries[index], index)
+        }
+    }
+
+    /// Indices into the original slide order, skipping members with no matching slide ID.
+    public var slideIndices: [Int] {
+        compactMapMembers { _, index in index }
     }
 
     public var slideCount: Int {
@@ -597,7 +609,7 @@ public final class Section {
     /// (matching `Slides` iteration semantics on malformed decks).
     public var slides: [Slide] {
         let all = Slides(package: package, presentationPart: presentationPart)
-        return slideIndices.compactMap { try? all.slide(at: $0) }
+        return compactMapMembers { entry, index in try? all.resolve(entry, at: index) }
     }
 }
 

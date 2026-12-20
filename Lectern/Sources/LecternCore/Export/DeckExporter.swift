@@ -136,10 +136,11 @@ public enum DeckExporter {
         if !sections.isEmpty {
             lines += ["", "## Sections", ""]
             for section in sections {
-                if section.slideIndices.isEmpty {
+                let indices = section.slideIndices
+                if indices.isEmpty {
                     lines.append("- \(inline(section.name))")
                 } else {
-                    let slides = section.slideIndices.map { String($0 + 1) }.joined(separator: ", ")
+                    let slides = indices.map { String($0 + 1) }.joined(separator: ", ")
                     lines.append("- \(inline(section.name)) — slides \(slides)")
                 }
             }

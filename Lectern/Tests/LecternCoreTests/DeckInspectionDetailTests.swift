@@ -139,6 +139,22 @@ import Rostrum
         #expect(inspection.outlineWarnings.contains { $0.contains("slide 2 cannot be resolved") })
     }
 
+    @Test func missingIDDoesNotRenumberLaterSectionsInInspectionOrMarkdown() throws {
+        let deck = try Presentation(data: deckData())
+        let main = try deck.package.mainDocumentPart()
+        let first = try #require(try main.dom().firstChild(named: "p:sldIdLst")?.childElements.first)
+        first[attribute: "id"] = nil
+        main.markDirty()
+        try withDeckFile(try deck.serializedData()) { url in
+            let inspection = try DeckInspector.inspect(deckAt: url, renderPreviews: false)
+            #expect(inspection.sections.map(\.slideIndices) == [[1], [2, 3]])
+            let export = try DeckExporter.export(deckAt: url, into: url.deletingLastPathComponent())
+            let text = try String(contentsOf: export.markdownFile, encoding: .utf8)
+            #expect(text.contains("Opening — slides 2\n"))
+            #expect(text.contains("Results — slides 3, 4\n"))
+        }
+    }
+
     @Test func reportsTemplateAndSlideShowKinds() throws {
         for kind in [DocumentKind.template, .slideShow] {
             let deck = try Presentation()
