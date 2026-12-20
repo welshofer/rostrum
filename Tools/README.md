@@ -59,8 +59,10 @@ order is the insertion semantic.
 
 `Tools/ppt-check.sh <file.pptx>` opens the deck in Microsoft PowerPoint via
 LaunchServices (the double-click code path — scripted AppleScript opens skip
-the integrity check and give false negatives), watches for the repair dialog
-via Accessibility, auto-dismisses it, and prints OK / REPAIR / STUCK. This is
+the integrity check and give false negatives). It watches for repair dialogs
+via Accessibility without dismissing them. Only a clean, saved, uniquely named
+test copy at the verified absolute path is closed. If the check fails, it
+prints the retained copy's path; see [exit codes](../CONTRIBUTING.md#the-acceptance-oracle). This is
 the only oracle that catches what PowerPoint's strictest validation catches;
 python-pptx and LibreOffice both tolerated the shared-theme bug this tool
 found.

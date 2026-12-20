@@ -55,7 +55,9 @@ dialog. This catches format bugs that `xmllint`, python-pptx, and LibreOffice
 all tolerate. If you touch the packaging or a part's XML, run it.
 
 The helper opens a uniquely named private copy, matches its absolute path,
-and closes only that copy after a clean open. It never closes unrelated work.
+and closes only that copy after a clean open. Both PowerPoint checkers accept a
+macOS `/var` or `/tmp` spelling of a `/private` path only when the two paths
+resolve to the same file. A matching document name alone is never enough.
 Exit codes are 0 for accepted, 1 for repair or a target rejection dialog, 2 for invalid input, 3 for timeout,
 and 4 for automation failure or an ambiguous dialog. Failed checks retain the
 copy and print its path; inspect and close that disposable presentation yourself.
