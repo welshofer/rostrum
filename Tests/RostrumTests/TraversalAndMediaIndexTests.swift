@@ -48,6 +48,37 @@ import Testing
         #expect(deck.outline().slides.map(\.number) == [1, 2, 4])
     }
 
+    @Test func throwingBulkOperationsKeepOriginalIndicesAndStopAtBrokenSlots() throws {
+        let deck = try Presentation()
+        let first = try deck.slides[0]
+        try deck.slides.add()
+        let third = try deck.slides.add()
+        let list = try #require(deck.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        list.children.insert(.text("\n"), at: 0)
+        let second = list.childElements[1]
+        let id = try #require(second[attribute: "r:id"])
+        second[attribute: "r:id"] = "missing"
+        try deck.showSlideNumbers(from: 2)
+        try deck.showDate(from: Int.max)
+        #expect(first.shapes.count == 0)
+        #expect(third.shapes.count == 1)
+        #expect(try third.part.dom().textContent.contains("3"))
+        #expect(throws: RostrumError.self) { try deck.footer("Footer", from: Int.min) }
+        #expect(first.shapes.count == 1)
+        #expect(third.shapes.count == 1)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: RostrumError.self) { try deck.exportSVG(to: dir) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["slide-01.svg"])
+        second[attribute: "r:id"] = id
+        let urls = try deck.exportSVG(to: dir)
+        #expect(urls.map(\.lastPathComponent) == ["slide-01.svg", "slide-02.svg", "slide-03.svg"])
+        for (index, url) in urls.enumerated() {
+            #expect(try String(contentsOf: url, encoding: .utf8) == deck.renderSVG(slideAt: index))
+        }
+    }
+
     @Test func mediaIndexInvalidatesOnEveryByteAndMembershipChange() throws {
         let p = OPCPackage()
         let a = Data([1,2,3]), b = Data([4,5,6])

@@ -72,17 +72,20 @@ public final class Slides: Sequence {
 
     /// Snapshot identities, not parts. Keep a slot for broken relationships so
     /// numbered readers can report them without renumbering later slides.
-    func indexedSnapshot() -> some RandomAccessCollection<Result<Slide, Error>> {
+    func indexedSnapshot(from firstSlide: Int = 0) -> some RandomAccessCollection<Result<Slide, Error>> {
+        let start = Swift.max(0, firstSlide)
         var uris: [PackURI?] = []
-        if let list = try? existingSldIdLst() {
+        if let list = try? existingSldIdLst(), start < list.children.count {
             let base = presentationPart.uri.baseURI
-            uris.reserveCapacity(list.children.count)
+            uris.reserveCapacity(list.children.count - start)
+            var skip = start
             for case let .element(entry) in list.children {
+                if skip > 0 { skip -= 1; continue }
                 uris.append(slideURI(for: entry, base: base))
             }
         }
         return uris.indices.lazy.map { index in
-            Result { try self.resolve(uris[index], at: index) }
+            Result { try self.resolve(uris[index], at: start + index) }
         }
     }
 
