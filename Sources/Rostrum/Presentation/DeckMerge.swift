@@ -517,7 +517,7 @@ extension Slides {
         guard position >= 0, position <= count else {
             throw RostrumError.packageInvalid("import insertion index \(position) out of range 0...\(count)")
         }
-        let slides = try importSlides(from: source, indices: [index], insertAt: position)
+        let slides = try importSlides(from: source, selected: [source.slides.slide(at: index)], insertAt: position)
         return slides[0]
     }
 
@@ -526,22 +526,24 @@ extension Slides {
     /// Embedded fonts follow the same preservation/conflict rules as `import`.
     @discardableResult
     public func importAll(from source: Presentation, at indices: Range<Int>? = nil) throws -> [Slide] {
-        let range = indices ?? 0..<source.slides.count
-        guard range.lowerBound >= 0, range.upperBound <= source.slides.count else {
+        let slides = source.slides
+        let sourceCount = slides.count
+        let range = indices ?? 0..<sourceCount
+        guard range.lowerBound >= 0, range.upperBound <= sourceCount else {
             throw RostrumError.packageInvalid("import range is outside source slides")
         }
-        return try importSlides(from: source, indices: Array(range), insertAt: count)
+        let selected = try slides.indexedSnapshot(from: range.lowerBound, limit: range.count).map { try $0.get() }
+        return try importSlides(from: source, selected: selected, insertAt: count)
     }
 
-    private func importSlides(from source: Presentation, indices: [Int], insertAt: Int) throws -> [Slide] {
-        guard !indices.isEmpty else { return [] }
-        let sourceSlides = try indices.map { try source.slides.slide(at: $0) }
-        let firstID = try nextSldId()
-        guard indices.count - 1 <= OOXMLBounds.slideID.upperBound - firstID else {
+    private func importSlides(from source: Presentation, selected sourceSlides: [Slide], insertAt: Int) throws -> [Slide] {
+        guard !sourceSlides.isEmpty else { return [] }
+        let dom = try destPresentationPart.dom()
+        let existingList = dom.firstChild(named: "p:sldIdLst")
+        let firstID = try nextSlideID(in: existingList)
+        guard sourceSlides.count - 1 <= OOXMLBounds.slideID.upperBound - firstID else {
             throw RostrumError.packageInvalid("not enough slide IDs remain for import")
         }
-        let dom = try destPresentationPart.dom()
-        let list = try destSldIdLst()
         let allowedSlides = Set(sourceSlides.map { $0.part.uri })
         let copier = SlideCopier(source: source.package, dest: destPackage,
                                  destPresentation: destPresentationPart,
@@ -554,22 +556,23 @@ extension Slides {
             try copier.importAnnotations(on: uri, slideID: id)
             copied.append((uri, id))
         }
-        let existing = list.childElements
-        guard insertAt >= 0, insertAt <= existing.count else {
-            throw RostrumError.packageInvalid("import insertion index \(insertAt) out of range 0...\(existing.count)")
+        var entries = existingList?.childElements ?? []
+        guard insertAt >= 0, insertAt <= entries.count else {
+            throw RostrumError.packageInvalid("import insertion index \(insertAt) out of range 0...\(entries.count)")
         }
         let insertedIDs = copied.map(\.id)
-        let sectionOrder = existing[..<insertAt].compactMap { $0[attribute: "id"].flatMap(Int.init) }
+        let sectionOrder = entries[..<insertAt].compactMap { $0[attribute: "id"].flatMap(Int.init) }
             + insertedIDs
-            + existing[insertAt...].compactMap { $0[attribute: "id"].flatMap(Int.init) }
+            + entries[insertAt...].compactMap { $0[attribute: "id"].flatMap(Int.init) }
         let sections = try Sections(package: package, presentationPart: presentationPart)
             .maintainSectionMembership(order: sectionOrder, insertedAt: insertAt,
                                       insertedIDs: insertedIDs)
         // The package graph and annotation author/anchor transforms are now
         // validated. No throwing operation follows the commit boundary.
+        let list = existingList ?? dom.getOrAddChild("p:sldIdLst")
         copier.commit()
         wireNewMasters(copier.newMasters, copier, in: dom)
-        var entries = list.childElements
+        entries.reserveCapacity(entries.count + copied.count)
         for (offset, copy) in copied.enumerated() {
             let rId = destPresentationPart.rels.add(type: RelType.slide,
                 target: destPresentationPart.uri.relativeReference(to: copy.uri))
@@ -589,21 +592,6 @@ extension Slides {
 
     private var destPackage: OPCPackage { package }
     private var destPresentationPart: Part { presentationPart }
-
-    private func destSldIdLst() throws -> XML.Element {
-        try destPresentationPart.dom().getOrAddChild("p:sldIdLst", beforeAnyOf: ["p:sldSz", "p:notesSz"])
-    }
-
-    private func nextSldId() throws -> Int {
-        let used = ((try? destSldIdLst())?.childElements
-            .compactMap { $0.boundedInt("id", in: OOXMLBounds.slideID) }) ?? []
-        let highest = Swift.max(255, used.max() ?? 255)
-        guard highest < OOXMLBounds.slideID.upperBound else {
-            throw RostrumError.packageInvalid(
-                "slide ids reach the format's maximum; there is no id left to assign")
-        }
-        return highest + 1
-    }
 
     private func wireNewMasters(_ masters: [PackURI], _ copier: SlideCopier, in dom: XML.Element) {
         guard !masters.isEmpty else { return }

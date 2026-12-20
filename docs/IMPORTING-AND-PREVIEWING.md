@@ -123,6 +123,10 @@ copying only the slide's relationships would lose them. All embedded families
 travel with a nonempty import, including fonts used through inherited themes,
 notes, or unmodeled content.
 
+Range imports resolve only the requested slide positions before committing the
+copy. A refused import leaves even a zero-slide template's missing `p:sldIdLst`
+absent. The first successful import creates that list in presentation order.
+
 Matching family/style declarations with identical payloads and compatible
 metadata are reused. Missing styles are added. Different bytes for the same
 case-insensitive family/style, incompatible opaque metadata, or broken font

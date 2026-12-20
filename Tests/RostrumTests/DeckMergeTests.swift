@@ -82,6 +82,42 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func failedImportDoesNotMaterializeAnEmptyTemplatesSlideList(batch: Bool) throws {
+        let empty = try Presentation()
+        empty.documentKind = .template
+        try empty.slides.remove(at: 0)
+        try empty.presentationPart.dom().removeChildren(named: "p:sldIdLst")
+        empty.presentationPart.markDirty()
+        let bytes = try empty.serializedData()
+        let destination = try Presentation(data: bytes)
+        let root = try destination.presentationPart.dom()
+        let relationships = destination.presentationPart.rels.items
+
+        let source = try Presentation()
+        try source.slides.add().setBackground(.solid(Color("426699")))
+        let broken = try source.slides.add()
+        broken.part.rels.add(type: RelType.image, target: "../media/absent.png")
+        #expect(throws: RostrumError.self) {
+            if batch {
+                _ = try destination.slides.importAll(from: source, at: 1..<3)
+            } else {
+                _ = try destination.slides.import(from: source, at: 2)
+            }
+        }
+        #expect(root.firstChild(named: "p:sldIdLst") == nil)
+        #expect(!destination.presentationPart.isDirty)
+        #expect(destination.presentationPart.rels.items == relationships)
+        #expect(try destination.serializedData() == bytes)
+
+        let imported = try destination.slides.importAll(from: source, at: 1..<2)
+        #expect(imported.count == 1)
+        let reopened = try Presentation(data: destination.serializedData())
+        #expect(reopened.slideCount == 1)
+        #expect(try reopened.slides[0].effectiveBackgroundColor == Color("426699"))
+        #expect(try reopened.validate().isEmpty)
+    }
+
     /// The `sldMasterId`/`sldLayoutId` values share one global id namespace;
     /// a copied master must be renumbered off the source's ids, or PowerPoint
     /// silently "repairs" the deck. Assert uniqueness after import.
