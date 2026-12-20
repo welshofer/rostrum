@@ -72,16 +72,17 @@ public final class Slides: Sequence {
 
     /// Snapshot identities, not parts. Keep a slot for broken relationships so
     /// numbered readers can report them without renumbering later slides.
-    func indexedSnapshot(from firstSlide: Int = 0) -> some RandomAccessCollection<Result<Slide, Error>> {
+    func indexedSnapshot(from firstSlide: Int = 0, limit: Int = .max) -> some RandomAccessCollection<Result<Slide, Error>> {
         let start = Swift.max(0, firstSlide)
         var uris: [PackURI?] = []
-        if let list = try? existingSldIdLst(), start < list.children.count {
+        if limit > 0, let list = try? existingSldIdLst(), start < list.children.count {
             let base = presentationPart.uri.baseURI
-            uris.reserveCapacity(list.children.count - start)
+            uris.reserveCapacity(Swift.min(list.children.count - start, limit))
             var skip = start
             for case let .element(entry) in list.children {
                 if skip > 0 { skip -= 1; continue }
                 uris.append(slideURI(for: entry, base: base))
+                if uris.count == limit { break }
             }
         }
         return uris.indices.lazy.map { index in
@@ -299,7 +300,7 @@ public final class Slides: Sequence {
     }
 
     /// sldId values live in 256..<2147483648.
-    private func nextSlideID(in list: XML.Element?) throws -> Int {
+    func nextSlideID(in list: XML.Element?) throws -> Int {
         // Bounded: an id of Int.max parses fine and then overflows the +1.
         var highest = 255
         if let list {
