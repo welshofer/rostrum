@@ -291,46 +291,63 @@ import Rostrum
         #expect(DeckCardIndex.build(from: fallback) == DeckCard(slideCount: 1))
     }
 
+    @Test func cancelledMemoryHitReturnsNilWithoutDiscardingTheCard() async throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let probe = BuildProbe()
+        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let file = deck("Cached", in: dir)
+        let expected = DeckCard(slideCount: 6)
+        #expect(await index.card(for: file) == expected)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await index.card(for: file)
+        }
+        #expect(await cancelled.value == nil)
+        #expect(await index.card(for: file) == expected)
+        #expect(await probe.count(for: "Cached") == 1)
+    }
+
     @Test func cancellingOneSharedCallerReturnsNilImmediatelyWhileOtherCallerWaits() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe(gatedNames: ["G"], expectedStarts: 1)
-        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let registrations = AsyncStream<Int>.makeStream()
+        let index = DeckCardIndex(directory: dir,
+            onRegistration: { registrations.continuation.yield($0) }, build: { await probe.build($0) })
         let deckG = deck("G", in: dir)
 
-        let task1 = Task { await index.card(for: deckG) }
+        enum Outcome { case returned(DeckCard?), timedOut, cancelled }
+        // Capture the first event at its source. An extra task waiting for
+        // task1.value can lose the race even after the request has returned.
+        let race = AsyncStream<Outcome>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let task1 = Task {
+            let card = await index.card(for: deckG)
+            race.continuation.yield(.returned(card))
+        }
         await probe.waitForGatedStarts()
+        var registration = registrations.stream.makeAsyncIterator()
+        #expect(await registration.next() == 1)
         let task2 = Task { await index.card(for: deckG) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(await registration.next() == 2)
 
         task1.cancel()
-
-        // Race task1 completion against a bounded timeout BEFORE releasing the parse gate.
-        enum Outcome { case returned(DeckCard?), timedOut, cancelled }
-        let outcome = await withTaskGroup(of: Outcome.self) { group in
-            group.addTask { .returned(await task1.value) }
-            group.addTask {
-                do {
-                    try await Task.sleep(nanoseconds: 500_000_000)
-                } catch {
-                    return .cancelled
-                }
-                return .timedOut
+        let timeout = Task {
+            do {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                race.continuation.yield(.timedOut)
+            } catch {
+                race.continuation.yield(.cancelled)
             }
-            let first = await group.next()!
-            if case .timedOut = first {
-                // Unblock structured TaskGroup cleanup after capturing the timeout verdict.
-                await probe.releaseAll()
-            }
-            group.cancelAll()
-            return first
         }
-
+        var results = race.stream.makeAsyncIterator()
+        let outcome = await results.next()
+        timeout.cancel()
+        await timeout.value
         switch outcome {
         case .returned(let card):
             #expect(card == nil)
         case .timedOut:
             Issue.record("Cancelled coalesced caller hung waiting for another caller's in-flight parse")
-        case .cancelled:
+        case .cancelled, nil:
             Issue.record("Unexpected cancellation of timeout task before caller returned")
         }
 
