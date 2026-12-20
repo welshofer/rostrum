@@ -49,9 +49,13 @@ enum BackgroundResolver {
     /// through the master's colour map, which is what turns `tx1` into the
     /// deck's near-black rather than into a literal.
     /// Preserve the selected paint and its relationship owner for the renderer.
-    static func fill(chain parts: [Part], theme: Theme) -> (paint: XML.Element, owner: Part)? {
+    /// The optional visitor sees each consulted background and any selected
+    /// theme entry before placeholder substitution, with their original owners.
+    static func fill(chain parts: [Part], theme: Theme,
+                     inspect: ((XML.Element, Part, String) -> Void)? = nil) -> (paint: XML.Element, owner: Part)? {
         for part in parts {
             guard let bg = (try? part.dom())?.firstChild(named: "p:cSld")?.firstChild(named: "p:bg") else { continue }
+            inspect?(bg, part, "/p:cSld/p:bg")
             if let pr = bg.firstChild(named: "p:bgPr") {
                 // Preserve the established fallback for an invalid colour.
                 if let solid = pr.firstChild(named: "a:solidFill"), colour(in: solid, theme: theme) == nil { continue }
@@ -63,11 +67,13 @@ enum BackgroundResolver {
                       let matrix = (try? theme.part.dom())?.firstChild(named: "a:themeElements")?.firstChild(named: "a:fmtScheme") else {
                     wrapper.appendElement(XML.Element("a:noFill")); return (wrapper, part)
                 }
-                let list = matrix.firstChild(named: index < 1000 ? "a:fillStyleLst" : "a:bgFillStyleLst")?.childElements ?? []
+                let name = index < 1000 ? "a:fillStyleLst" : "a:bgFillStyleLst"
+                let list = matrix.firstChild(named: name)?.childElements ?? []
                 let offset = index < 1000 ? index - 1 : index - 1001
                 guard list.indices.contains(offset) else {
                     wrapper.appendElement(XML.Element("a:noFill")); return (wrapper, part)
                 }
+                inspect?(list[offset], theme.part, "/a:theme/a:themeElements/a:fmtScheme/\(name)[\(offset + 1)]")
                 let paint = list[offset].deepCopy()
                 // phClr substitutes the reference colour element (preserving alpha and
                 // transforms on p:bgRef); transforms on the matrix phClr then apply in order.
