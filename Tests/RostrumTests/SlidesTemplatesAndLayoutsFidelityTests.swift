@@ -26,6 +26,67 @@ struct SlidesTemplatesAndLayoutsFidelityTests {
         #expect(try reopened.serializedData() == bytes)
     }
 
+    @Test(arguments: ["alias", "default", "rebound", "duplicate", "relationship"])
+    func sectionlessEditsRefuseAnUnsafeSlideList(kind: String) throws {
+        let source = try Presentation()
+        try source.slides.add()
+        source.documentKind = .template
+        let root = try source.presentationPart.dom()
+        let list = try #require(root.firstChild(named: "p:sldIdLst"))
+        switch kind {
+        case "alias":
+            root[attribute: "xmlns:pres"] = MinimalTemplate.nsP
+            list.name = "pres:sldIdLst"
+        case "default":
+            list.name = "sldIdLst"
+            list[attribute: "xmlns"] = MinimalTemplate.nsP
+        case "rebound": list[attribute: "xmlns:p"] = "urn:foreign"
+        case "duplicate": root.appendElement(list.deepCopy())
+        default:
+            list[attribute: "xmlns:r"] = "urn:foreign"
+            for entry in list.childElements { entry[attribute: "xmlns:r"] = MinimalTemplate.nsR }
+        }
+        source.presentationPart.markDirty()
+        let bytes = try source.serializedData()
+        var edits: [(Presentation) throws -> Void] = [
+            { _ = try $0.slides.add() },
+            { _ = try $0.slides.import(from: Presentation(), at: 0) },
+            { _ = try $0.slides.importAll(from: Presentation()) },
+            { _ = try $0.slides.duplicate(at: 0) },
+        ]
+        if kind != "relationship" {
+            edits.append { try $0.slides.move(from: 0, to: 1) }
+            edits.append { try $0.slides.remove(at: 0) }
+            #expect(throws: RostrumError.self) { _ = try Presentation.fromTemplate(data: bytes) }
+        }
+        for edit in edits {
+            let deck = try Presentation(data: bytes)
+            let dom = try deck.presentationPart.dom()
+            let markup = dom.serialized()
+            let relationships = deck.presentationPart.rels.items
+            #expect(throws: RostrumError.self) { try edit(deck) }
+            #expect(!deck.presentationPart.isDirty)
+            #expect(dom.serialized() == markup)
+            #expect(deck.presentationPart.rels.items == relationships)
+            #expect(try deck.serializedData() == bytes)
+        }
+    }
+
+    @Test func unrelatedListLookalikesDoNotBlockTheFirstSlide() throws {
+        let deck = try Presentation()
+        try deck.slides.remove(at: 0)
+        let root = try deck.presentationPart.dom()
+        root.removeChildren(named: "p:sldIdLst")
+        let other = XML.Element("x:sldIdLst", attributes: [("xmlns:x", "urn:foreign")],
+                                children: [.comment("keep")])
+        root.appendElement(other)
+        deck.presentationPart.markDirty()
+        try deck.slides.add()
+        let reopened = try Presentation(data: deck.serializedData())
+        #expect(reopened.slides.count == 1)
+        #expect(try reopened.presentationPart.dom().firstChild(named: "x:sldIdLst")?.serialized() == other.serialized())
+    }
+
     @Test func nextSlideURIAvoidsCaseAndUntypedCollisionsAndReusesRemovedSlots() throws {
         let deck = try Presentation()
         // Plant an uppercase slide part at SLIDE2.XML.

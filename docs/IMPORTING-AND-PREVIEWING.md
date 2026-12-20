@@ -127,6 +127,13 @@ Range imports resolve only the requested slide positions before committing the
 copy. A refused import leaves even a zero-slide template's missing `p:sldIdLst`
 absent. The first successful import creates that list in presentation order.
 
+Slide edits and `Presentation.fromTemplate(data:)` require an unambiguous
+`p:sldIdLst` if a slide list exists. They refuse an alternate prefix or default
+namespace on the list instead of treating it as an empty deck. Inserting a
+slide also requires `p` and `r` to identify PresentationML and Office
+relationships where the new entry will be written. Opening and saving an
+untouched file does not impose these editing restrictions.
+
 Matching family/style declarations with identical payloads and compatible
 metadata are reused. Missing styles are added. Different bytes for the same
 case-insensitive family/style, incompatible opaque metadata, or broken font
