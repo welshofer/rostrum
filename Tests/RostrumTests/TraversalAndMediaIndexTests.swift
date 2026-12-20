@@ -13,6 +13,41 @@ import Testing
         ids.removeChild(ids.childElements[0])
         #expect(Array(p.slides).count == 2)
     }
+
+    @Test func bulkReadsPreserveBrokenSlotsAndOnlyCountResolvedBackgrounds() throws {
+        let deck = try Presentation()
+        for _ in 1..<4 { try deck.slides.add() }
+        let slides = Array(deck.slides)
+        try slides[0].setBackground(.solid(Color("125588")))
+        try slides[3].setBackground(.solid(Color("125588")))
+        let ids = try #require(deck.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        ids.children.insert(.text("\n"), at: 0)
+        let second = ids.childElements[1]
+        let originalID = try #require(second[attribute: "r:id"])
+        let iterator = deck.slides.makeIterator()
+        second[attribute: "r:id"] = "missing"
+        deck.presentationPart.markDirty()
+        deck.package.removePart(at: slides[2].part.uri)
+
+        // The old snapshot remembers the second target but observes removal of the third part.
+        #expect(IteratorSequence(iterator).map(\.part.uri) == [slides[0], slides[1], slides[3]].map(\.part.uri))
+        #expect(deck.slides.map(\.part.uri) == [slides[0], slides[3]].map(\.part.uri))
+        #expect(deck.prevailingBackground == Color("125588"))
+        let before = try deck.serializedData()
+        let outline = deck.outline()
+        #expect(outline.slides.map(\.number) == [1, 4])
+        #expect(outline.slides.map(\.folderName) == ["slide-01", "slide-04"])
+        let expectedWarnings = [1, 2].compactMap { index -> String? in
+            do { _ = try deck.slides[index]; return nil }
+            catch { return "slide \(index + 1) could not be read: \(error)" }
+        }
+        #expect(expectedWarnings.count == 2)
+        #expect(outline.warnings == expectedWarnings)
+        #expect(try deck.serializedData() == before)
+        second[attribute: "r:id"] = originalID
+        #expect(deck.outline().slides.map(\.number) == [1, 2, 4])
+    }
+
     @Test func mediaIndexInvalidatesOnEveryByteAndMembershipChange() throws {
         let p = OPCPackage()
         let a = Data([1,2,3]), b = Data([4,5,6])

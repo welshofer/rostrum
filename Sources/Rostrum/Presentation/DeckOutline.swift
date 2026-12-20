@@ -156,14 +156,14 @@ extension Presentation {
     }
 
     public func outline(includeVideoPosters: Bool) -> DeckOutline {
-        let count = slides.count
-        let width = max(2, String(count).count)
+        let entries = slides.indexedSnapshot()
+        let width = max(2, String(entries.count).count)
         var out: [SlideOutline] = []
         var warnings: [String] = []
-        for index in 0..<count {
+        for (index, entry) in entries.enumerated() {
             let number = index + 1
             do {
-                let slide = try slides.slide(at: index)
+                let slide = try entry.get()
                 out.append(SlideOutline(extracting: slide, number: number, folderWidth: width,
                                         includeVideoPosters: includeVideoPosters, warnings: &warnings))
             } catch {
