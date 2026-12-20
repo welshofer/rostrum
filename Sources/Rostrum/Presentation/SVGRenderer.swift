@@ -176,7 +176,7 @@ struct SVGRenderer {
     private func showsMasterShapes(chain: (layout: Part?, master: Part?)) -> Bool {
         for part in [slidePart, chain.layout].compactMap({ $0 }) {
             let visibility = (try? part.dom())?[attribute: "showMasterSp"]
-            if visibility == "0" || (notesContext != nil && visibility == "false") { return false }
+            if visibility == "0" || visibility == "false" { return false }
         }
         return true
     }
