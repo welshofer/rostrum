@@ -110,6 +110,140 @@ import Testing
         })
     }
 
+    @Test func omittedSparseOutlierDoesNotFlattenVisibleBarsOrTruncateReads() throws {
+        let (deck, _) = try make()
+        let chart = try #require(deck.charts.first)
+        let wrapper = try #require(chart.seriesElements.first?.firstChild(named: "c:val"))
+        let cache = try XML.parse(Data("""
+        <c:numLit>
+          <c:pt idx="511"><c:v>4</c:v></c:pt>
+          <c:pt idx="0"><c:v>2</c:v></c:pt>
+        </c:numLit>
+        """.utf8))
+        wrapper.children = [.element(cache)]
+        let visible = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(!visible.problems.fidelityIssues.contains { $0.message.contains("first 512") })
+        let bars = descendants(try XML.parse(Data(visible.svg.utf8)), "rect").filter { $0[attribute: "fill"] != "#FFFFFF" }
+        #expect(bars.count == 2)
+
+        cache.children.insert(.element(try XML.parse(Data("<c:pt idx=\"512\"><c:v>1000000</c:v></c:pt>".utf8))), at: 0)
+        chart.part.markDirty()
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        let preview = try reopened.renderSVGReportingProblems(slideAt: 0)
+        #expect(preview.svg == visible.svg)
+        #expect(preview.problems.fidelityIssues.contains { $0.impact == .omission && $0.message.contains("first 512") })
+        let values = try #require(reopened.charts.first?.series.first?.values)
+        #expect(values.count == 513)
+        #expect(values.prefix(2).elementsEqual([2, nil]))
+        #expect(values.suffix(2).elementsEqual([4, 1_000_000]))
+        #expect(try reopened.serializedData() == bytes)
+    }
+
+    @Test func truncatedPreviewKeepsOneSidedAxisBoundsOutsideVisibleData() throws {
+        for sign in [1.0, -1.0] {
+            let axis = sign > 0 ? AxisOptions(min: 5, majorUnit: 1) : AxisOptions(max: -5, majorUnit: 1)
+            let (deck, root) = try make(values: [2 * sign, 4 * sign], options: .init(valueAxis: axis))
+            let wrapper = try #require(descendants(root, "c:val").first)
+            let cache = try #require(Chart.numberCache(in: wrapper))
+            cache.firstChild(named: "c:ptCount")?[attribute: "val"] = "513"
+            cache.appendElement(try XML.parse(Data("<c:pt idx=\"512\"><c:v>\(100 * sign)</c:v></c:pt>".utf8)))
+            let svg = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+            let ticks = descendants(svg, "g").filter { $0[attribute: "data-rostrum-chart-role"] == "value-axis" }
+            #expect(ticks.contains { $0.textContent == (sign > 0 ? "5" : "-5") })
+            let bars = descendants(svg, "rect").filter { $0[attribute: "fill"] != "#FFFFFF" }
+            #expect(bars.count == 2)
+            #expect(bars.allSatisfy { $0[attribute: "height"] == "0" })
+        }
+    }
+
+    @Test func clippedPlotCannotExpandAnotherPlotsSharedAxis() throws {
+        for sign in [1.0, -1.0] {
+            let deck = try Presentation()
+            let axis = sign > 0 ? AxisOptions(min: 5) : AxisOptions(max: -5)
+            let groups: [ComboChartData.Group] = [
+                .init(kind: .line, series: [.init(name: "Clipped", values: [2 * sign, 4 * sign])]),
+                .init(kind: .barClustered, series: [.init(name: "Visible", values: [5.0001 * sign, 5.0002 * sign])],
+                      colors: [Color("225588")]),
+                .init(kind: .line, series: [.init(name: "Other axis", values: [100, 200])], axis: .secondary)
+            ]
+            try deck.slides[0].shapes.addComboChart(.init(categories: ["A", "B"], groups: groups),
+                frame: Rect(x: .zero, y: .zero, width: .inches(8), height: .inches(4)),
+                options: .init(valueAxis: axis))
+            let chart = try #require(deck.charts.first)
+            chart.root?.firstChild(named: "c:chart")?.removeChildren(named: "c:legend")
+            chart.part.markDirty()
+            let reopened = try Presentation(data: deck.serializedData())
+            let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+            let heights = descendants(svg, "rect").filter { $0[attribute: "fill"] == "#225588" }
+                .compactMap { $0[attribute: "height"].flatMap(Int.init) }
+            try #require(heights.count == 2)
+            #expect(heights[1] > EMU.inches(2).rawValue)
+            #expect(abs(heights[0] * 2 - heights[1]) <= 1)
+        }
+    }
+
+    @Test func boundedProjectionRespectsCacheIndicesAndWorkbookFallback() throws {
+        let (deck, _) = try make(values: [17, 31])
+        let chart = try #require(deck.charts.first)
+        let series = try #require(chart.seriesElements.first)
+        let wrapper = try #require(series.firstChild(named: "c:val"))
+        let reference = try #require(wrapper.firstChild(named: "c:numRef"))
+        let cache = try #require(Chart.numberCache(in: wrapper))
+        let count = try #require(cache.firstChild(named: "c:ptCount"))
+        count[attribute: "val"] = "1000000"
+        cache.appendElement(try XML.parse(Data("<c:pt idx=\"0\"><c:v>42</c:v></c:pt>".utf8)))
+        #expect(chart.readSeries(in: series, limit: 3).values == [42, 31, nil])
+        count[attribute: "val"] = "1000001"
+        #expect(chart.readSeries(in: series, limit: 3).values.isEmpty)
+
+        reference.removeChildren(named: "c:numCache")
+        let formula = try #require(reference.firstChild(named: "c:f"))
+        formula.children = [.text("Sheet1!$B$2:$B$1001")]
+        #expect(chart.readSeries(in: series, limit: 3).values == [17, 31, nil])
+        #expect(chart.series.first?.values.count == 1000)
+        #expect(try deck.renderSVGReportingProblems(slideAt: 0).problems.fidelityIssues.contains {
+            $0.impact == .omission && $0.message.contains("first 512")
+        })
+    }
+
+    @Test func seriesLimitCountsOnlyNonemptySeries() throws {
+        let deck = try Presentation()
+        let data = ChartData(categories: ["A"], series: (0..<34).map {
+            ChartData.Series(name: "S\($0)", values: [Double($0 + 1)])
+        })
+        try deck.slides[0].shapes.addChart(.barClustered, data: data,
+            frame: Rect(x: .zero, y: .zero, width: .inches(8), height: .inches(4)))
+        let chart = try #require(deck.charts.first)
+        let sources = chart.seriesElements
+        sources.first?.removeChildren(named: "c:val")
+        let limited = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(limited.problems.fidelityIssues.contains { $0.impact == .omission && $0.message.contains("first 32") })
+        let bars = descendants(try XML.parse(Data(limited.svg.utf8)), "rect").filter { $0[attribute: "fill"] != "#FFFFFF" }
+        #expect(bars.count == 32)
+        sources.last?.removeChildren(named: "c:val")
+        let exact = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(exact.svg == limited.svg)
+        #expect(!exact.problems.fidelityIssues.contains { $0.message.contains("first 32") })
+    }
+
+    @Test func skippedXYSourceDoesNotDonateItsStyleToTheNextBubble() throws {
+        let deck = try Presentation()
+        let data = BubbleChartData(series: [
+            .init(name: "Skipped", points: [.init(x: 1, y: 10, size: 5)]),
+            .init(name: "Shown", points: [.init(x: 2, y: 15, size: 10)])
+        ])
+        try deck.slides[0].shapes.addBubbleChart(data,
+            frame: Rect(x: .zero, y: .zero, width: .inches(8), height: .inches(4)),
+            colors: [Color("CC0033"), Color("119955")])
+        let chart = try #require(deck.charts.first)
+        chart.seriesElements.first?.removeChildren(named: "c:yVal")
+        chart.part.markDirty()
+        let reopened = try Presentation(data: deck.serializedData())
+        let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+        #expect(descendants(svg, "circle").compactMap { $0[attribute: "fill"] } == ["#119955"])
+    }
+
     @Test func outsideLabelsFollowPositiveAndNegativeBarEndsInBothOrientations() throws {
         for horizontal in [false, true] {
             let (deck, root) = try make(values: [17, -31], options: ChartOptions(

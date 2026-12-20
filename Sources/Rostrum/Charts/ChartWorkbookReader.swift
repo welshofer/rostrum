@@ -201,7 +201,7 @@ final class ChartWorkbookReader {
         } else { sharedStrings = [] }
     }
 
-    func cells(for formula: String) -> [Cell?]? {
+    func cells(for formula: String, limit: Int = .max) -> [Cell?]? {
         guard let range = Range(formula), let part = sheets[range.sheet.lowercased()] else { return nil }
         let name = range.sheet.lowercased()
         guard !unreadableSheets.contains(name) else { return nil }
@@ -246,7 +246,7 @@ final class ChartWorkbookReader {
             sheetCache[name] = values
         }
         let values = sheetCache[name] ?? [:]
-        return (0..<range.count).map { index in
+        return (0..<min(range.count, max(0, limit))).map { index in
             values[Address(column: range.start.column + (range.start.row == range.end.row ? index : 0),
                            row: range.start.row + (range.start.column == range.end.column ? index : 0))]
         }

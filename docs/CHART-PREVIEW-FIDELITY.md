@@ -37,10 +37,13 @@ chart kinds retain fidelity diagnostics. The subsequent [measured chart layout](
 line/area and pie/doughnut labels, measured wrapping and collision handling.
 The evidence below describes this earlier units/style change.
 
-Series/category bounds remain 32 nonempty series and 512 categories. Actual
-truncation produces a separate omission diagnostic. The general chart-layout
-caution no longer suggests that this particular chart lost data merely because
-it contains a chart.
+Classic chart previews show the first 32 nonempty series and 512 point positions.
+They materialize only a bounded prefix of each data cache or embedded worksheet
+range, retaining gaps and each series' own styling. Automatic scales combine the
+displayed positions of plots sharing an axis before applying explicit axis
+limits. An omitted outlier or a clipped plot cannot flatten a sibling's bars.
+Actual truncation produces a separate omission diagnostic;
+full chart reads, edits and exports are not subject to the preview limits.
 
 ## Connectors and symbols
 

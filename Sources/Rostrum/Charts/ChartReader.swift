@@ -70,7 +70,7 @@ public final class Chart {
                 .joined(separator: "\n")
             return text.isEmpty ? nil : text
         }
-        let linked = readStrings(in: tx).first
+        let linked = readStrings(in: tx, limit: 1).first
         return (linked?.isEmpty ?? true) ? nil : linked
     }
 
@@ -81,10 +81,16 @@ public final class Chart {
     /// `c:cat`. Empty for charts with no category axis (scatter), for
     /// multi-level category axes, and for encodings Rostrum cannot read.
     public var categories: [String] {
-        for element in seriesElements {
-            guard let cat = element.firstChild(named: "c:cat") else { continue }
-            let strings = readStrings(in: cat)
-            if !strings.isEmpty { return strings }
+        readCategories(limit: .max)
+    }
+
+    func readCategories(limit: Int) -> [String] {
+        for plot in plots {
+            for case let .element(element) in plot.children where element.name == "c:ser" {
+                guard let cat = element.firstChild(named: "c:cat") else { continue }
+                let strings = readStrings(in: cat, limit: limit)
+                if !strings.isEmpty { return strings }
+            }
         }
         return []
     }
@@ -93,11 +99,13 @@ public final class Chart {
     /// caches PowerPoint keeps in the chart XML. When a cache is absent, local
     /// one-dimensional references can read the embedded workbook's stored values.
     public var series: [ChartData.Series] {
-        seriesElements.map { element in
-            let name = element.firstChild(named: "c:tx").map { readStrings(in: $0).first ?? "" } ?? ""
-            let values = element.firstChild(named: "c:val").map { readNumbers(in: $0) } ?? []
-            return ChartData.Series(name: name, values: values)
-        }
+        seriesElements.map { readSeries(in: $0, limit: .max) }
+    }
+
+    func readSeries(in element: XML.Element, limit: Int) -> ChartData.Series {
+        let name = element.firstChild(named: "c:tx").flatMap { readStrings(in: $0, limit: 1).first } ?? ""
+        let values = element.firstChild(named: "c:val").map { readNumbers(in: $0, limit: limit) } ?? []
+        return ChartData.Series(name: name, values: values)
     }
 
     /// The plotted data, or nil for a chart Rostrum cannot express as
@@ -125,20 +133,20 @@ public final class Chart {
 
     /// Existing caches, including empty and sparse caches, remain authoritative.
     /// Never fill cache gaps from a possibly newer workbook or evaluate formulas.
-    func readStrings(in wrapper: XML.Element) -> [String] {
+    func readStrings(in wrapper: XML.Element, limit: Int = .max) -> [String] {
         if wrapper.firstChild(named: "c:v") != nil || Self.textCache(in: wrapper) != nil || Self.numberCache(in: wrapper) != nil {
-            return Self.strings(in: wrapper)
+            return Self.strings(in: wrapper, limit: limit)
         }
-        return workbookCells(in: wrapper)?.map { $0?.text ?? "" } ?? []
+        return workbookCells(in: wrapper, limit: limit)?.map { $0?.text ?? "" } ?? []
     }
 
-    func readNumbers(in wrapper: XML.Element) -> [Double?] {
-        if Self.numberCache(in: wrapper) != nil { return Self.numbers(in: wrapper) }
+    func readNumbers(in wrapper: XML.Element, limit: Int = .max) -> [Double?] {
+        if Self.numberCache(in: wrapper) != nil { return Self.numbers(in: wrapper, limit: limit) }
         guard wrapper.firstChild(named: "c:numRef") != nil else { return [] }
-        return workbookCells(in: wrapper)?.map { $0?.number } ?? []
+        return workbookCells(in: wrapper, limit: limit)?.map { $0?.number } ?? []
     }
 
-    private func workbookCells(in wrapper: XML.Element) -> [ChartWorkbookReader.Cell?]? {
+    private func workbookCells(in wrapper: XML.Element, limit: Int) -> [ChartWorkbookReader.Cell?]? {
         guard let reference = wrapper.firstChild(named: "c:strRef") ?? wrapper.firstChild(named: "c:numRef"),
               let formula = reference.firstChild(named: "c:f")?.textContent,
               ChartWorkbookReader.Range(formula) != nil,
@@ -148,7 +156,7 @@ public final class Chart {
             workbookSnapshot = workbookBytes
             workbookReader = try? ChartWorkbookReader(data: workbookBytes)
         }
-        return workbookReader?.cells(for: formula)
+        return workbookReader?.cells(for: formula, limit: limit)
     }
 
     // MARK: - Replacing data
@@ -379,20 +387,20 @@ public final class Chart {
     /// The strings cached in a `c:cat`/`c:tx` wrapper, in index order. Gaps
     /// come back as empty strings so positions line up with the values.
     /// Handles a bare `c:v` (a literal series name), which is legal.
-    static func strings(in wrapper: XML.Element) -> [String] {
+    static func strings(in wrapper: XML.Element, limit: Int = .max) -> [String] {
         if let literalName = wrapper.firstChild(named: "c:v") {
-            return [literalName.textContent]
+            return limit > 0 ? [literalName.textContent] : []
         }
         if let cache = textCache(in: wrapper) ?? numberCache(in: wrapper) {
-            return points(in: cache).map { $0 ?? "" }
+            return points(in: cache, limit: limit).map { $0 ?? "" }
         }
         return []
     }
 
     /// The numbers cached in a `c:val` wrapper; omitted or non-finite points are nil gaps.
-    static func numbers(in wrapper: XML.Element) -> [Double?] {
+    static func numbers(in wrapper: XML.Element, limit: Int = .max) -> [Double?] {
         guard let cache = numberCache(in: wrapper) else { return [] }
-        return points(in: cache).map { $0.flatMap(parseXMLDouble) }
+        return points(in: cache, limit: limit).map { $0.flatMap(parseXMLDouble) }
     }
 
     private static func parseXMLDouble(_ raw: String) -> Double? {
@@ -442,16 +450,13 @@ public final class Chart {
 
     /// `c:pt` values by index, sized to `c:ptCount` — or, when that optional
     /// element is absent, to the highest index actually present.
-    private static func points(in cache: XML.Element) -> [String?] {
-        let points = cache.children(named: "c:pt")
-        let declared = cache.firstChild(named: "c:ptCount")?[attribute: "val"].flatMap { Int($0) }
-        let highest = points.compactMap { $0[attribute: "idx"].flatMap { Int($0) } }.max()
-        // Bound BEFORE the +1: `<c:pt idx="9223372036854775807"/>` parses fine
-        // and then overflows, and an overflow is a crash, not an error.
-        let count = declared ?? highest.map { $0 < limit ? $0 + 1 : 0 } ?? 0
-        guard count > 0, count <= limit else { return [] }
+    private static func points(in cache: XML.Element, limit: Int) -> [String?] {
+        // Validate the source count before limiting storage. Points can be sparse,
+        // out of order or repeated, so limit by index, never by XML child order.
+        let count = min(pointCount(in: cache), limit)
+        guard count > 0 else { return [] }
         var values = [String?](repeating: nil, count: count)
-        for point in points {
+        for case let .element(point) in cache.children where point.name == "c:pt" {
             guard let index = point[attribute: "idx"].flatMap({ Int($0) }),
                   values.indices.contains(index) else { continue }
             values[index] = point.firstChild(named: "c:v")?.textContent

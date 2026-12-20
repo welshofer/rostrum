@@ -2131,36 +2131,35 @@ struct SVGRenderer {
         let chart = Chart(part: part, package: package)
         guard let kind = chart.plotType else { return nil }
         let isXY = ["scatterChart", "bubbleChart"].contains(kind)
-        // A fuzzed file can declare any number of series/points; bound both
-        // rather than loop over whatever it claims.
-        let series: [ChartData.Series]
-        let styles: [XML.Element]
-        let seriesPlots: [XML.Element]
-        let xyEntries: [Chart.XYSeries]
-        if isXY {
-            let xyCandidates = zip(chart.xySeries, chart.seriesElements).filter { !$0.0.points.isEmpty }
-            let picked = Array(xyCandidates.prefix(32))
-            if xyCandidates.count > 32 {
-                diagnostics.record(.chartApproximation, .omission, "Chart preview shows the first 32 nonempty series; additional series are omitted.")
+        // Read one extra slot to distinguish truncation from an exact fit.
+        // Keep the source node and plot attached even when earlier series are skipped.
+        let pointLimit = 512
+        var series: [ChartData.Series] = []
+        var styles: [XML.Element] = []
+        var seriesPlots: [XML.Element] = []
+        var xyEntries: [Chart.XYSeries] = []
+        plots: for plot in chart.plots {
+            for case let .element(element) in plot.children where element.name == "c:ser" {
+                let entry: ChartData.Series
+                let xy: Chart.XYSeries?
+                if isXY {
+                    guard let data = chart.readXYSeries(in: element, limit: pointLimit + 1) else { continue }
+                    xy = data
+                    entry = ChartData.Series(name: data.name, values: data.points.map(\.y))
+                } else {
+                    xy = nil
+                    entry = chart.readSeries(in: element, limit: pointLimit + 1)
+                }
+                guard !entry.values.isEmpty else { continue }
+                guard series.count < 32 else {
+                    diagnostics.record(.chartApproximation, .omission, "Chart preview shows the first 32 nonempty series; additional series are omitted.")
+                    break plots
+                }
+                series.append(entry)
+                styles.append(element)
+                seriesPlots.append(plot)
+                if let xy { xyEntries.append(xy) }
             }
-            xyEntries = picked.map { $0.0 }
-            styles = picked.map { $0.1 }
-            series = xyEntries.map { ChartData.Series(name: $0.name, values: $0.points.map(\.y)) }
-            seriesPlots = styles.compactMap { serEl in
-                chart.plots.first { $0.children(named: "c:ser").contains { $0 === serEl } }
-            }
-        } else {
-            let candidates = zip(chart.series, chart.seriesElements).filter { !$0.0.values.isEmpty }
-            let entries = Array(candidates.prefix(32))
-            if candidates.count > 32 {
-                diagnostics.record(.chartApproximation, .omission, "Chart preview shows the first 32 nonempty series; additional series are omitted.")
-            }
-            series = entries.map { $0.0 }
-            styles = entries.map { $0.1 }
-            seriesPlots = styles.compactMap { serEl in
-                chart.plots.first { $0.children(named: "c:ser").contains { $0 === serEl } }
-            }
-            xyEntries = []
         }
         let chartNode = chart.root?.firstChild(named: "c:chart")
         let legendNode = chartNode?.firstChild(named: "c:legend")
@@ -2188,10 +2187,10 @@ struct SVGRenderer {
             return seriesColor(point != nil && ["pieChart", "pie3DChart", "doughnutChart", "ofPieChart"].contains(kind) ? point! : seriesIndex)
         }
         guard !series.isEmpty else { return nil }
-        let categories = chart.categories
+        let categories = chart.readCategories(limit: pointLimit + 1)
         let pointCount = series.map(\.values.count).max() ?? 0
-        let catCount = Swift.min(Swift.max(categories.count, pointCount), 512)
-        if max(categories.count, pointCount) > 512 {
+        let catCount = Swift.min(Swift.max(categories.count, pointCount), pointLimit)
+        if max(categories.count, pointCount) > pointLimit {
             diagnostics.record(.chartApproximation, .omission, "Chart preview shows the first 512 categories; additional points are omitted.")
         }
         guard catCount > 0 else { return nil }
@@ -2241,7 +2240,7 @@ struct SVGRenderer {
             let plotArea = chartNode?.firstChild(named: "c:plotArea")
             let axis = plotArea?.firstChild(named: "c:valAx")
             let categoryAxis = plotArea?.firstChild(named: "c:catAx") ?? plotArea?.firstChild(named: "c:dateAx")
-            let scale = ValueScale(series: series, catCount: catCount, grouping: "standard", axis: axis?.firstChild(named: "c:scaling"))
+            let scale = ValueScale(series: series, catCount: catCount, axis: axis?.firstChild(named: "c:scaling"))
             let categoryStyle = chartTextStyle([chartText, categoryAxis?.firstChild(named: "c:txPr")], color: "#808080")
             let categoriesVisible = !["1", "true"].contains(categoryAxis?.firstChild(named: "c:delete")?[attribute: "val"] ?? "0")
                 && categoryAxis?.firstChild(named: "c:tickLblPos")?[attribute: "val"] != "none"
@@ -2376,8 +2375,8 @@ struct SVGRenderer {
                     return nil
                 })
             }
-            let xScale = ValueScale(series: xSeries, catCount: catCount, grouping: "standard", axis: xAxis?.firstChild(named: "c:scaling"))
-            let yScale = ValueScale(series: series, catCount: catCount, grouping: "standard", axis: yAxis?.firstChild(named: "c:scaling"))
+            let xScale = ValueScale(series: xSeries, catCount: catCount, axis: xAxis?.firstChild(named: "c:scaling"))
+            let yScale = ValueScale(series: series, catCount: catCount, axis: yAxis?.firstChild(named: "c:scaling"))
             out += chartAxisTitle(yAxis, chartText: chartText, measure: measure, content: &content, vertical: true)
             out += chartAxisTitle(xAxis, chartText: chartText, measure: measure, content: &content, vertical: false)
             let yTicks = chartTicks(scale: yScale, axis: yAxis,
@@ -2516,7 +2515,7 @@ struct SVGRenderer {
             let kind: String
             let seriesIndices: [Int]
             let usesSecondaryAxis: Bool
-            let rawScale: ValueScale
+            let extent: PlotExtent
         }
         let plotEntries: [PlotEntry] = chart.plots.compactMap { plotEl in
             let indices = series.indices.filter { $0 < seriesPlots.count && seriesPlots[$0] === plotEl }
@@ -2524,19 +2523,15 @@ struct SVGRenderer {
             let pKind = plotEl.name.split(separator: ":").last.map(String.init) ?? kind
             let axIDs = plotEl.children(named: "c:axId").compactMap { $0[attribute: "val"] }
             let isSec = secondaryAxisID != nil && axIDs.contains(secondaryAxisID!)
-            let targetAxis = isSec ? secondaryAxis : axis
             let grp = plotEl.firstChild(named: "c:grouping")?[attribute: "val"] ?? (["barChart", "bar3DChart"].contains(pKind) ? "clustered" : "standard")
-            let raw = ValueScale(series: indices.map { series[$0] }, catCount: catCount,
-                                 grouping: grp, axis: targetAxis?.firstChild(named: "c:scaling"))
-            return PlotEntry(element: plotEl, kind: pKind, seriesIndices: indices, usesSecondaryAxis: isSec, rawScale: raw)
+            let extent = PlotExtent(series: indices.map { series[$0] }, catCount: catCount, grouping: grp)
+            return PlotEntry(element: plotEl, kind: pKind, seriesIndices: indices, usesSecondaryAxis: isSec, extent: extent)
         }
         let primaryEntries = plotEntries.filter { !$0.usesSecondaryAxis }
         let secondaryEntries = plotEntries.filter { $0.usesSecondaryAxis }
-        let scale = ValueScale.merged(primaryEntries.map(\.rawScale))
-            ?? ValueScale(series: series, catCount: catCount,
-                          grouping: plot?.firstChild(named: "c:grouping")?[attribute: "val"] ?? "clustered",
-                          axis: axis?.firstChild(named: "c:scaling"))
-        let secondaryScale = ValueScale.merged(secondaryEntries.map(\.rawScale))
+        let scale = ValueScale(extents: primaryEntries.map(\.extent), axis: axis?.firstChild(named: "c:scaling"))
+        let secondaryScale = secondaryEntries.isEmpty ? nil
+            : ValueScale(extents: secondaryEntries.map(\.extent), axis: secondaryAxis?.firstChild(named: "c:scaling"))
 
         out += chartAxisTitle(horizontal ? categoryAxis : axis, chartText: chartText,
                               measure: measure, content: &content, vertical: true)
@@ -2629,13 +2624,12 @@ struct SVGRenderer {
                                 labelY: area.bottom + outsideBottom + gap, bounds: content, rightSide: true)
         }
         for entry in plotEntries {
-            let axisScale = entry.usesSecondaryAxis ? (secondaryScale ?? scale) : scale
-            let plotScale = entry.rawScale.withDomain(of: axisScale)
+            let plotScale = entry.usesSecondaryAxis ? (secondaryScale ?? scale) : scale
             let groupSeries = entry.seriesIndices.map { series[$0] }
             let groupStyles = entry.seriesIndices.map { styles[$0] }
             if ["barChart", "bar3DChart"].contains(entry.kind) {
                 var seriesPts: [[(x: Double, y: Double, val: Double)]] = Array(repeating: [], count: groupSeries.count)
-                out += barBody(groupSeries, catCount: catCount, scale: plotScale, horizontal: horizontal,
+                out += barBody(groupSeries, catCount: catCount, scale: plotScale, plot: entry.extent, horizontal: horizontal,
                     gapWidth: entry.element.firstChild(named: "c:gapWidth")?.boundedInt("val", in: 0...500) ?? 150,
                     overlap: entry.element.firstChild(named: "c:overlap")?.boundedInt("val", in: -100...100),
                     plotX: area.x, plotY: area.y, plotW: area.width, plotH: area.height,
@@ -2699,20 +2693,13 @@ struct SVGRenderer {
 
     /// Category × series values reduced to a plotting range, honouring the
     /// plot's grouping so stacked bars scale to their stack totals.
-    private struct ValueScale {
+    private struct PlotExtent {
         let minimum: Double
-        let range: Double
+        let maximum: Double
         let stacked: Bool
         let percent: Bool
 
-        init(minimum: Double, range: Double, stacked: Bool, percent: Bool) {
-            self.minimum = minimum
-            self.range = range
-            self.stacked = stacked
-            self.percent = percent
-        }
-
-        init(series: [ChartData.Series], catCount: Int, grouping: String, axis: XML.Element? = nil) {
+        init(series: [ChartData.Series], catCount: Int, grouping: String) {
             percent = grouping == "percentStacked"
             stacked = percent || grouping == "stacked"
             var high = 0.0, low = 0.0
@@ -2731,33 +2718,45 @@ struct SVGRenderer {
                 }
             } else {
                 for s in series {
-                    for case let v? in s.values where v.isFinite {
+                    for case let v? in s.values.prefix(catCount) where v.isFinite {
                         high = Swift.max(high, v)
                         low = Swift.min(low, v)
                     }
                 }
             }
-            if let v = axis?.firstChild(named: "c:min")?[attribute: "val"].flatMap(Double.init), v.isFinite { low = v }
-            if let v = axis?.firstChild(named: "c:max")?[attribute: "val"].flatMap(Double.init), v.isFinite { high = v }
+            minimum = low
+            maximum = high
+        }
+    }
+
+    private struct ValueScale {
+        let minimum: Double
+        let range: Double
+
+        init(series: [ChartData.Series], catCount: Int, axis: XML.Element?) {
+            self.init(extents: [PlotExtent(series: series, catCount: catCount, grouping: "standard")], axis: axis)
+        }
+
+        init(extents: [PlotExtent], axis: XML.Element?) {
+            func bound(_ name: String) -> Double? {
+                guard let value = axis?.firstChild(named: name)?[attribute: "val"].flatMap(Double.init),
+                      value.isFinite else { return nil }
+                return value
+            }
+            // Resolve bounds once per axis. A clipped or empty plot must not
+            // contribute a synthetic fallback span to a sibling's real data.
+            let fixedLow = bound("c:min"), fixedHigh = bound("c:max")
+            var low = fixedLow ?? extents.map(\.minimum).min() ?? 0
+            var high = fixedHigh ?? extents.map(\.maximum).max() ?? 0
+            if high <= low {
+                if fixedLow != nil && fixedHigh == nil { high = max(low + 1, low.nextUp) }
+                if fixedHigh != nil && fixedLow == nil { low = min(high - 1, high.nextDown) }
+            }
             guard high.isFinite, low.isFinite, (high - low).isFinite, high - low > 0 else {
                 minimum = 0; range = 1; return
             }
             minimum = low
             range = high - low
-        }
-
-        static func merged(_ scales: [ValueScale]) -> ValueScale? {
-            guard let first = scales.first else { return nil }
-            if scales.count == 1 { return first }
-            let low = scales.map(\.minimum).min() ?? first.minimum
-            let high = scales.map { $0.minimum + $0.range }.max() ?? (first.minimum + first.range)
-            let range = high - low
-            guard low.isFinite, high.isFinite, range.isFinite, range > 0 else { return first }
-            return ValueScale(minimum: low, range: range, stacked: first.stacked, percent: first.percent)
-        }
-
-        func withDomain(of domain: ValueScale) -> ValueScale {
-            ValueScale(minimum: domain.minimum, range: domain.range, stacked: stacked, percent: percent)
         }
 
         /// Where `value` sits in the plot, 0 at the bottom edge and 1 at the top.
@@ -2825,14 +2824,14 @@ struct SVGRenderer {
     /// `gapWidth` is the space between category clusters as a percentage of
     /// one bar's width, and `overlap` is how far each series slides over the
     /// previous one (100 for stacked groupings, where bars share one column).
-    private func barBody(_ series: [ChartData.Series], catCount: Int, scale: ValueScale,
+    private func barBody(_ series: [ChartData.Series], catCount: Int, scale: ValueScale, plot: PlotExtent,
                          horizontal: Bool, gapWidth: Int = 150, overlap: Int? = nil,
                          plotX: Double, plotY: Double,
                          plotW: Double, plotH: Double, color: (Int, Int?) -> String,
                          label: (Int, Int, ChartBarRect) -> String) -> String {
         let along = horizontal ? plotH : plotW
         let slot = along / Double(catCount)
-        let seriesStep = scale.stacked ? 0 : 1 - Double(overlap ?? 0) / 100
+        let seriesStep = plot.stacked ? 0 : 1 - Double(overlap ?? 0) / 100
         let barsAcross = 1 + Double(Swift.max(0, series.count - 1)) * seriesStep
         let barWidth = Swift.max(1, slot / (barsAcross + Double(gapWidth) / 100))
         let inset = (slot - barWidth * barsAcross) / 2
@@ -2846,16 +2845,16 @@ struct SVGRenderer {
             let bandStart = (horizontal ? plotY : plotX) + Double(horizontal ? catCount - index - 1 : index) * slot + inset
             // Normalize once per category; a finite input near Double.max must
             // not overflow the percent denominator or erase every segment.
-            let largest = scale.percent ? (series.compactMap { Self.finite($0, index).map(abs) }.max() ?? 0) : 0
+            let largest = plot.percent ? (series.compactMap { Self.finite($0, index).map(abs) }.max() ?? 0) : 0
             let total = largest > 0 ? series.reduce(0.0) { $0 + abs(Self.finite($1, index) ?? 0) / largest } : 0
             for (s, entry) in series.enumerated() {
                 guard var value = Self.finite(entry, index) else { continue }
-                if scale.percent {
+                if plot.percent {
                     value = total > 0 ? (value / largest) / total : 0
                 }
                 // Stacked bars grow from the running top of their own sign.
                 let start: Double, end: Double
-                if scale.stacked {
+                if plot.stacked {
                     if value >= 0 {
                         start = positiveTops[index]; end = start + value
                         positiveTops[index] = end
@@ -2866,7 +2865,7 @@ struct SVGRenderer {
                 } else {
                     start = 0; end = value
                 }
-                let startFraction = scale.stacked ? scale.fraction(start) : zero
+                let startFraction = plot.stacked ? scale.fraction(start) : zero
                 let endFraction = scale.fraction(end)
                 let lo = max(0, min(1, Swift.min(startFraction, endFraction))), hi = max(0, min(1, Swift.max(startFraction, endFraction)))
                 let offset = Double(s) * barWidth * seriesStep
