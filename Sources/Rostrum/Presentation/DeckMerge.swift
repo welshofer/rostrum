@@ -539,7 +539,7 @@ extension Slides {
     private func importSlides(from source: Presentation, selected sourceSlides: [Slide], insertAt: Int) throws -> [Slide] {
         guard !sourceSlides.isEmpty else { return [] }
         let dom = try destPresentationPart.dom()
-        let existingList = dom.firstChild(named: "p:sldIdLst")
+        let existingList = try editableSlideList(inserting: true)
         let firstID = try nextSlideID(in: existingList)
         guard sourceSlides.count - 1 <= OOXMLBounds.slideID.upperBound - firstID else {
             throw RostrumError.packageInvalid("not enough slide IDs remain for import")

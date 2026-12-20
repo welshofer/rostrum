@@ -105,6 +105,7 @@ public extension Presentation {
         guard !deck.slideMasters.isEmpty, !deck.allLayouts.isEmpty else {
             throw RostrumError.packageInvalid("The template has no usable masters or layouts.")
         }
+        _ = try deck.slides.editableSlideList()
         let originalSlides = Set(deck.slides.map { $0.part.uri })
         var originalSlidesLower = Set<String>()
         for uri in originalSlides {

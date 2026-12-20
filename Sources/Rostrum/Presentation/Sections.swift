@@ -755,10 +755,6 @@ extension Sections {
                                    insertedIDs: [Int] = [], duplicateOf original: Int? = nil,
                                    moving movedID: Int? = nil) throws -> SectionMembershipPlan? {
         guard let current = try membership() else { return nil }
-        // Slides and DeckMerge would create a second list if only an alias exists.
-        if let list = current.slideList, list.name != "p:sldIdLst" {
-            throw RostrumError.packageInvalid("slide edit cannot target an aliased sectioned slide list")
-        }
         var owner = current.owner
         if !insertedIDs.isEmpty || movedID != nil {
             let remaining = current.liveIDs.filter { $0 != movedID }

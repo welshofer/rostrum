@@ -18,6 +18,31 @@ public final class Slides: Sequence {
         try presentationPart.dom().firstChild(named: "p:sldIdLst")
     }
 
+    /// Writers address the literal p:sldIdLst. Never mistake an unsupported
+    /// spelling for an empty deck or write through a rebound prefix.
+    func editableSlideList(inserting: Bool = false) throws -> XML.Element? {
+        let root = try presentationPart.dom()
+        let rootScope = ModernComments.applyingNamespaces(of: root, to: [:])
+        var list: XML.Element?
+        var targetScope = rootScope
+        for case let .element(child) in root.children where child.name.hasSuffix("sldIdLst") {
+            let (prefix, local) = ModernComments.splitQualifiedName(child.name)
+            guard local == "sldIdLst" else { continue }
+            let scope = ModernComments.applyingNamespaces(of: child, to: rootScope)
+            let native = scope[prefix] == MinimalTemplate.nsP
+            guard native || child.name == "p:sldIdLst" else { continue }
+            guard native, child.name == "p:sldIdLst", list == nil else {
+                throw RostrumError.packageInvalid("cannot edit an aliased or ambiguous slide list")
+            }
+            list = child
+            targetScope = scope
+        }
+        if inserting, targetScope["p"] != MinimalTemplate.nsP || targetScope["r"] != MinimalTemplate.nsR {
+            throw RostrumError.packageInvalid("cannot insert a slide without the p and r namespace bindings")
+        }
+        return list
+    }
+
     private func sldIdLst() throws -> XML.Element {
         try presentationPart.dom().getOrAddChild(
             "p:sldIdLst", beforeAnyOf: ["p:sldSz", "p:notesSz"])
@@ -111,7 +136,7 @@ public final class Slides: Sequence {
     }
 
     func add(boundToLayoutPart layout: Part) throws -> Slide {
-        let existingList = try existingSldIdLst()
+        let existingList = try editableSlideList(inserting: true)
         let slideID = try nextSlideID(in: existingList)
         let sectionManager = Sections(package: package, presentationPart: presentationPart)
         let sections = sectionManager.hasPotentialSectionExtension()
@@ -154,7 +179,7 @@ public final class Slides: Sequence {
     /// Remove the slide at `index`: drops its `sldId` entry, its relationship,
     /// and its part.
     public func remove(at index: Int) throws {
-        guard let list = try existingSldIdLst() else {
+        guard let list = try editableSlideList() else {
             throw RostrumError.packageInvalid("slide index \(index) out of range 0..<0")
         }
         var total = 0
@@ -205,7 +230,7 @@ public final class Slides: Sequence {
     /// Move the slide at `from` to position `to` (positions after removal,
     /// Array.move semantics).
     public func move(from: Int, to: Int) throws {
-        guard let list = try existingSldIdLst() else {
+        guard let list = try editableSlideList() else {
             throw RostrumError.packageInvalid("move(\(from)→\(to)) out of range 0..<0")
         }
         var entries = list.childElements
@@ -234,10 +259,12 @@ public final class Slides: Sequence {
     /// notes master, authors and media remain shared.
     @discardableResult
     public func duplicate(at index: Int) throws -> Slide {
+        guard let list = try editableSlideList(inserting: true) else {
+            throw RostrumError.packageInvalid("slide index \(index) out of range 0..<0")
+        }
         let source = try slide(at: index)
         source.part.flushIfDirty()
 
-        let list = try existingSldIdLst() ?? sldIdLst()
         let (uri, slideNumber) = nextSlideURI()
         let slideID = try nextSlideID(in: list)
         var entries = list.childElements
