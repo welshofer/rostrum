@@ -77,7 +77,7 @@ visible in Lectern and in its JSON report.
 | Table join profiles | Eight native specimens; RTL grids, axis colors and one-orientation merges; public direction, border and merge controls | [Platform table profiles](../Lectern/Sources/LecternCore/LibraryLab/PlatformTableJoinProfilesRecipe.swift) |
 | Partial table styles | Twelve native specimens; missing custom-style edges, empty lines, noFill and direct overrides; clear a direct edge to restore inherited paint | [Platform partial styles](../Lectern/Sources/LecternCore/LibraryLab/PlatformPartialTableStylesRecipe.swift) |
 | Border transitions | Four native reference pages; thirteen admitted color/width transition cases and one unchanged excluded colored merge; a fifth public page toggles a suppressed donor | [Platform border transitions](../Lectern/Sources/LecternCore/LibraryLab/PlatformTableTransitionsRecipe.swift) |
-| Chart gallery | Every category kind, XY/scatter, bubbles, combo/secondary axis and native workbooks | Document |
+| Chart gallery | Every category kind, XY/scatter, bubbles, combo/secondary axis, native workbooks and line continuity across blank samples | Document |
 | Chart editing | Replace/add/remove series; multi-group combo replacement; explicit invalid-operation refusals | Document |
 | Missing chart caches | Explicit category/XY repair; exact saved values/gaps, unchanged workbook/unrelated parts, atomic refusal, repeated no-op and production inspector/export; native PowerPoint acceptance pending | [Chart cache repair](../Lectern/Sources/LecternCore/LibraryLab/ChartCacheRepairRecipe.swift) |
 | SmartArt | Every public layout: block list, process, cycle, experimental pyramid; layout URNs and extracted labels | Document |
@@ -869,6 +869,9 @@ inspection/export pipeline. See [support boundaries](CHART-PREVIEW-FIDELITY.md).
 
 Chart gallery includes a thirteenth chart with long categories and measured axis
 titles. Saved/reopened line and pie/doughnut SVGs now check visible data labels.
+With **Include gaps in category data**, the saved line preview also checks
+that no segment bridges the blank second sample and that the comparison
+series remains continuous. See [blank-cell support](CHART-PREVIEW-FIDELITY.md).
 Source text, values and editable workbooks survive; dense preview omissions and
 missing fonts remain explicit findings. See [the support and native review
 workflow](MEASURED-CHART-LAYOUT-20261018.md).

@@ -45,6 +45,16 @@ limits. An omitted outlier or a clipped plot cannot flatten a sibling's bars.
 Actual truncation produces a separate omission diagnostic;
 full chart reads, edits and exports are not subject to the preview limits.
 
+For standard 2D lines and scatter charts, `<c:dispBlanksAs val="gap"/>` (the Office
+default) breaks the stroke at missing samples, including smooth curves. `span`
+connects the available points; `zero` routes the line through zero for a missing
+Y with a known X. A cached `#N/A` in those Y values connects across the error
+unless Office's `c16r3:dispNaAsBlank` is enabled. Workbook-only errors remain
+indistinguishable from blanks. Standard 2D areas close each run separately and use gaps
+instead of the unsupported `span`. These are preview geometry choices: they do
+not add values, markers, labels or trendline samples. Stacked, 3D and radar
+plots remain approximations. See [Office's blank-cell rules](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oe376/b5c5c694-21d9-437c-9a4a-21e0e843eed8).
+
 ## Connectors and symbols
 
 `bentConnector3` uses the three-segment elbow geometry, including its literal

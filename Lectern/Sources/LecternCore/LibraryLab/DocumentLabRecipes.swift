@@ -9,7 +9,8 @@ enum DocumentLabRecipes {
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Move the copy to the end"),
         .init(.charts, title: "Chart gallery", summary: "Native category, XY and combo charts with editable workbooks.",
               operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
-              limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks."],
+              limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks.",
+                            "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
               operations: ["Chart.replaceData", "Chart.addSeries", "Chart.removeSeries", "Chart.replacementProblem", "Chart.addSeriesProblem", "Chart.removeSeriesProblem"],
@@ -208,6 +209,16 @@ enum DocumentLabRecipes {
                     let preview = try reopened.renderSVG(slideAt: index)
                     checks.append(.init("\(kind) data labels preview", preview.contains("data-rostrum-chart-role=\"data-label\""),
                         "Saved chart value or percentage labels are present in the measured SVG preview; crowded omissions remain diagnosed."))
+                    if kind == .line {
+                        let svg = try XML.parse(Data(preview.utf8))
+                        let lengths = svg.children(named: "svg").flatMap { $0.children(named: "polyline") }
+                            .compactMap { $0[attribute: "points"]?.split(separator: " ").count }
+                        let n = data.categories.count
+                        // Sample 2 is blank in the alternative. Sample 1 then stands alone.
+                        let first = options.alternative ? n - 2 : n
+                        checks.append(.init("Line continuity after reopening", lengths == [first, n].filter { $0 > 1 },
+                            "Only adjacent samples form lines. The comparison series remains continuous."))
+                    }
                 }
                 if kind == .pie || kind == .doughnut {
                     checks.append(.init("\(kind) percent labels survive", plot?.firstChild(named: "c:dLbls")?.firstChild(named: "c:showPercent")?[attribute: "val"] == "1", "Pie and doughnut show percentages alongside category labels."))

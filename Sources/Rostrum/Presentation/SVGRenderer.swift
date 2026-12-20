@@ -2162,6 +2162,12 @@ struct SVGRenderer {
             }
         }
         let chartNode = chart.root?.firstChild(named: "c:chart")
+        let blanks = chartNode?.firstChild(named: "c:dispBlanksAs")?[attribute: "val"]
+            .flatMap(ChartBlanks.init(rawValue:)) ?? .gap
+        let naAsBlank = chartNode?.firstChild(named: "c:extLst")?.children(named: "c:ext").contains { ext in
+            let flag = ext.firstChild(named: "c16r3:dataDisplayOptions16")?.firstChild(named: "c16r3:dispNaAsBlank")
+            return ["1", "true"].contains(flag?[attribute: "val"] ?? "0")
+        } ?? false
         let legendNode = chartNode?.firstChild(named: "c:legend")
         let pointStyles: [[Int: XML.Element]] = styles.map { node in
             var result: [Int: XML.Element] = [:]
@@ -2452,7 +2458,6 @@ struct SVGRenderer {
                     .element(XML.Element("c:symbol", attributes: [("val", "circle")]))
                 ])
                 for (s, xy) in xyEntries.enumerated() {
-                    var points: [(Double, Double)] = []
                     var overlayPts: [(x: Double, y: Double, val: Double)] = []
                     let seriesMarker = styles[s].firstChild(named: "c:marker") ?? (defaultMarkers ? fallbackMarker : nil)
                     var pointMarkers: [Int: XML.Element] = [:]
@@ -2461,34 +2466,26 @@ struct SVGRenderer {
                            let marker = point.firstChild(named: "c:marker") { pointMarkers[index] = marker }
                     }
                     let seriesCol = color(s, nil)
-                    for index in 0..<min(catCount, xy.points.count) {
-                        guard let xVal = Self.finite(xSeries[s], index),
-                              let yVal = Self.finite(series[s], index) else { continue }
+                    let ln = styles[s].firstChild(named: "c:spPr")?.firstChild(named: "a:ln")
+                    let connect = (defaultLine || ln?.firstChild(named: "a:solidFill") != nil)
+                        && ln?.firstChild(named: "a:noFill") == nil
+                    let errors = naAsBlank ? [] : blanks.connectedErrors(in: styles[s], wrapper: "c:yVal", data: series[s])
+                    body += chartLinePath(count: min(catCount, xy.points.count), blanks: blanks, skip: errors,
+                        line: ln, color: seriesCol, connect: connect,
+                        smooth: Self.isSmoothSeries(styles[s], defaultSmooth: defaultSmooth)) { index in
+                        guard let xVal = Self.finite(xSeries[s], index) else { return nil }
                         let px = area.x + area.width * xScale.fraction(xVal)
+                        guard let yVal = Self.finite(series[s], index) else {
+                            return blanks == .zero ? (px, area.y + area.height * (1 - yScale.fraction(0))) : nil
+                        }
                         let py = area.y + area.height * (1 - yScale.fraction(yVal))
-                        points.append((px, py))
                         overlayPts.append((px, py, yVal))
                         if px >= area.x - 0.01 && px <= area.right + 0.01 && py >= area.y - 0.01 && py <= area.bottom + 0.01 {
                             decorations += chartMarker(pointMarkers[index], inherited: seriesMarker,
                                 x: px, y: py, defaultColor: color(s, index))
                             decorations += renderPointLabel(labels[s][index], x: px, y: py, placements: placements)
                         }
-                    }
-                    let properties = styles[s].firstChild(named: "c:spPr")
-                    let ln = properties?.firstChild(named: "a:ln")
-                    let hasExplicitLine = ln?.firstChild(named: "a:solidFill") != nil
-                    if points.count > 1, (defaultLine || hasExplicitLine), ln?.firstChild(named: "a:noFill") == nil {
-                        let stroke = colorHex(in: ln?.firstChild(named: "a:solidFill")) ?? seriesCol
-                        let lineWidth = ln?.coordinate("w") ?? 25400
-                        let dash = dashAttributes(ln, width: lineWidth)
-                        let capJoin = chartCapJoinAttributes(ln)
-                        if Self.isSmoothSeries(styles[s], defaultSmooth: defaultSmooth) {
-                            let spline = catmullRomSplinePath(points)
-                            body += "<path d=\"\(spline)\" fill=\"none\" stroke=\"\(stroke)\" stroke-width=\"\(lineWidth)\"\(dash)\(capJoin)/>"
-                        } else {
-                            let path = points.map { "\(coord($0.0)),\(coord($0.1))" }.joined(separator: " ")
-                            body += "<polyline points=\"\(path)\" fill=\"none\" stroke=\"\(stroke)\" stroke-width=\"\(lineWidth)\"\(dash)\(capJoin)/>"
-                        }
+                        return (px, py)
                     }
                     body += renderSeriesOverlays(styles[s], points: overlayPts, scale: yScale, area: area, horizontal: false, defaultColor: seriesCol)
                 }
@@ -2651,6 +2648,7 @@ struct SVGRenderer {
                 var decorations = ""
                 var seriesPts: [[(x: Double, y: Double, val: Double)]] = Array(repeating: [], count: groupSeries.count)
                 var body = lineBody(groupSeries, catCount: catCount, scale: plotScale,
+                    blanks: blanks.forPlot(entry.kind, stacked: entry.extent.stacked), naAsBlank: naAsBlank,
                     filled: ["areaChart", "area3DChart", "surfaceChart", "surface3DChart"].contains(entry.kind),
                     plotX: area.x, plotY: area.y, plotW: area.width, plotH: area.height,
                     styles: groupStyles, color: { localS in color(entry.seriesIndices[localS], nil) },
@@ -2886,51 +2884,92 @@ struct SVGRenderer {
         return out + labels
     }
 
+    private enum ChartBlanks: String {
+        case gap, span, zero
+
+        func forPlot(_ kind: String, stacked: Bool) -> Self {
+            // Office uses gaps for standard areas, which do not support span.
+            // Leave the existing approximations for stacked, 3D and stock plots alone.
+            guard !stacked else { return .span }
+            if kind == "lineChart" { return self }
+            if kind == "areaChart" { return self == .zero ? .zero : .gap }
+            return .span
+        }
+
+        // Numeric read-back represents both absent slots and cached #N/A as
+        // nil. Only consult the bounded raw cache when the distinction matters.
+        func connectedErrors(in series: XML.Element, wrapper: String, data: ChartData.Series) -> Set<Int> {
+            guard self != .span, data.values.prefix(512).contains(nil),
+                  let source = series.firstChild(named: wrapper) else { return [] }
+            let raw = Chart.strings(in: source, limit: 512)
+            return Set(raw.indices.filter { raw[$0] == "#N/A" })
+        }
+    }
+
+    /// A gap ends both the stroke and the area beneath it. Visit isolated
+    /// points for markers and labels even when no line segment can be drawn.
+    private func chartLinePath(count: Int, blanks: ChartBlanks, skip: Set<Int>, line: XML.Element?, color: String,
+                               connect: Bool = true, smooth: Bool, areaBase: Double? = nil,
+                               point: (Int) -> (Double, Double)?) -> String {
+        var run: [(Double, Double)] = []
+        var out = ""
+        let stroke = line?.firstChild(named: "a:noFill") != nil ? "none" : colorHex(in: line?.firstChild(named: "a:solidFill")) ?? color
+        let width = line?.coordinate("w") ?? 25400
+        let attributes = "fill=\"none\" stroke=\"\(stroke)\" stroke-width=\"\(width)\""
+            + dashAttributes(line, width: width) + chartCapJoinAttributes(line)
+        func finishRun() {
+            defer { run.removeAll(keepingCapacity: true) }
+            guard run.count > 1 else { return }
+            if smooth {
+                out += "<path d=\"\(catmullRomSplinePath(run))\" \(attributes)/>"
+            } else {
+                let path = run.map { "\(coord($0.0)),\(coord($0.1))" }.joined(separator: " ")
+                if let areaBase {
+                    out += "<polygon points=\"\(coord(run[0].0)),\(coord(areaBase)) \(path) "
+                        + "\(coord(run[run.count - 1].0)),\(coord(areaBase))\" fill=\"\(color)\" fill-opacity=\"0.55\"/>"
+                }
+                out += "<polyline points=\"\(path)\" \(attributes)/>"
+            }
+        }
+        for index in 0..<count where !skip.contains(index) {
+            if let value = point(index) {
+                if connect { run.append(value) }
+            } else if blanks != .span && !run.isEmpty {
+                finishRun()
+            }
+        }
+        finishRun()
+        return out
+    }
+
     private func lineBody(_ series: [ChartData.Series], catCount: Int, scale: ValueScale,
-                          filled: Bool, plotX: Double, plotY: Double,
+                          blanks: ChartBlanks, naAsBlank: Bool, filled: Bool, plotX: Double, plotY: Double,
                           plotW: Double, plotH: Double, styles: [XML.Element], color: (Int) -> String,
                           decoration: (Int, Int, Double, Double, String) -> Void) -> String {
         // Points sit at category centers, matching where bars are drawn.
         let step = plotW / Double(catCount)
         var out = ""
         for (s, entry) in series.enumerated() {
-            var points: [(Double, Double)] = []
             let seriesMarker = styles[s].firstChild(named: "c:marker")
             var pointMarkers: [Int: XML.Element] = [:]
             for point in styles[s].children(named: "c:dPt") {
                 if let index = point.firstChild(named: "c:idx")?.boundedInt("val", in: 0...511),
                    let marker = point.firstChild(named: "c:marker") { pointMarkers[index] = marker }
             }
-            for index in 0..<catCount {
-                guard let value = Self.finite(entry, index) else { continue }
-                let point = (plotX + step * (Double(index) + 0.5),
-                             plotY + plotH * (1 - scale.fraction(value)))
-                points.append(point)
-                decoration(s, index, point.0, point.1,
-                    chartMarker(pointMarkers[index], inherited: seriesMarker, x: point.0, y: point.1, defaultColor: color(s)))
-            }
-            guard points.count > 1 else { continue }
-            let path = points.map { "\(coord($0.0)),\(coord($0.1))" }.joined(separator: " ")
-            let color = color(s)
-            if filled {
-                let baseY = plotY + plotH * (1 - scale.zeroFraction)
-                out += "<polygon points=\"\(coord(points[0].0)),\(coord(baseY)) \(path) "
-                    + "\(coord(points[points.count - 1].0)),\(coord(baseY))\" fill=\"\(color)\" "
-                    + "fill-opacity=\"0.55\"/>"
-            }
-            let properties = styles[s].firstChild(named: "c:spPr")
-            let ln = properties?.firstChild(named: "a:ln")
-            let stroke = ln?.firstChild(named: "a:noFill") != nil ? "none" : colorHex(in: ln?.firstChild(named: "a:solidFill")) ?? color
-            let lineWidth = ln?.coordinate("w") ?? 25400
-            let dash = dashAttributes(ln, width: lineWidth)
-            let capJoin = chartCapJoinAttributes(ln)
-            if !filled, Self.isSmoothSeries(styles[s], defaultSmooth: false) {
-                let spline = catmullRomSplinePath(points)
-                out += "<path d=\"\(spline)\" fill=\"none\" stroke=\"\(stroke)\" "
-                    + "stroke-width=\"\(lineWidth)\"\(dash)\(capJoin)/>"
-            } else {
-                out += "<polyline points=\"\(path)\" fill=\"none\" stroke=\"\(stroke)\" "
-                    + "stroke-width=\"\(lineWidth)\"\(dash)\(capJoin)/>"
+            let seriesColor = color(s)
+            let line = styles[s].firstChild(named: "c:spPr")?.firstChild(named: "a:ln")
+            let errors = naAsBlank || filled ? [] : blanks.connectedErrors(in: styles[s], wrapper: "c:val", data: entry)
+            out += chartLinePath(count: min(catCount, entry.values.count), blanks: blanks, skip: errors, line: line,
+                color: seriesColor, smooth: !filled && Self.isSmoothSeries(styles[s], defaultSmooth: false),
+                areaBase: filled ? plotY + plotH * (1 - scale.zeroFraction) : nil) { index in
+                let x = plotX + step * (Double(index) + 0.5)
+                guard let value = Self.finite(entry, index) else {
+                    return blanks == .zero ? (x, plotY + plotH * (1 - scale.fraction(0))) : nil
+                }
+                let y = plotY + plotH * (1 - scale.fraction(value))
+                decoration(s, index, x, y,
+                    chartMarker(pointMarkers[index], inherited: seriesMarker, x: x, y: y, defaultColor: seriesColor))
+                return (x, y)
             }
         }
         return out
