@@ -33,6 +33,30 @@ import Testing
         #expect(try b.serializedData() == dataA)
     }
 
+    @Test func sectionPositionsSurviveInvalidIDsAndUnresolvableMembers() throws {
+        let source = try deck(slides: 5)
+        try source.setSections([("Opening", 0), ("Results", 2)])
+        let uris = source.slides.map(\.part.uri)
+        let list = try #require(try source.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        let entries = list.childElements
+        entries[0][attribute: "id"] = nil
+        entries[1][attribute: "id"] = "invalid"
+        entries[3][attribute: "r:id"] = "missing"
+        let foreign = XML.Element("other:sldId", attributes: [
+            ("xmlns:other", "urn:foreign"), ("id", try #require(entries[2][attribute: "id"])),
+        ])
+        list.children.insert(contentsOf: [.comment("keep"), .element(foreign),
+                                         .processingInstruction(target: "keep", data: "slots")], at: 1)
+        source.presentationPart.markDirty()
+        let saved = try source.serializedData()
+        let reopened = try Presentation(data: saved)
+        let results = try reopened.sections[1]
+        #expect(try reopened.sections[0].slideIndices.isEmpty)
+        #expect(results.slideIndices == [3, 4, 5])
+        #expect(results.slides.map(\.part.uri) == [uris[2], uris[4]])
+        #expect(try reopened.serializedData() == saved)
+    }
+
     @Test func sectionGUIDsAndOutputAreDeterministic() throws {
         func build() throws -> Data {
             let deck = try deck(slides: 4)
