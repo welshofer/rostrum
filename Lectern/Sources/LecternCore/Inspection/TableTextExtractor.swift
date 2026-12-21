@@ -46,7 +46,7 @@ enum TableTextExtractor {
         guard slide.matches("sld", namespace: presentation),
               let common = slide.first("cSld", namespace: presentation),
               let tree = common.first("spTree", namespace: presentation) else { return result }
-        var pending = Array(tree.children.reversed())
+        var pending = tree.children.reversed()
         while let shape = pending.popLast() {
             if shape.matches("grpSp", namespace: presentation) {
                 pending.append(contentsOf: shape.children.reversed())
@@ -58,31 +58,37 @@ enum TableTextExtractor {
                   data.element[attribute: "uri"] == GraphicDataURI.table,
                   let table = data.first("tbl", namespace: drawing) else { continue }
             let index = result.tables.count
-            let rows = table.children("tr", namespace: drawing)
-            let columns = table.first("tblGrid", namespace: drawing)?.children("gridCol", namespace: drawing).count ?? 0
-            guard !rows.isEmpty, columns > 0 else {
+            let rows = table.childCount("tr", namespace: drawing)
+            let columns = table.first("tblGrid", namespace: drawing)?.childCount("gridCol", namespace: drawing) ?? 0
+            guard rows > 0, columns > 0 else {
                 result.tables.append(TableInspection(index: index, rows: []))
                 result.warnings.append("table \(index + 1): no readable rows or grid columns")
                 continue
             }
             // A small ragged XML table can otherwise demand rows × grid-width
             // blank strings. Share this budget across all slides in an operation.
-            guard remainingCells >= 0, rows.count <= remainingCells / columns else {
+            guard remainingCells >= 0, rows <= remainingCells / columns else {
                 result.budgetExceeded = true
                 result.tables.append(TableInspection(index: index, rows: []))
                 result.warnings.append("table \(index + 1): text omitted because the \(maximumTotalCells)-cell inspection budget was exceeded")
                 continue
             }
-            remainingCells -= rows.count * columns
+            remainingCells -= rows * columns
             guard includeText else { continue }
-            let values = rows.map { row -> [String] in
-                let cells = row.children("tc", namespace: drawing)
-                return (0..<columns).map { column in
-                    guard column < cells.count,
-                          let body = cells[column].first("txBody", namespace: drawing) else { return "" }
-                    return body.children("p", namespace: drawing).map(paragraphText)
-                        .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            var values: [[String]] = []
+            values.reserveCapacity(rows)
+            for row in table.children where row.matches("tr", namespace: drawing) {
+                var cells = Array(repeating: "", count: columns)
+                var column = 0
+                for cell in row.children where cell.matches("tc", namespace: drawing) {
+                    if let body = cell.first("txBody", namespace: drawing) {
+                        cells[column] = body.children("p", namespace: drawing).map(paragraphText)
+                            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    column += 1
+                    if column == columns { break }
                 }
+                values.append(cells)
             }
             result.tables.append(TableInspection(index: index, rows: values))
         }

@@ -28,8 +28,11 @@ struct ScopedXMLElement {
         return name[start...] == local && self.namespace == namespace
     }
 
-    var children: [ScopedXMLElement] {
-        element.childElements.map { ScopedXMLElement($0, inherited: namespaces) }
+    var children: some Sequence<ScopedXMLElement> {
+        element.children.lazy.compactMap { child -> ScopedXMLElement? in
+            guard case .element(let element) = child else { return nil }
+            return ScopedXMLElement(element, inherited: namespaces)
+        }
     }
 
     func children(_ local: String, namespace: String) -> [ScopedXMLElement] {
@@ -40,8 +43,8 @@ struct ScopedXMLElement {
         children.first { $0.matches(local, namespace: namespace) }
     }
 
-    /// Count without materializing a second slide list. Most entries reuse
-    /// the list's prefix, but an entry may also rebind it or declare an alias.
+    /// Count without materializing a second list. Most children reuse their
+    /// parent's prefix, but a child may also rebind it or declare an alias.
     func childCount(_ local: String, namespace: String) -> Int {
         let prefix = self.prefix
         let usual = prefix.isEmpty ? local : "\(prefix):\(local)"
