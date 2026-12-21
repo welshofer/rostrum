@@ -115,6 +115,59 @@ import Testing
         }
     }
 
+    private func legendEntry(_ slot: Int, deletion: String) throws -> XML.Element {
+        try XML.parse(Data("<c:legendEntry><c:idx val=\"\(slot)\"/>\(deletion)</c:legendEntry>".utf8))
+    }
+
+    @Test func legendDeletionUsesOriginalSlotsBeforeEmptySeriesAreSkipped() throws {
+        let deck = try make(.line, series: [
+            .init(name: "Empty", values: [1, 2]), .init(name: "Juniper", values: [3, 4]),
+            .init(name: "Cedar", values: [5, 6])
+        ], options: .init(legend: .right))
+        let chart = try #require(deck.charts.first)
+        chart.seriesElements[1].firstChild(named: "c:idx")?[attribute: "val"] = "7"
+        let legend = try #require(chart.root?.firstChild(named: "c:chart")?.firstChild(named: "c:legend"))
+        legend.insertChild(try legendEntry(1, deletion: "<c:delete/>"), beforeAnyOf: ["c:layout"])
+        legend.insertChild(try legendEntry(2, deletion: "<c:delete val=\"false\"/>"), beforeAnyOf: ["c:layout"])
+        #expect(try groups(deck, role: "legend").map(\.textContent) == ["Empty", "Cedar"])
+        chart.seriesElements[0].removeChildren(named: "c:val")
+        chart.part.markDirty()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        #expect(try groups(reopened, role: "legend").map(\.textContent) == ["Cedar"])
+        let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+        #expect(descendants(svg, "polyline").count == 2)
+        #expect(try reopened.serializedData() == saved)
+    }
+
+    @Test(arguments: [ChartKind.pie, .doughnut])
+    func hiddenPointKeysKeepSliceColorsAndDoNotReserveSpace(_ kind: ChartKind) throws {
+        let deck = try make(kind, categories: ["East", "North", "West"],
+            series: [.init(name: "Sales", values: [2, 3, 5])], options: .init(legend: .bottom))
+        let chart = try #require(deck.charts.first)
+        let node = try #require(chart.root?.firstChild(named: "c:chart"))
+        let legend = try #require(node.firstChild(named: "c:legend"))
+        func swatches() throws -> [String] {
+            let root = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+            return root.children(named: "rect").dropFirst().compactMap { $0[attribute: "fill"] }
+        }
+        let colors = try swatches()
+        try #require(colors.count == 3)
+        legend.insertChild(try legendEntry(1, deletion: "<c:delete val=\"1\"/>"), beforeAnyOf: ["c:layout"])
+        legend.insertChild(try legendEntry(4294967295, deletion: "<c:delete/>"), beforeAnyOf: ["c:layout"])
+        #expect(try groups(deck, role: "legend").map(\.textContent) == ["East", "West"])
+        #expect(try swatches() == [colors[0], colors[2]])
+        let svg = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+        let paint = kind == .doughnut ? "stroke" : "fill"
+        #expect(descendants(svg, "path").compactMap { $0[attribute: paint] } == colors)
+        for slot in [0, 2] {
+            legend.insertChild(try legendEntry(slot, deletion: "<c:delete val=\"true\"/>"), beforeAnyOf: ["c:layout"])
+        }
+        let hidden = try deck.renderSVG(slideAt: 0)
+        node.removeChild(legend)
+        #expect(try deck.renderSVG(slideAt: 0) == hidden)
+    }
+
     @Test func lineLabelsKeepGapsAndPerPointOverridesAndStayOutsideTheClip() throws {
         let deck = try make(.line, categories: ["First", "Gap", "Third", "Last"],
             series: [.init(name: "S", values: [10, nil, 30, 20])], options: .init(

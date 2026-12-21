@@ -10,6 +10,7 @@ enum DocumentLabRecipes {
         .init(.charts, title: "Chart gallery", summary: "Native category, XY and combo charts with editable workbooks.",
               operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
               limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks.",
+                            "The line and pie examples hide the first legend key, not its data. Custom legend formatting is not reproduced.",
                             "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
@@ -152,6 +153,19 @@ enum DocumentLabRecipes {
                 kindOptions.dataLabels = .init(showCategory: true, showPercent: true, numberFormat: "0%")
             }
             try slide.shapes.addChart(kind, data: data, frame: LibraryLabSupport.frame(), colors: palette, options: kindOptions)
+            if kind == .line || kind == .pie {
+                let chart = try firstChart(slide)
+                guard let legend = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:legend"),
+                      legend.childElements.first?.name == "c:legendPos" else {
+                    throw RostrumError.packageInvalid("Missing gallery chart legend position")
+                }
+                let entry = XML.Element("c:legendEntry", children: [
+                    .element(XML.Element("c:idx", attributes: [("val", "0")])),
+                    .element(XML.Element("c:delete", attributes: [("val", "1")]))
+                ])
+                legend.children.insert(.element(entry), at: 1)
+                chart.part.markDirty()
+            }
         }
         let xy = try deck.slides.add()
         try LibraryLabSupport.text("Scatter · \(options.text)", on: xy)
@@ -209,8 +223,18 @@ enum DocumentLabRecipes {
                     let preview = try reopened.renderSVG(slideAt: index)
                     checks.append(.init("\(kind) data labels preview", preview.contains("data-rostrum-chart-role=\"data-label\""),
                         "Saved chart value or percentage labels are present in the measured SVG preview; crowded omissions remain diagnosed."))
+                    let svg = try XML.parse(Data(preview.utf8))
+                    if kind == .line || kind == .pie {
+                        let keys = svg.children(named: "g").filter { $0[attribute: "data-rostrum-chart-role"] == "legend" }
+                        let visible = kind == .line ? [data.series[1].name] : Array(data.categories.dropFirst())
+                        let entry = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:legend")?.firstChild(named: "c:legendEntry")
+                        checks.append(.init("\(kind) hidden legend key",
+                            entry?.firstChild(named: "c:idx")?[attribute: "val"] == "0" &&
+                            entry?.firstChild(named: "c:delete")?[attribute: "val"] == "1" &&
+                            keys.map(\.textContent) == visible,
+                            "The first key stays hidden after reopening; the underlying data remains editable."))
+                    }
                     if kind == .line {
-                        let svg = try XML.parse(Data(preview.utf8))
                         let lengths = svg.children(named: "svg").flatMap { $0.children(named: "polyline") }
                             .compactMap { $0[attribute: "points"]?.split(separator: " ").count }
                         let n = data.categories.count
