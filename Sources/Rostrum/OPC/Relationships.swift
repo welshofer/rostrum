@@ -23,6 +23,27 @@ public final class Relationships {
     /// Monotonic probe hint for `add(type:target:isExternal:)`, reset on
     /// removals or wholesale replacements so exact post-removal numbering holds.
     private var nextAutoId: Int = 1
+    private var distinctTargets: DistinctTargets?
+
+    /// Distinct case-folded, unescaped ASCII paths cannot resolve to the same
+    /// part, even when the package changes. Cache paths, never resolved parts.
+    private final class DistinctTargets {
+        let base: String
+        private var paths: Set<String> = []
+
+        init(base: String) { self.base = base }
+
+        func insert(_ target: String) -> Bool {
+            let path = PackURI.resolve(target: target, relativeTo: base).value
+            guard path.utf8.allSatisfy({ $0 < 128 && $0 != 0x25 }) else { return false }
+            return paths.insert(OPCPackage.asciiLowercased(path)).inserted
+        }
+
+        func remove(_ target: String) {
+            let path = PackURI.resolve(target: target, relativeTo: base).value
+            paths.remove(OPCPackage.asciiLowercased(path))
+        }
+    }
 
     /// The bytes this collection was parsed from, and the items they encoded.
     /// An untouched `.rels` part re-emits verbatim — the same pristine-blob
@@ -60,6 +81,7 @@ public final class Relationships {
     func adopt(_ parsed: Relationships) {
         items = parsed.items
         indexById = parsed.indexById
+        distinctTargets = nil
         nextAutoId = 1
         pristine = parsed.pristine
         pristineItems = parsed.pristineItems
@@ -90,6 +112,34 @@ public final class Relationships {
         indexById[rId].map { items[$0] }
     }
 
+    /// Check before removing both a relationship and its resolved part.
+    /// This covers this source only, not incoming links from other parts.
+    func requireExclusiveTarget(_ part: Part, via rId: String, relativeTo base: String,
+                                in package: OPCPackage) throws {
+        guard let selected = indexById[rId] else {
+            throw RostrumError.packageInvalid("missing relationship \(rId)")
+        }
+        if distinctTargets?.base == base { return }
+        if indexById.count == items.count {
+            let targets = DistinctTargets(base: base)
+            if items.allSatisfy({ $0.isExternal || targets.insert($0.target) }) {
+                distinctTargets = targets
+                return
+            }
+        }
+
+        for (index, rel) in items.enumerated() where index != selected {
+            if rel.rId == rId {
+                throw RostrumError.packageInvalid("duplicate relationship \(rId)")
+            }
+            guard !rel.isExternal else { continue }
+            let uri = PackURI.resolve(target: rel.target, relativeTo: base)
+            if (try? package.part(at: uri)) === part {
+                throw RostrumError.packageInvalid("another relationship targets \(part.uri)")
+            }
+        }
+    }
+
     /// First matching relationship of `type`.
     ///
     /// OPC part relationships (`officeDocument`, `slideLayout`, `slideMaster`,
@@ -110,6 +160,9 @@ public final class Relationships {
     /// Add a relationship with the next free `rId N`, returning its rId.
     @discardableResult
     public func add(type: String, target: String, isExternal: Bool = false) -> String {
+        if !isExternal, let targets = distinctTargets, !targets.insert(target) {
+            distinctTargets = nil
+        }
         var n = max(items.count + 1, nextAutoId)
         while indexById["rId\(n)"] != nil { n += 1 }
         let rId = "rId\(n)"
@@ -123,6 +176,7 @@ public final class Relationships {
     /// Append a relationship with an explicit rId. Used by deck merge to
     /// preserve a copied part's rId tokens so its XML body never changes.
     func add(rId: String, type: String, target: String, isExternal: Bool = false) {
+        distinctTargets = nil
         let index = items.count
         items.append(Relationship(rId: rId, type: type, target: target, isExternal: isExternal))
         if indexById[rId] == nil {
@@ -131,9 +185,15 @@ public final class Relationships {
     }
 
     public func remove(rId: String) {
-        guard indexById[rId] != nil else { return }
-        items.removeAll { $0.rId == rId }
-        rebuildIndex()
+        guard let first = indexById[rId] else { return }
+        if !items[first].isExternal { distinctTargets?.remove(items[first].target) }
+        if first == items.count - 1 {
+            items.removeLast()
+            indexById.removeValue(forKey: rId)
+        } else {
+            items.removeAll { $0.rId == rId }
+            rebuildIndex()
+        }
         nextAutoId = 1
     }
 
@@ -141,6 +201,7 @@ public final class Relationships {
     /// Used by the package reader: rIds parsed from a file MUST survive
     /// untouched, because part XML references them by value (`r:id="rId5"`).
     func setItems(_ items: [Relationship]) {
+        distinctTargets = nil
         self.items = items
         rebuildIndex()
         nextAutoId = 1

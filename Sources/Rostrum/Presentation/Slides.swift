@@ -182,31 +182,38 @@ public final class Slides: Sequence {
     }
 
     /// Remove the slide at `index`: drops its `sldId` entry, its relationship,
-    /// and its part. Refuses unresolved or non-slide targets before mutation.
+    /// and its part. Refuses unresolved, non-slide or shared presentation targets.
     public func remove(at index: Int) throws {
         guard let list = try editableSlideList() else {
             throw RostrumError.packageInvalid("slide index \(index) out of range 0..<0")
         }
         var total = 0
-        var targetEntry: XML.Element?
-        for node in list.children {
+        var target: (Int, XML.Element)?
+        for (position, node) in list.children.enumerated() {
             if case .element(let element) = node {
-                if total == index { targetEntry = element }
+                if total == index { target = (position, element); break }
                 total += 1
             }
         }
-        guard let entry = targetEntry else {
+        guard let (position, entry) = target else {
             throw RostrumError.packageInvalid("slide index \(index) out of range 0..<\(total)")
         }
         guard let rId = entry[attribute: "r:id"] else {
             throw RostrumError.packageInvalid("sldId at index \(index) has no r:id")
         }
         let slidePart = try resolve(entry, at: index).part
+        for (offset, node) in list.children.enumerated() where offset != position {
+            if case .element(let slot) = node, slot[attribute: "r:id"] == rId {
+                throw RostrumError.packageInvalid("multiple slide entries use relationship \(rId)")
+            }
+        }
+        try presentationPart.rels.requireExclusiveTarget(slidePart, via: rId,
+                                                         relativeTo: presentationPart.uri.baseURI, in: package)
         let sectionManager = Sections(package: package, presentationPart: presentationPart)
         let sections = sectionManager.hasPotentialSectionExtension()
             ? try {
                 var remainingIDs: [Int] = []
-                remainingIDs.reserveCapacity(Swift.max(0, total - 1))
+                remainingIDs.reserveCapacity(list.children.count - 1)
                 var offset = 0
                 for node in list.children {
                     if case .element(let element) = node {
@@ -220,7 +227,7 @@ public final class Slides: Sequence {
             }()
             : nil
         try removeSlidePart(slidePart, relationshipID: rId)
-        list.removeChild(entry)
+        list.children.remove(at: position)
         sections?.commit()
         presentationPart.markDirty()
     }
