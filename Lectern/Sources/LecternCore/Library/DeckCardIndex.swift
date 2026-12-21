@@ -45,6 +45,7 @@ public actor DeckCardIndex {
     private let fileManager: FileManager
     private let buildCard: @Sendable (URL) async -> DeckCard?
     private let onRegistration: (@Sendable (Int) -> Void)?
+    private let onParseQueued: (@Sendable () -> Void)?
 
     public init(directory: URL? = nil, fileManager: FileManager = .default) {
         self.init(directory: directory, fileManager: fileManager) { url in
@@ -55,9 +56,11 @@ public actor DeckCardIndex {
     init(directory: URL? = nil,
          fileManager: FileManager = .default,
          onRegistration: (@Sendable (Int) -> Void)? = nil,
+         onParseQueued: (@Sendable () -> Void)? = nil,
          build: @escaping @Sendable (URL) async -> DeckCard?) {
         self.fileManager = fileManager
         self.onRegistration = onRegistration
+        self.onParseQueued = onParseQueued
         self.buildCard = build
         if let directory {
             self.directory = directory
@@ -204,6 +207,7 @@ public actor DeckCardIndex {
             return
         }
         waiting.append((id, continuation))
+        onParseQueued?()
     }
 
     private func cancelWaiter(id: UInt64) {
