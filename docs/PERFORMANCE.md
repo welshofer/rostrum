@@ -11,6 +11,14 @@ Whole-deck SVG export, slide numbers, dates and footers use the same traversal.
 They still throw at the first unreadable slide in the requested range; skipping
 an opening slide does not renumber the rest.
 
+## Lectern table extraction
+
+Inspection and Markdown export count namespace-matched rows and grid columns
+before allocating the rectangular text result. They stop each row at the grid
+width. A foreign lookalike does not consume a slot; a native cell without a
+text body still does. This avoids building temporary arrays of every scoped
+child for first-element lookups. Both existing cell budgets still apply.
+
 ## Latest reconciled measurements
 
 The 2026-11-20 archive slice and codec follow-up replaces single-byte `CRC32`

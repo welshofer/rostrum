@@ -43,6 +43,30 @@ import Rostrum
         #expect(result.warnings.isEmpty && budget == 0)
     }
 
+    @Test func boundedRowCountsOnlyNativeCellsAndKeepsEmptySlots() throws {
+        let root = try xml("""
+        <p:sld xmlns:p="\(presentation)" xmlns:a="\(drawing)"><p:cSld><p:spTree><p:graphicFrame>
+          <a:graphic><a:graphicData uri="\(GraphicDataURI.table)"><a:tbl xmlns="\(drawing)">
+            <a:tblGrid><gridCol/><a:gridCol xmlns:a="urn:other"/><a:gridCol/></a:tblGrid>
+            <a:tr xmlns:a="urn:other"/><tr>
+              <tc xmlns="urn:other"/><a:tc/><!-- do not count this -->
+              <a:tc><txBody xmlns="urn:other"/><txBody><p><r><t>Second</t></r></p></txBody></a:tc>
+              <tc><txBody><p><r><t>Outside</t></r></p></txBody></tc>
+            </tr><a:tr><tc><txBody><p><r><t>First</t></r></p></txBody></tc></a:tr>
+          </a:tbl></a:graphicData></a:graphic>
+        </p:graphicFrame></p:spTree></p:cSld></p:sld>
+        """)
+        let original = XML.document(root)
+        var budget = 4
+        let result = TableTextExtractor.extract(in: root, remainingCells: &budget)
+        #expect(result.tables.map(\.rows) == [[["", "Second"], ["First", ""]]])
+        #expect(result.warnings.isEmpty && budget == 0)
+        budget = 3
+        #expect(TableTextExtractor.extract(in: root, remainingCells: &budget, includeText: false).budgetExceeded)
+        #expect(budget == 3)
+        #expect(XML.document(root) == original)
+    }
+
     @Test func sharedCellBudgetRefusesDenseRaggedTablesWithoutAllocation() throws {
         let root = try xml("""
         <p:sld xmlns:p="\(presentation)" xmlns:a="\(drawing)"><p:cSld><p:spTree><p:graphicFrame><a:graphic><a:graphicData uri="\(GraphicDataURI.table)"><a:tbl><a:tblGrid><a:gridCol/><a:gridCol/></a:tblGrid><a:tr/><a:tr/></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>
