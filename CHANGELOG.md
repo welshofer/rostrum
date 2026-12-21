@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Chart previews honor default-true DrawingML flags written without `val`,
+  including data labels, hidden axes, error-bar caps and negative bubbles.
 - `Slides.indexedSnapshot(from:limit:)` and `Presentation.forEachSlidePreview`
   preserve original slide positions, including failures. Lectern reuses slide
   order for inspection and export, and shares hyperlink lookup across previews.

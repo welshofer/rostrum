@@ -73,6 +73,54 @@ import Testing
         #expect(try reopened.validate().isEmpty)
     }
 
+    @Test func compactChartFlagsKeepExplicitVisibilityAndGeometryAfterReopening() throws {
+        let (deck, root) = try make(options: .init(dataLabels: .init(showValue: true),
+            valueAxis: .init(title: "Units", hidden: true), categoryAxisTitle: "Groups"))
+        let chart = try #require(deck.charts.first)
+        let labels = try #require(descendants(root, "c:dLbls").first)
+        let point = try XML.parse(Data("<c:dLbl><c:idx val=\"1\"/><c:delete val=\"1\"/></c:dLbl>".utf8))
+        labels.insertChild(point, beforeAnyOf: ["c:showLegendKey", "c:showVal"])
+        let axes = descendants(root, "c:catAx") + descendants(root, "c:valAx")
+        let deletions = axes.compactMap { $0.firstChild(named: "c:delete") }
+        try #require(deletions.count == 2)
+        let show = try #require(labels.firstChild(named: "c:showVal"))
+        let hide = try #require(point.firstChild(named: "c:delete"))
+        let flags = deletions + [show, hide]
+        for flag in flags { flag[attribute: "val"] = "true" }
+        let explicit = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(try text(explicit.svg).map(\.textContent) == ["17"])
+        for flag in flags { flag[attribute: "val"] = nil }
+        chart.part.markDirty()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let compact = try reopened.renderSVGReportingProblems(slideAt: 0)
+        #expect(compact.svg == explicit.svg)
+        #expect(compact.problems == explicit.problems)
+        #expect(try reopened.serializedData() == saved)
+        hide[attribute: "val"] = "false"
+        #expect(try text(deck.renderSVG(slideAt: 0)).map(\.textContent) == ["17", "31"])
+        show[attribute: "val"] = "0"
+        #expect(try text(deck.renderSVG(slideAt: 0)).isEmpty)
+    }
+
+    @Test func compactBubbleVisibilityKeepsNegativeSizes() throws {
+        let deck = try Presentation()
+        try deck.slides[0].shapes.addBubbleChart(.init(name: "Net", points: [
+            .init(x: 1, y: 3, size: -9), .init(x: 2, y: 5, size: 4)
+        ]), frame: Rect(x: .zero, y: .zero, width: .inches(8), height: .inches(4)))
+        let chart = try #require(deck.charts.first)
+        let show = try #require(chart.plots.first?.firstChild(named: "c:showNegBubbles"))
+        func bubbles() throws -> [XML.Element] {
+            descendants(try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8)), "circle")
+        }
+        #expect(try bubbles().count == 1)
+        show[attribute: "val"] = nil
+        #expect(try bubbles().count == 2)
+        let compact = try deck.renderSVG(slideAt: 0)
+        show[attribute: "val"] = "1"
+        #expect(try deck.renderSVG(slideAt: 0) == compact)
+    }
+
     @Test func seriesAndPointLabelOverridesCanSuppressAndRestyleValues() throws {
         let (deck, root) = try make(values: [17, 31, 42], options: ChartOptions(dataLabels: DataLabelOptions(showValue: true)))
         let series = try #require(descendants(root, "c:ser").first)

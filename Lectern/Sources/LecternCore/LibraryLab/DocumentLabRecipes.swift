@@ -181,6 +181,15 @@ enum DocumentLabRecipes {
                 kindOptions.dataLabels = .init(showCategory: true, showPercent: true, numberFormat: "0%")
             }
             try slide.shapes.addChart(kind, data: data, frame: LibraryLabSupport.frame(), colors: palette, options: kindOptions)
+            if kind == .barClustered {
+                let chart = try firstChart(slide)
+                let plot = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?.firstChild(named: "c:barChart")
+                guard let show = plot?.firstChild(named: "c:dLbls")?.firstChild(named: "c:showVal") else {
+                    throw RostrumError.packageInvalid("Missing bar chart value-label setting")
+                }
+                show[attribute: "val"] = nil
+                chart.part.markDirty()
+            }
             if kind == .line || kind == .pie {
                 try hideFirstLegendKey(firstChart(slide))
             }
@@ -234,6 +243,10 @@ enum DocumentLabRecipes {
                 if kind == .barClustered {
                     let svg = try reopened.renderSVG(slideAt: index)
                     let value = data.series[0].values.compactMap { $0 }.first ?? 0
+                    let flag = plot?.firstChild(named: "c:dLbls")?.firstChild(named: "c:showVal")
+                    checks.append(.init("Compact value-label flag", flag != nil && flag?[attribute: "val"] == nil &&
+                        svg.contains("data-rostrum-chart-role=\"data-label\""),
+                        "A present showVal without an explicit value still shows the bar labels after reopening."))
                     checks.append(.init("Literal percent chart preview", svg.contains(">12%</text>") && !svg.contains(">1200%</text>") && svg.contains(">\(Int(value))%</text>"), "Saved/reopened axis ticks and above-bar value labels preserve literal percent units."))
                     checks.append(.init("Chart preview honors typography", svg.contains("font-size=\"14\"") && svg.contains("Arial, sans-serif") && svg.contains("#" + color(options).hex), "Chart labels carry the authored family, size, and color."))
                 }
