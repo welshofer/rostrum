@@ -26,6 +26,69 @@ import Testing
         _ = try XML.parse(Data(svg.utf8))                          // valid XML
     }
 
+    @Test func shapeLinksResolvePartAliasesAndStayLiveAcrossRendersAndExports() throws {
+        let source = try Presentation()
+        let first = try source.slides[0]
+        let second = try source.slides.add()
+        let last = try source.slides.add()
+        let frame = Rect(x: .points(10), y: .points(10), width: .points(80), height: .points(40))
+        for slide in [first, second] {
+            let button = try slide.shapes.addShape(.rectangle, frame: frame, fill: .solid(Color("3666BB")))
+            button.setSlideLink(to: last)
+            slide.part.rels.setItems(slide.part.rels.items.map { rel in
+                guard rel.type == RelType.slide else { return rel }
+                return Relationship(rId: rel.rId, type: rel.type, target: "SLIDE%33.XML", isExternal: false)
+            })
+            let home = try slide.shapes.addShape(.ellipse, frame: frame, fill: .solid(Color("55AA00")))
+            home.setSlideLink(to: first)
+        }
+        let bytes = try source.serializedData()
+        let deck = try Presentation(data: bytes)
+        let slide = try deck.slides[0]
+        let renderer = SVGRenderer(slidePart: slide.part, slideSize: deck.slideSize, theme: slide.resolvedTheme,
+                                   package: deck.package, fonts: deck.fonts, slideNumber: 1)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let exported = try deck.exportSVG(to: folder)
+        for index in 0...1 {
+            let svg = try String(contentsOf: exported[index], encoding: .utf8)
+            #expect(svg.contains("href=\"#slide-3\""))
+            #expect(svg.contains("href=\"#slide-1\""))
+            #expect(try deck.renderSVG(slideAt: index) == svg)
+        }
+        #expect(try renderer.render(pixelWidth: 640).svg.contains("href=\"#slide-3\""))
+        #expect(try deck.serializedData() == bytes)
+        try deck.slides.move(from: 2, to: 1)
+        #expect(try renderer.render(pixelWidth: 640).svg.contains("href=\"#slide-2\""))
+        let updated = try deck.exportSVG(to: folder)
+        #expect(try String(contentsOf: updated[0], encoding: .utf8).contains("href=\"#slide-2\""))
+    }
+
+    @Test func shapeLinksUseFirstResolvedSlideSlotAndSkipInvalidTargets() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let target = try deck.slides.add()
+        let button = try slide.shapes.addShape(.rectangle,
+            frame: Rect(x: .points(10), y: .points(10), width: .points(80), height: .points(40)),
+            fill: .solid(Color("3666BB")))
+        button.setSlideLink(to: target)
+        let list = try #require(try deck.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        let last = list.childElements[1]
+        list.children.insert(.element(XML.Element("unresolved")), at: 1)
+        list.appendElement(last.deepCopy())
+        #expect(try deck.renderSVG(slideAt: 0).contains("href=\"#slide-3\""))
+        let id = try #require(last[attribute: "r:id"])
+        let rels = deck.presentationPart.rels
+        let original = rels.items
+        rels.setItems(original.map { rel in
+            rel.rId == id ? Relationship(rId: id, type: RelType.image, target: rel.target, isExternal: false) : rel
+        })
+        #expect(try !deck.renderSVG(slideAt: 0).contains("href=\"#slide-"))
+        rels.setItems(original)
+        deck.package.removePart(at: target.part.uri)
+        #expect(try !deck.renderSVG(slideAt: 0).contains("href=\"#slide-"))
+    }
+
     /// Text too wide for its shape wraps; it does not get truncated behind an
     /// ellipsis. The unmeasured branch used to emit a single clipped line, so
     /// a headline came back silently rewritten — the one thing a preview must

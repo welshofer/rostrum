@@ -14,6 +14,11 @@ Single-slide removal also refuses a repeated slide-list reference, a duplicate
 relationship ID or a second internal relationship from the presentation to the
 same part. This check does not rewrite hyperlinks in other slides.
 
+SVG shape links to slides use `#slide-N`, where `N` is the first matching
+slide's original one-based position. A render or export resolves the slide
+order once for these links, including package URI aliases. A missing target
+leaves the shape visible without a jump.
+
 The imported-artwork and explicit preview-fallback APIs shipped in 1.0.0. The
 font embedding/import hardening and unified Lectern preview workflow described
 below are later changes on `main`; see the [changelog](../CHANGELOG.md#unreleased)
