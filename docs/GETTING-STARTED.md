@@ -197,6 +197,10 @@ operation; ordinary `Presentation(contentsOf:)` preserves the original document.
 A starter slide must resolve to a unique part through an unambiguous
 relationship ID. Rostrum checks the full slide order before clearing its
 entries and presentation relationships in bulk.
+Starter custom shows and sections are removed. If the template was set to
+play a particular custom show or slide range, the new presentation plays all
+slides instead. Other slide-show settings are retained. Conflicting selections
+are rejected rather than choosing one.
 A template resource that points to a removed starter slide is rejected rather
 than left with a broken relationship.
 
