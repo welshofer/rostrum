@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Honor one-sided and capless error bars in classic chart previews. Report
+  unsupported calculations rather than inventing a fixed magnitude.
 - Chart previews honor default-true DrawingML flags written without `val`,
   including data labels, hidden axes, error-bar caps and negative bubbles.
 - `Slides.indexedSnapshot(from:limit:)` and `Presentation.forEachSlidePreview`

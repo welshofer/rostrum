@@ -292,6 +292,72 @@ import Testing
         #expect(descendants(svg, "circle").compactMap { $0[attribute: "fill"] } == ["#119955"])
     }
 
+    @Test(arguments: [false, true])
+    func oneSidedErrorBarsMeetAtTheObservationAndCapOnlyTheOuterEnd(horizontal: Bool) throws {
+        let (deck, root) = try make(values: [20, -10], options: .init(valueAxis: .init(min: -40, max: 40)))
+        let plot = try #require(descendants(root, "c:barChart").first)
+        plot.firstChild(named: "c:barDir")?[attribute: "val"] = horizontal ? "bar" : "col"
+        let series = try #require(plot.firstChild(named: "c:ser"))
+        let bars = try XML.parse(Data("""
+        <c:errBars><c:errDir val="\(horizontal ? "x" : "y")"/><c:errBarType val="both"/>
+        <c:errValType val="\(horizontal ? "percentage" : "fixedVal")"/><c:val val="\(horizontal ? 20 : 4)"/>
+        <c:spPr><a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln></c:spPr></c:errBars>
+        """.utf8))
+        series.insertChild(bars, beforeAnyOf: ["c:cat"])
+        func lines(_ side: String) throws -> [XML.Element] {
+            bars.firstChild(named: "c:errBarType")?[attribute: "val"] = side
+            let svg = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+            return descendants(svg, "line").filter { $0[attribute: "stroke"] == "#123456" }
+        }
+        let both = try lines("both"), plus = try lines("plus"), minus = try lines("minus")
+        try #require(both.count == 6 && plus.count == 4 && minus.count == 4)
+        let low = horizontal ? "x1" : "y2", high = horizontal ? "x2" : "y1"
+        var lengths: [Int] = []
+        for i in 0...1 {
+            let full = both[3 * i], up = plus[2 * i], down = minus[2 * i]
+            let lo = try #require(Int(full[attribute: low] ?? ""))
+            let hi = try #require(Int(full[attribute: high] ?? ""))
+            let middle = try #require(Int(up[attribute: low] ?? ""))
+            #expect(abs(hi + lo - 2 * middle) <= 2)
+            #expect(down[attribute: high] == up[attribute: low])
+            #expect(up[attribute: high] == full[attribute: high])
+            #expect(down[attribute: low] == full[attribute: low])
+            #expect(plus[2 * i + 1][attribute: low] == up[attribute: high])
+            #expect(minus[2 * i + 1][attribute: high] == down[attribute: low])
+            lengths.append(abs(hi - lo))
+        }
+        #expect(abs(lengths[0] - (horizontal ? 2 : 1) * lengths[1]) <= 2)
+        bars.insertChild(XML.Element("c:noEndCap"), beforeAnyOf: ["c:val"])
+        #expect(try lines("plus").count == 2)
+        let chart = try #require(deck.charts.first)
+        chart.part.markDirty()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        #expect(try reopened.renderSVG(slideAt: 0) == deck.renderSVG(slideAt: 0))
+        #expect(try reopened.serializedData() == saved)
+    }
+
+    @Test func unsupportedErrorMagnitudesAreNotInventedOrAppliedToTrendlines() throws {
+        let (deck, root) = try make(.line)
+        let series = try #require(descendants(root, "c:ser").first)
+        let trend = try XML.parse(Data("<c:trendline><c:trendlineType val=\"linear\"/></c:trendline>".utf8))
+        series.insertChild(trend, beforeAnyOf: ["c:cat"])
+        let bars = try XML.parse(Data("<c:errBars><c:errBarType val=\"both\"/><c:errValType/></c:errBars>".utf8))
+        series.insertChild(bars, beforeAnyOf: ["c:cat"])
+        for mode in ["stdErr", "stdDev", "cust", "fixedVal", "percentage"] {
+            bars.removeChildren(named: "c:val")
+            if mode == "stdDev" { bars.appendElement(XML.Element("c:val", attributes: [("val", "2")])) }
+            bars.firstChild(named: "c:errValType")?[attribute: "val"] = mode
+            let result = try deck.renderSVGReportingProblems(slideAt: 0)
+            #expect(!result.svg.contains("data-rostrum-chart-role=\"error-bar\""))
+            #expect(result.svg.contains("data-rostrum-chart-role=\"trendline\""))
+            #expect(result.problems.fidelityIssues.contains {
+                $0.code == .chartApproximation && $0.impact == .omission && $0.message.contains("error bars")
+            })
+        }
+        #expect(throws: StrictRenderingError.self) { _ = try deck.renderSVG(slideAt: 0, strictRendering: true) }
+    }
+
     @Test func outsideLabelsFollowPositiveAndNegativeBarEndsInBothOrientations() throws {
         for horizontal in [false, true] {
             let (deck, root) = try make(values: [17, -31], options: ChartOptions(

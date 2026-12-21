@@ -70,6 +70,9 @@ remains a snapshot of that release.
 - **Numbered slide reads:** `slides.indexedSnapshot()` and `forEachSlidePreview`
   keep original positions even when a slide cannot be read. Lectern uses them
   to share slide order during inspection, export and saved-deck previews.
+- **Chart error bars:** fixed and percentage errors keep their selected ends
+  and caps. [Unsupported calculations](docs/CHART-PREVIEW-FIDELITY.md) are
+  reported instead of drawn with guessed values.
 
 See the [layout guide](docs/LAYOUT-ENGINE.md),
 [font and preview guide](docs/IMPORTING-AND-PREVIEWING.md),

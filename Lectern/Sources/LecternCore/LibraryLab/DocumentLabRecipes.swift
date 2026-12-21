@@ -12,6 +12,7 @@ enum DocumentLabRecipes {
               operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
               limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks.",
                             "The line and pie examples hide the first legend key, not its data. Custom legend formatting is not reproduced.",
+                            "The measured bars have minus-only error bars. Custom and statistical error amounts are omitted from previews.",
                             "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
@@ -217,6 +218,21 @@ enum DocumentLabRecipes {
                 dataLabels: .init(showValue: true, numberFormat: "0\"M\"", position: "outEnd"),
                 valueAxis: .init(numberFormat: "0\"M\"", title: "Expenditure"), categoryAxisTitle: "Funding categories",
                 text: .init(font: "Arial", color: color(options), sizePt: 14)))
+        let sample = try firstChart(measured)
+        let area = try sample.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")
+        guard let series = area?.firstChild(named: "c:barChart")?.firstChild(named: "c:ser"),
+              let position = series.children.firstIndex(where: {
+                  if case .element(let node) = $0 { return node.name == "c:cat" }
+                  return false
+              }) else { throw RostrumError.packageInvalid("Missing measured chart categories") }
+        let errors = XML.Element("c:errBars", children: [
+            .element(XML.Element("c:errDir", attributes: [("val", "y")])),
+            .element(XML.Element("c:errBarType", attributes: [("val", "minus")])),
+            .element(XML.Element("c:errValType", attributes: [("val", "fixedVal")])),
+            .element(XML.Element("c:val", attributes: [("val", "3")]))
+        ])
+        series.children.insert(.element(errors), at: position)
+        sample.part.markDirty()
         return LibraryLabDraft(deck: deck, verify: { reopened in
             let all = reopened.charts
             var checks = [LibraryLabCheck("Complete chart gallery", all.count == kinds.count + 4, "Nine category kinds, scatter, bubble, combo, and measured long categories.")]
@@ -297,6 +313,12 @@ enum DocumentLabRecipes {
             checks.append(.init("Titles and workbooks survive", all.prefix(kinds.count + 3).allSatisfy { $0.title == options.text && $0.workbookPart?.blob.isEmpty == false }, "Every original gallery chart has its authored title and editable workbook."))
             let longChart = try firstChart(reopened.slides[kinds.count + 3])
             let longPreview = try reopened.renderSVG(slideAt: kinds.count + 3)
+            let errorBars = try longChart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?
+                .firstChild(named: "c:barChart")?.firstChild(named: "c:ser")?.firstChild(named: "c:errBars")
+            checks.append(.init("Minus-only error bars", errorBars?.firstChild(named: "c:errBarType")?[attribute: "val"] == "minus" &&
+                errorBars?.firstChild(named: "c:val")?[attribute: "val"] == "3" &&
+                longPreview.components(separatedBy: "data-rostrum-chart-role=\"error-bar\"").count == 4,
+                "The saved chart keeps a three-unit lower error bar for each observation."))
             checks.append(.init("Measured long categories survive", longChart.categories == longData.categories &&
                 longPreview.contains("data-rostrum-chart-role=\"category\"") && !longPreview.contains("…"),
                 "Long labels wrap at measured widths without ellipsizing the original content."))
