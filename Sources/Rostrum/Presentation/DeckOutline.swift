@@ -490,21 +490,45 @@ extension SlideOutline {
             }
         }
         let strip: (Character) -> Bool = { $0 == "." || $0 == "-" || $0 == " " }
-        while let first = cleaned.first, strip(first) { cleaned.removeFirst() }
-        while let last = cleaned.last, strip(last) { cleaned.removeLast() }
-        guard !cleaned.isEmpty else { return fallback }
+        var trimmed = cleaned.drop(while: strip)
+        while let last = trimmed.last, strip(last) { trimmed.removeLast() }
+        var name = boundedName(trimmed)
+        while let last = name.last, strip(last) { name.removeLast() }
+        guard !name.isEmpty else { return fallback }
 
-        let stem = cleaned.split(separator: ".").first.map(String.init) ?? cleaned
-        if Self.reservedNames.contains(stem.uppercased()) { cleaned = "_" + cleaned }
-
-        // Long enough for any real name, short enough to survive a deep
-        // destination path on every platform.
-        if cleaned.count > 80 {
-            let ext = cleaned.split(separator: ".").count > 1 ? "." + (cleaned.split(separator: ".").last.map(String.init) ?? "") : ""
-            let keep = max(1, 80 - ext.count)
-            cleaned = String(cleaned.prefix(keep)) + ext
+        // Shortening the stem can itself produce a reserved device name.
+        let stem = name.prefix { $0 != "." }
+        if reservedNames.contains(stem.uppercased()) {
+            name = boundedName(("_" + name)[...])
         }
-        return cleaned
+        return name
+    }
+
+    // Leave room in a 255-byte component for either ".md" or the longest
+    // numeric collision suffix. A Swift Character can occupy many UTF-8 bytes.
+    private static let nameBytes = 255 - "-\(Int.max)".utf8.count
+
+    private static func boundedName(_ name: Substring) -> String {
+        guard name.utf8.count > nameBytes || name.count > 80 else { return String(name) }
+        func prefix(_ text: Substring, reserving tail: Substring = "") -> String {
+            var remaining = nameBytes - tail.utf8.count
+            var result = ""
+            for character in text.prefix(80 - tail.count) {
+                let bytes = character.utf8.count
+                guard bytes <= remaining else { break }
+                remaining -= bytes
+                result.append(character)
+            }
+            return result
+        }
+        if let dot = name.lastIndex(of: ".") {
+            let ext = name[dot...]
+            if ext.utf8.count < nameBytes, ext.count < 80 {
+                let stem = prefix(name[..<dot], reserving: ext)
+                if !stem.isEmpty { return stem + ext }
+            }
+        }
+        return prefix(name)
     }
 
     private static let reservedNames: Set<String> = {

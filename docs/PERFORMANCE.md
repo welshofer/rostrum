@@ -25,6 +25,9 @@ Outline extraction assigns names case-insensitively within each slide folder.
 When distinct parts share a basename, the next search resumes after the last
 assigned suffix instead of trying every earlier number again. Explicitly named
 files still reserve their own names, and the first free suffix is unchanged.
+Sanitized basenames are limited to 80 characters and leave room for a numeric
+suffix or `.md` within 255 UTF-8 bytes. An extension is kept when it fits with
+a nonempty stem. This component limit does not bound the full destination path.
 
 ## Latest reconciled measurements
 

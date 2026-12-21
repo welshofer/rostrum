@@ -156,6 +156,34 @@ import Testing
         #expect(try reopened.serializedData() == saved)
     }
 
+    @Test func multibyteAssetNamesKeepTheirExtensionAndCollisionSuffixOnDisk() throws {
+        let deck = try Presentation(), slide = try deck.slides[0]
+        let name = String(repeating: "\u{10400}", count: 80) + ".png"
+        for i in 0..<2 {
+            let (_, id) = addImage(deck, owner: slide.part, name: "source\(i)/\(name)", tag: UInt8(i))
+            let shape = try slide.shapes.addTextBox(frame)
+            let properties = try #require(shape.element.firstChild(named: "p:spPr"))
+            for choice in Fill.choiceNames { properties.removeChildren(named: choice) }
+            properties.appendElement(Fill.blipFill(rId: id, fit: .stretch))
+        }
+        slide.part.markDirty()
+        let saved = try deck.serializedData()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outline = deck.outline()
+        let names = outline.slides[0].assets.map(\.filename)
+        try #require(names.count == 2)
+        #expect(names[0].hasSuffix(".png") && names[1].hasSuffix("-2.png"))
+        #expect(names.allSatisfy { $0.utf8.count <= 255 && $0.hasPrefix("\u{10400}") })
+        let result = try DeckExport.write(deck, to: directory)
+        #expect(result.assetsWritten == 2)
+        for (i, filename) in names.enumerated() {
+            let path = directory.appendingPathComponent("slide-01/\(filename)")
+            #expect(try Data(contentsOf: path) == png + Data([UInt8(i)]))
+        }
+        #expect(try deck.serializedData() == saved)
+    }
+
     private func setBackground(_ owner: Part, id: String?) throws {
         let common = try #require(try owner.dom().firstChild(named: "p:cSld"))
         common.removeChildren(named: "p:bg")

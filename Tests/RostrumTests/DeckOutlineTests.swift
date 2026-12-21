@@ -152,6 +152,29 @@ import Testing
         #expect(SlideOutline.appending(suffix: 3, to: "noext") == "noext-3")
     }
 
+    @Test func longTitlesProduceWritableMarkdownWithoutTruncatingTheTitle() throws {
+        let deck = try Presentation()
+        let bytes = try deck.serializedData()
+        let root = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for title in ["Market." + String(repeating: "x", count: 300), String(repeating: "\u{10400}", count: 80)] {
+            let result = try DeckExport.write(deck, to: root, named: title)
+            let name = result.markdownFile.lastPathComponent
+            #expect(name.hasSuffix(".md"))
+            #expect(name.utf8.count <= 255)
+            #expect(name.dropLast(3).count <= 80)
+            let text = try String(contentsOf: result.markdownFile, encoding: .utf8)
+            #expect(text.contains(title))
+            let refreshed = try DeckExport.write(deck, to: root, named: title)
+            #expect(refreshed.markdownFile == result.markdownFile)
+            #expect(try Data(contentsOf: refreshed.markdownFile) == Data(text.utf8))
+        }
+        let reserved = SlideOutline.sanitized("NULextra." + String(repeating: "a", count: 76), fallback: "deck")
+        #expect(!reserved.hasPrefix("NUL."))
+        #expect(reserved.count <= 80)
+        #expect(try deck.serializedData() == bytes)
+    }
+
     // MARK: - Markdown
 
     @Test func tableProjectionOverridesReplaceOnlyTheNamedSlideTables() throws {
