@@ -176,4 +176,49 @@ import Testing
         #expect(list.serialized().contains("<?keep list?>"))
         try assertPartition(try Presentation(data: try deck.serializedData()))
     }
+
+    @Test(arguments: ["sec", ""])
+    func deletingLastSectionRemovesTheListButKeepsSurroundingMarkup(prefix: String) throws {
+        let (deck, list) = try fixture(prefix: prefix, inherited: true)
+        let root = try deck.presentationPart.dom()
+        let container = try #require(root.firstChild(named: "p:extLst"))
+        let extensionNode = try #require(container.firstChild(named: "p:ext"))
+        let other = XML.Element("p:ext", attributes: [("uri", "urn:other")], children: [
+            .element(XML.Element("x:sectionLst", attributes: [("xmlns:x", "urn:other")]))
+        ])
+        container.appendElement(other)
+        list.children.insert(.comment("keep"), at: 0)
+        list.children.append(.processingInstruction(target: "keep", data: "order"))
+        deck.presentationPart.markDirty()
+
+        try deck.sections.remove(at: 1)
+        try deck.sections.remove(at: 0)
+        #expect(!extensionNode.childElements.contains { $0 === list })
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let extensions = try #require(try reopened.presentationPart.dom().firstChild(named: "p:extLst"))
+        #expect(extensions.firstChild(named: "p:ext")?.childElements.isEmpty == true)
+        #expect(extensions.serialized().contains("<!--keep--><?keep order?>"))
+        #expect(extensions.childElements.last?.serialized() == other.serialized())
+        #expect(try reopened.serializedData() == saved)
+        try reopened.setSections([("Replacement", 0)])
+        try assertPartition(reopened)
+    }
+
+    @Test(arguments: ["attribute", "element"])
+    func deletingLastSectionRefusesUnmovableListMetadata(kind: String) throws {
+        let (deck, list) = try fixture()
+        try deck.sections.remove(at: 0)
+        if kind == "attribute" {
+            list[attribute: "extra"] = "retain"
+        } else {
+            list.appendElement(XML.Element("x:section", attributes: [("xmlns:x", "urn:other")]))
+        }
+        deck.presentationPart.markDirty()
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        #expect(throws: RostrumError.self) { try reopened.sections.remove(at: 0) }
+        #expect(!reopened.presentationPart.isDirty)
+        #expect(try reopened.serializedData() == bytes)
+    }
 }
