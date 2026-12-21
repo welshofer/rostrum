@@ -201,6 +201,11 @@ import Testing
         try deck.sections.remove(at: 0)
         #expect(deck.sections.count == 0)
         #expect(deck.slides.count == 4)
+        let reopened = try Presentation(data: deck.serializedData())
+        #expect(try reopened.presentationPart.dom().firstChild(named: "p:extLst") == nil)
+        #expect(reopened.slides.map(\.part.uri) == secondSlides + firstSlides)
+        try reopened.setSections([("New", 0)])
+        try assertPartition(reopened)
     }
 
     @Test func invalidSectionPartitionRefusesSlideMutationAtomically() throws {

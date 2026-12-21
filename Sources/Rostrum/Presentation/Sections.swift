@@ -803,21 +803,66 @@ extension Sections {
         parent.children = children
     }
 
+    /// MS-PPTX 2.3.3.25 requires at least one section in a sectionLst.
+    /// Used after membership validation or on a private template copy.
+    static func removeSectionLists(from root: XML.Element) throws {
+        guard hasPotentialSectionExtension(in: root) else { return }
+        let names = SectionNamespaces(root, includeSlideList: false)
+        func isDeclaration(_ name: String) -> Bool {
+            name == "xmlns" || name.hasPrefix("xmlns:")
+        }
+        func emptyWrapper(_ element: XML.Element, ignoring attribute: String? = nil) -> Bool {
+            element.attributes.allSatisfy { $0.name == attribute || isDeclaration($0.name) }
+                && element.children.allSatisfy { node in
+                    guard case .text(let text) = node else { return false }
+                    return text.allSatisfy(\.isWhitespace)
+                }
+        }
+        for container in names.children(root, "extLst", namespace: MinimalTemplate.nsP) {
+            let count = container.children.count
+            for ext in names.children(container, "ext", namespace: MinimalTemplate.nsP)
+                where ext[attribute: "uri"] == SectionExt.uri {
+                var removed = false
+                for index in ext.children.indices.reversed() {
+                    guard case .element(let list) = ext.children[index], names.matches(list, "sectionLst") else { continue }
+                    guard list.attributes.allSatisfy({ isDeclaration($0.name) }) else {
+                        throw RostrumError.packageInvalid("cannot discard section-list attributes")
+                    }
+                    let markup = try list.children.filter { node in
+                        switch node {
+                        case .element(let child) where names.matches(child, "section"): return false
+                        case .comment, .processingInstruction: return true
+                        case .text(let text) where text.allSatisfy(\.isWhitespace): return true
+                        default: throw RostrumError.packageInvalid("cannot relocate unknown section-list content")
+                        }
+                    }
+                    ext.children.replaceSubrange(index...index, with: markup)
+                    removed = true
+                }
+                if removed, emptyWrapper(ext, ignoring: "uri") { container.removeChild(ext) }
+            }
+            if container.children.count != count, emptyWrapper(container) { root.removeChild(container) }
+        }
+    }
+
     /// Remove a section boundary, transferring its slides to the preceding
     /// section, or the following section when removing the first. Removing the
     /// final section leaves the deck sectionless; slide order never changes.
     public func remove(at index: Int) throws {
-        guard let current = try membership(), current.sections.indices.contains(index),
-              let list = try sectionListElement(creatingIfMissing: false) else {
+        guard let current = try membership(), current.sections.indices.contains(index) else {
             throw RostrumError.packageInvalid("section removal index out of range")
         }
-        let removed = current.sections[index]
-        if current.sections.count > 1 {
+        if current.sections.count == 1 {
+            try Self.removeSectionLists(from: presentationPart.dom())
+        } else {
+            guard let list = try sectionListElement(creatingIfMissing: false) else {
+                throw RostrumError.packageInvalid("section list is missing")
+            }
             let recipient = index > 0 ? index - 1 : 1
             let ids = current.liveIDs.filter { current.owner[$0] == index || current.owner[$0] == recipient }
             try SectionMembershipPlan(updates: [(current.sections[recipient], ids)], presentation: presentationPart, membersFrom: current.sections, names: current.names).commit()
+            list.removeChild(current.sections[index])
         }
-        list.removeChild(removed)
         presentationPart.markDirty()
     }
 

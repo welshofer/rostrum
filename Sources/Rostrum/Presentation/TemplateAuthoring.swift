@@ -192,27 +192,10 @@ public extension Presentation {
 
     private func removeStarterNavigation() throws {
         let root = try presentationPart.dom()
-        func children(_ parent: XML.Element, _ name: String, namespace: String = MinimalTemplate.nsP) -> [XML.Element] {
-            ModernComments.directChildren(of: parent, in: root, namespace: namespace, named: name)
-        }
-        func emptyWrapper(_ element: XML.Element, ignoring attribute: String? = nil) -> Bool {
-            element.attributes.allSatisfy { $0.name == attribute || $0.name == "xmlns" || $0.name.hasPrefix("xmlns:") }
-                && element.children.allSatisfy { node in
-                    guard case .text(let text) = node else { return false }
-                    return text.allSatisfy(\.isWhitespace)
-                }
-        }
-        for shows in children(root, "custShowLst") { root.removeChild(shows) }
-        for container in children(root, "extLst") {
-            let count = container.children.count
-            for ext in children(container, "ext") where ext[attribute: "uri"] == SectionExt.uri {
-                let lists = children(ext, "sectionLst", namespace: SectionExt.ns)
-                guard !lists.isEmpty else { continue }
-                for list in lists { ext.removeChild(list) }
-                if emptyWrapper(ext, ignoring: "uri") { container.removeChild(ext) }
-            }
-            if container.children.count != count, emptyWrapper(container) { root.removeChild(container) }
-        }
+        let customShows = ModernComments.directChildren(of: root, in: root,
+                                                        namespace: MinimalTemplate.nsP, named: "custShowLst")
+        for shows in customShows { root.removeChild(shows) }
+        try Sections.removeSectionLists(from: root)
 
         // The play range lives in a separate part, not beside the custom shows.
         for rel in presentationPart.rels.items where rel.type == RelType.presProps && !rel.isExternal {
