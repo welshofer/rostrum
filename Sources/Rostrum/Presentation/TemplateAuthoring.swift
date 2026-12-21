@@ -151,27 +151,6 @@ public extension Presentation {
             }
         }
         let independentRoots = Set(deck.package.parts.keys).subtracting(sourceClosure)
-        // Remove slide-based navigation belonging to the starter document.
-        let dom = try deck.presentationPart.dom()
-        func localName(_ qname: String) -> Substring {
-            if let colon = qname.firstIndex(of: ":") {
-                return qname[qname.index(after: colon)...]
-            }
-            return qname[...]
-        }
-        dom.children.removeAll { node in
-            guard case .element(let child) = node else { return false }
-            return localName(child.name) == "custShowLst"
-        }
-        for ext in dom.childElements where localName(ext.name) == "extLst" {
-            for item in ext.childElements
-                where localName(item.name) == "ext" && item[attribute: "uri"] == SectionExt.uri {
-                ext.removeChild(item)
-            }
-            if ext.childElements.isEmpty {
-                dom.removeChild(ext)
-            }
-        }
         if let list, !starters.isEmpty {
             // Shared notes can point back to a surviving owner during cleanup.
             for part in starters.reversed() {
@@ -183,6 +162,7 @@ public extension Presentation {
                 return false
             }
         }
+        try deck.removeStarterNavigation()
         deck.documentKind = .presentation
         deck.presentationPart.markDirty()
 
@@ -208,6 +188,60 @@ public extension Presentation {
         }
         for uri in Array(deck.package.parts.keys) where !seen.contains(uri) { deck.package.removePart(at: uri) }
         return deck
+    }
+
+    private func removeStarterNavigation() throws {
+        let root = try presentationPart.dom()
+        func children(_ parent: XML.Element, _ name: String, namespace: String = MinimalTemplate.nsP) -> [XML.Element] {
+            ModernComments.directChildren(of: parent, in: root, namespace: namespace, named: name)
+        }
+        func emptyWrapper(_ element: XML.Element, ignoring attribute: String? = nil) -> Bool {
+            element.attributes.allSatisfy { $0.name == attribute || $0.name == "xmlns" || $0.name.hasPrefix("xmlns:") }
+                && element.children.allSatisfy { node in
+                    guard case .text(let text) = node else { return false }
+                    return text.allSatisfy(\.isWhitespace)
+                }
+        }
+        for shows in children(root, "custShowLst") { root.removeChild(shows) }
+        for container in children(root, "extLst") {
+            let count = container.children.count
+            for ext in children(container, "ext") where ext[attribute: "uri"] == SectionExt.uri {
+                let lists = children(ext, "sectionLst", namespace: SectionExt.ns)
+                guard !lists.isEmpty else { continue }
+                for list in lists { ext.removeChild(list) }
+                if emptyWrapper(ext, ignoring: "uri") { container.removeChild(ext) }
+            }
+            if container.children.count != count, emptyWrapper(container) { root.removeChild(container) }
+        }
+
+        // The play range lives in a separate part, not beside the custom shows.
+        for rel in presentationPart.rels.items where rel.type == RelType.presProps && !rel.isExternal {
+            let uri = PackURI.resolve(target: rel.target, relativeTo: presentationPart.uri.baseURI)
+            let part = try package.part(at: uri)
+            guard LegacyComments.mediaType(of: part.contentType) == ContentType.presProps.lowercased() else { continue }
+            let properties = try part.dom()
+            guard LegacyComments.isPresentationElement(properties, named: "presentationPr") else { continue }
+            let shows = ModernComments.directChildren(of: properties, in: properties,
+                                                       namespace: MinimalTemplate.nsP, named: "showPr")
+            for show in shows {
+                let choices = ["sldAll", "sldRg", "custShow"].flatMap {
+                    ModernComments.directChildren(of: show, in: properties, namespace: MinimalTemplate.nsP, named: $0)
+                }
+                guard choices.count <= 1 else {
+                    throw RostrumError.packageInvalid("Template has conflicting slide-show selections.")
+                }
+                guard let choice = choices.first else { continue }
+                switch ModernComments.splitQualifiedName(choice.name).localName {
+                case "custShow": choice[attribute: "id"] = nil
+                case "sldRg":
+                    choice[attribute: "st"] = nil
+                    choice[attribute: "end"] = nil
+                default: continue
+                }
+                choice.name = ModernComments.qualified("sldAll", like: choice)
+                part.markDirty()
+            }
+        }
     }
 
     /// Verify that every slide carries its complete layout/master/theme chain.

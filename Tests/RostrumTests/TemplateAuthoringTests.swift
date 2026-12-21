@@ -88,6 +88,90 @@ import Testing
         #expect(try Presentation(data: bytes).slides.count == 2)
     }
 
+    @Test(arguments: ["custom", "range"])
+    func templateResetsOnlyTheLinkedStarterShowSelection(kind: String) throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        let selection = kind == "custom"
+            ? "<alt:custShow xmlns:alt=\"\(MinimalTemplate.nsP)\" id=\"3\"/>"
+            : "<sldRg xmlns=\"\(MinimalTemplate.nsP)\" st=\"1\" end=\"1\"/>"
+        let input = Data("""
+            <pr:presentationPr xmlns:pr="\(MinimalTemplate.nsP)">
+              <pr:showPr loop="1"><pr:present/><!--keep-->\(selection)\
+            <pr:custShow xmlns:pr="urn:foreign" id="keep"/><pr:penClr/></pr:showPr>
+            </pr:presentationPr>
+            """.utf8)
+        let uri = PackURI("/ppt/options.xml")
+        source.package.addPart(uri: uri, contentType: ContentType.presProps, blob: input)
+        source.presentationPart.rels.add(type: RelType.presProps, target: "options.xml")
+        let other = PackURI("/ppt/unrelated.xml")
+        source.package.addPart(uri: other, contentType: ContentType.presProps, blob: input)
+        source.presentationPart.rels.add(type: RelType.presProps, target: "unrelated.xml", isExternal: true)
+        let bytes = try source.serializedData()
+        let deck = try Presentation.fromTemplate(data: bytes)
+        try deck.titleSlide("Replacement")
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let show = try #require(try reopened.package.part(at: uri).dom().firstChild(named: "pr:showPr"))
+        #expect(show[attribute: "loop"] == "1")
+        #expect(show.childElements.map(\.name) == ["pr:present", kind == "custom" ? "alt:sldAll" : "sldAll",
+                                                 "pr:custShow", "pr:penClr"])
+        let all = try #require(show.firstChild(named: kind == "custom" ? "alt:sldAll" : "sldAll"))
+        #expect(all.attributes.allSatisfy { $0.name.hasPrefix("xmlns") })
+        #expect(show.serialized().contains("<!--keep-->"))
+        #expect(show.firstChild(named: "pr:custShow")?[attribute: "id"] == "keep")
+        #expect(try reopened.package.part(at: other).decodedData() == input)
+        #expect(try Presentation(data: bytes).serializedData() == bytes)
+        #expect(try reopened.serializedData() == saved)
+    }
+
+    @Test func templateNavigationCleanupKeepsForeignNamesAndListMarkup() throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        try source.setSections([("Starter", 0)])
+        let root = try source.presentationPart.dom()
+        let ext = try #require(root.firstChild(named: "p:extLst"))
+        ext.children.append(.comment("keep"))
+        ext.children.append(.processingInstruction(target: "keep", data: "metadata"))
+        root.appendElement(XML.Element("other:custShowLst", attributes: [("xmlns:other", "urn:other")]))
+        root.appendElement(XML.Element("custShowLst", attributes: [("xmlns", MinimalTemplate.nsP)]))
+        let foreign = XML.Element("other:extLst", attributes: [("xmlns:other", "urn:other")],
+                                  children: [.element(XML.Element("other:ext", attributes: [("uri", SectionExt.uri)]))])
+        root.appendElement(foreign)
+        source.presentationPart.markDirty()
+        let deck = try Presentation.fromTemplate(data: source.serializedData())
+        let reopened = try Presentation(data: deck.serializedData())
+        let output = try reopened.presentationPart.dom()
+        #expect(output.firstChild(named: "custShowLst") == nil)
+        #expect(output.firstChild(named: "other:custShowLst") != nil)
+        #expect(output.firstChild(named: "other:extLst")?.serialized() == foreign.serialized())
+        #expect(output.firstChild(named: "p:extLst")?.serialized() == "<p:extLst><!--keep--><?keep metadata?></p:extLst>")
+        #expect(reopened.sections.count == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func allSlidesSelectionIsPristineUnlessAmbiguous(ambiguous: Bool) throws {
+        let source = try Presentation()
+        source.documentKind = .template
+        let extra = ambiguous ? "<p:custShow id=\"2\"/>" : ""
+        let data = Data("""
+            <p:presentationPr xmlns:p="\(MinimalTemplate.nsP)">
+              <p:showPr><p:present/><p:sldAll/>\(extra)</p:showPr>
+            </p:presentationPr>
+            """.utf8)
+        let uri = PackURI("/ppt/presProps.xml")
+        source.package.addPart(uri: uri, contentType: ContentType.presProps, blob: data)
+        source.presentationPart.rels.add(type: RelType.presProps, target: "presProps.xml")
+        let bytes = try source.serializedData()
+        if ambiguous {
+            #expect(throws: RostrumError.self) { _ = try Presentation.fromTemplate(data: bytes) }
+        } else {
+            let deck = try Presentation.fromTemplate(data: bytes)
+            let reopened = try Presentation(data: deck.serializedData())
+            #expect(try reopened.package.part(at: uri).decodedData() == data)
+        }
+    }
+
     @Test func starterRemovalPreservesListMarkupAndUnrelatedRelationships() throws {
         let source = try Presentation()
         source.documentKind = .template
