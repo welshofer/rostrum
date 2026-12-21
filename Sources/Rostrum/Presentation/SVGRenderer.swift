@@ -3797,17 +3797,33 @@ public extension Presentation {
                     package: package, fonts: fonts, slideNumber: index + 1)
     }
 
+    /// Visit every original zero-based slot, sharing slide order and hyperlink
+    /// resolution for this pass. Do not edit the presentation during the visit.
+    ///
+    /// The slide is nil for an unresolved slot. Calling `render` throws that
+    /// slot's error or returns its SVG and diagnostics. Catch a render error
+    /// inside the visitor to continue, or throw from the visitor to stop.
+    func forEachSlidePreview(pixelWidth: Int = 1280,
+                             _ visit: (_ index: Int, _ slide: Slide?,
+                                       _ render: () throws -> (svg: String, problems: SlideRenderProblems)) throws -> Void) rethrows {
+        let entries = slides.indexedSnapshot()
+        let links = SVGSlideLinks(entries: entries)
+        for (index, entry) in entries.enumerated() {
+            try visit(index, try? entry.get()) {
+                try renderer(for: entry.get(), at: index).render(pixelWidth: pixelWidth, links: links)
+            }
+        }
+    }
+
     /// Write one `slide-N.svg` per slide into `directory`; returns the URLs.
     @discardableResult
     func exportSVG(to directory: URL) throws -> [URL] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var urls: [URL] = []
-        let entries = slides.indexedSnapshot()
-        let links = SVGSlideLinks(entries: entries)
-        urls.reserveCapacity(entries.count)
-        for (i, entry) in entries.enumerated() {
+        urls.reserveCapacity(slides.count)
+        try forEachSlidePreview { i, _, render in
             let url = directory.appendingPathComponent(String(format: "slide-%02d.svg", i + 1))
-            let rendered = try renderer(for: entry.get(), at: i).render(pixelWidth: 1280, links: links)
+            let rendered = try render()
             try rendered.svg.write(to: url, atomically: true, encoding: .utf8)
             urls.append(url)
         }

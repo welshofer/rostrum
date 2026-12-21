@@ -14,12 +14,21 @@ Single-slide removal also refuses a repeated slide-list reference, a duplicate
 relationship ID or a second internal relationship from the presentation to the
 same part. This check does not rewrite hyperlinks in other slides.
 
-For a numbered read, use `deck.slides.indexedSnapshot().enumerated()`. Each
+For a numbered read on `main` (after 1.0), use
+`deck.slides.indexedSnapshot().enumerated()`. Each
 entry is a `Result<Slide, Error>`, including failed references. The snapshot
 captures target order once and resolves the parts on access. It is not a copy
 of slide contents. `indexedSnapshot(from: 10, limit: 5)` starts at slide 11;
 add the starting index to each offset when reporting original positions.
 Lectern uses these slots for inspection details and Markdown export.
+
+`deck.forEachSlidePreview(pixelWidth:_:)` (also after 1.0) shares slide order
+and hyperlink lookup for a synchronous pass. Its visitor receives a zero-based
+index, an optional slide and a throwing `render()` closure. The slide is nil
+when the slot cannot resolve. Catch errors from `render()` inside the visitor
+to keep going, or throw to stop. Successful renders include the same SVG and
+diagnostics as `renderSVGReportingProblems`. Register fonts before the pass
+and do not edit the deck during it. Start another pass after an edit.
 
 SVG shape links to slides use `#slide-N`, where `N` is the first matching
 slide's original one-based position. A render or export resolves the slide

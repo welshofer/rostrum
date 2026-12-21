@@ -98,11 +98,13 @@ struct DeckPreviews {
         presentation.fonts.previewFallbackFamily = "Arial"
         presentation.fonts.previewSymbolFallbackFamilies = symbolFallbackFamilies
         let total = presentation.slides.count
+        let geometry = SlidePreviewGeometry(width: presentation.slideSize.width.inches, height: presentation.slideSize.height.inches)
         var result = DeckPreviews()
         onProgress(0, total)
-        for index in 0..<total {
+        try Task.checkCancellation()
+        try presentation.forEachSlidePreview(pixelWidth: 640) { index, slide, render in
             try Task.checkCancellation()
-            result.append(slideAt: index, from: presentation)
+            result.append(slideAt: index, title: slide?.title?.textFrame?.text ?? "", geometry: geometry, render: render)
             onProgress(index + 1, total)
         }
         try Task.checkCancellation()
@@ -127,8 +129,8 @@ struct DeckPreviews {
             var result = DeckPreviews()
             let geometry = SlidePreviewGeometry(width: failureContext.slideSize.width.inches,
                                                 height: failureContext.slideSize.height.inches)
-            for index in 0..<failureContext.slides.count {
-                let title = (try? failureContext.slides[index].title?.textFrame?.text) ?? ""
+            for (index, entry) in failureContext.slides.indexedSnapshot().enumerated() {
+                let title = (try? entry.get().title?.textFrame?.text) ?? ""
                 result.records.append(.init(number: index + 1, title: title, svg: nil,
                                             geometry: geometry, warnings: ["Preview unavailable."]))
                 result.diagnostics.append(.init(slideNumber: index + 1, failure: String(describing: error)))
@@ -140,10 +142,15 @@ struct DeckPreviews {
     mutating func append(slideAt index: Int, from presentation: Presentation) {
         let title = (try? presentation.slides[index].title?.textFrame?.text) ?? ""
         let geometry = SlidePreviewGeometry(width: presentation.slideSize.width.inches, height: presentation.slideSize.height.inches)
+        append(slideAt: index, title: title, geometry: geometry) {
+            try presentation.renderSVGReportingProblems(slideAt: index, pixelWidth: 640)
+        }
+    }
+
+    private mutating func append(slideAt index: Int, title: String, geometry: SlidePreviewGeometry,
+                                 render: () throws -> (svg: String, problems: SlideRenderProblems)) {
         do {
-            let result = try PipelineTrace.measure("preview.svg", slideNumber: index + 1) {
-                try presentation.renderSVGReportingProblems(slideAt: index, pixelWidth: 640)
-            }
+            let result = try PipelineTrace.measure("preview.svg", slideNumber: index + 1, render)
             let slideDiagnostics = result.problems.isEmpty
                 ? nil
                 : SlidePreviewDiagnostics(slideNumber: index + 1, problems: result.problems)

@@ -57,7 +57,7 @@ visible in Lectern and in its JSON report.
 
 | Demo | Behavior exercised | Recipe source |
 |---|---|---|
-| Slide lifecycle | Add, duplicate, move, remove; independent copy edits; full and bounded numbered snapshots after reopening; footer, date, slide numbers and source | [Document](../Lectern/Sources/LecternCore/LibraryLab/DocumentLabRecipes.swift) |
+| Slide lifecycle | Add, duplicate, move, remove; independent copy edits; full and bounded numbered snapshots after reopening; preview walk compared with individual SVGs and diagnostics; footer, date, slide numbers and source | [Document](../Lectern/Sources/LecternCore/LibraryLab/DocumentLabRecipes.swift) |
 | Layouts and placeholders | Layout lookup, cloned placeholders, layout-bound builders, effective inherited frames and declared master order independent of relationship order | [Platform document](../Lectern/Sources/LecternCore/LibraryLab/PlatformDocumentRecipes.swift) |
 | Imported artwork and text | Saved/reopened custom curves, SVG-only image extension, cached SmartArt, all-caps runs and spaced lists; checks rendering is read-only | [Imported fidelity](../Lectern/Sources/LecternCore/LibraryLab/ImportedFidelityRecipe.swift) |
 | 178 shape presets | Complete enum gallery; frame, rotation, naming and rounded corners; every preset previews with its own outline; XML-authored glow, soft edge and inner shadow persist and preview as filters | [Drawing](../Lectern/Sources/LecternCore/LibraryLab/DrawingLabRecipes.swift) |

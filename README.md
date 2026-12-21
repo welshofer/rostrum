@@ -67,6 +67,9 @@ remains a snapshot of that release.
 - **Less repeated work:** bounded preparation and measurement reuse improve
   fitting, table width search and pagination. Release comparisons record CPU,
   elapsed time, peak memory and output preservation; results are workload-specific.
+- **Numbered slide reads:** `slides.indexedSnapshot()` and `forEachSlidePreview`
+  keep original positions even when a slide cannot be read. Lectern uses them
+  to share slide order during inspection, export and saved-deck previews.
 
 See the [layout guide](docs/LAYOUT-ENGINE.md),
 [font and preview guide](docs/IMPORTING-AND-PREVIEWING.md),
