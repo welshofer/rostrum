@@ -1,5 +1,53 @@
 import Foundation
 
+/// Keep the resolved prefix for one render/export. A Home button need not
+/// resolve the rest of the deck, and later jumps reuse earlier matches.
+private final class SVGSlideLinks {
+    private typealias Entry = (offset: Int, element: Result<Slide, Error>)
+    private let start: () -> AnyIterator<Entry>
+    private lazy var iterator = start()
+    private var numbers: [PackURI: Int] = [:]
+
+    init(package: OPCPackage) {
+        start = {
+            guard let main = try? package.mainDocumentPart() else { return AnyIterator { nil } }
+            let slides = Slides(package: package, presentationPart: main)
+            // Resolve each slot once. Growing by an eighth keeps total prefix
+            // skipping linear without doubling the work for a jump just past a boundary.
+            var offset = 0
+            var limit = 1
+            var window = slides.indexedSnapshot(limit: limit)
+            var cursor = window.makeIterator()
+            return AnyIterator {
+                var next = cursor.next()
+                if next == nil, window.count == limit {
+                    limit = max(1, offset / 8)
+                    window = slides.indexedSnapshot(from: offset, limit: limit)
+                    cursor = window.makeIterator()
+                    next = cursor.next()
+                }
+                guard let entry = next else { return nil }
+                defer { offset += 1 }
+                return (offset, entry)
+            }
+        }
+    }
+
+    init(entries: some Sequence<Result<Slide, Error>>) {
+        start = { AnyIterator(entries.enumerated().makeIterator()) }
+    }
+
+    func number(for target: PackURI) -> Int? {
+        if let number = numbers[target] { return number }
+        while let (offset, entry) = iterator.next() {
+            guard case .success(let slide) = entry, numbers[slide.part.uri] == nil else { continue }
+            numbers[slide.part.uri] = offset + 1
+            if slide.part.uri == target { return offset + 1 }
+        }
+        return nil
+    }
+}
+
 /// Scratch storage for one render. It retains no style nodes between calls,
 /// including when an internal renderer value is reused after direct DOM edits.
 private final class SVGOrdinaryInheritedDefaults {
@@ -52,6 +100,10 @@ struct SVGRenderer {
     private let ordinaryInheritedDefaults = SVGOrdinaryInheritedDefaults()
 
     func render(pixelWidth: Int) throws -> (svg: String, problems: SlideRenderProblems) {
+        try render(pixelWidth: pixelWidth, links: SVGSlideLinks(package: package))
+    }
+
+    fileprivate func render(pixelWidth: Int, links: SVGSlideLinks) throws -> (svg: String, problems: SlideRenderProblems) {
         ordinaryInheritedDefaults.clear()
         defer { ordinaryInheritedDefaults.clear() }
         // Not for the value: this is the one call that surfaces a malformed
@@ -95,17 +147,17 @@ struct SVGRenderer {
                     fill: backgroundFill(chain: chain, box: (0, 0, w, h), defs: &defs) ?? "#FFFFFF")
 
         if showsMasterShapes(chain: chain), let master = chain.master {
-            body += renderInherited(master, defs: &defs, problems: &problems)
+            body += renderInherited(master, links: links, defs: &defs, problems: &problems)
         }
         if let layout = chain.layout {
-            body += renderInherited(layout, defs: &defs, problems: &problems)
+            body += renderInherited(layout, links: links, defs: &defs, problems: &problems)
         }
 
         if let spTree = Slide.existingSpTree(of: slidePart) {
             for (index, child) in spTree.childElements.enumerated() {
                 diagnostics.inspect(child, owner: slidePart, slideIndex: slideNumber - 1,
                     path: "/p:cSld/p:spTree/\(child.name)[\(index + 1)]", package: package)
-                body += renderNode(child, ownedBy: slidePart, defs: &defs, problems: &problems)
+                body += renderNode(child, ownedBy: slidePart, links: links, defs: &defs, problems: &problems)
             }
         }
 
@@ -173,14 +225,15 @@ struct SVGRenderer {
     ///
     /// Placeholders are skipped: on a layout or a master they are prompts
     /// ("Click to add title"), and PowerPoint never draws them on a slide.
-    private func renderInherited(_ part: Part, defs: inout SVGDefinitions, problems: inout SlideRenderProblems) -> String {
+    private func renderInherited(_ part: Part, links: SVGSlideLinks, defs: inout SVGDefinitions,
+                                 problems: inout SlideRenderProblems) -> String {
         guard let tree = Slide.existingSpTree(of: part) else { return "" }
         var out = ""
         for (index, child) in tree.childElements.enumerated() {
             if Placeholders.phElement(of: child) != nil { continue }
             diagnostics.inspect(child, owner: part, slideIndex: slideNumber - 1,
                 path: "/p:cSld/p:spTree/\(child.name)[\(index + 1)]", package: package, ignoringPlaceholders: true)
-            out += renderNode(child, ownedBy: part, defs: &defs, problems: &problems, inherited: true)
+            out += renderNode(child, ownedBy: part, links: links, defs: &defs, problems: &problems, inherited: true)
         }
         return out
     }
@@ -250,7 +303,7 @@ struct SVGRenderer {
         return trimmed
     }
 
-    private func shapeHyperlinkHref(_ node: XML.Element, ownedBy owner: Part) -> String? {
+    private func shapeHyperlinkHref(_ node: XML.Element, ownedBy owner: Part, links: SVGSlideLinks) -> String? {
         guard let hlink = node.childElements.first?.firstChild(named: "p:cNvPr")?.firstChild(named: "a:hlinkClick") else {
             return nil
         }
@@ -261,18 +314,9 @@ struct SVGRenderer {
             if !rel.isExternal {
                 guard rel.type == RelType.slide else { return nil }
                 let targetURI = PackURI.resolve(target: rel.target, relativeTo: owner.uri.baseURI)
-                if let main = try? package.mainDocumentPart(),
-                   let sldIdLst = (try? main.dom())?.firstChild(named: "p:sldIdLst") {
-                    for (idx, sldId) in sldIdLst.children(named: "p:sldId").enumerated() {
-                        if let sRelId = sldId[attribute: "r:id"],
-                           let sRel = main.rels.relationship(withId: sRelId),
-                           !sRel.isExternal,
-                           PackURI.resolve(target: sRel.target, relativeTo: main.uri.baseURI) == targetURI {
-                            return "#slide-\(idx + 1)"
-                        }
-                    }
-                }
-                return nil
+                guard let target = try? package.part(at: targetURI),
+                      let number = links.number(for: target.uri) else { return nil }
+                return "#slide-\(number)"
             }
             return Self.safeExternalHyperlink(rel.target)
         }
@@ -280,7 +324,7 @@ struct SVGRenderer {
         return nil
     }
 
-    private func renderNode(_ node: XML.Element, ownedBy owner: Part, defs: inout SVGDefinitions,
+    private func renderNode(_ node: XML.Element, ownedBy owner: Part, links: SVGSlideLinks, defs: inout SVGDefinitions,
                             problems: inout SlideRenderProblems, inherited: Bool = false,
                             depth: Int = 0, flippedTextH: Bool = false, flippedTextV: Bool = false,
                             groupFill: (properties: XML.Element, owner: Part)? = nil) -> String {
@@ -317,7 +361,7 @@ struct SVGRenderer {
                     shapeID: child.childElements.first?.firstChild(named: "p:cNvPr")?[attribute: "id"],
                     path: groupLocation.path + "/\(child.name)[\(occurrences[child.name]!)]")
                 defer { diagnostics.location = groupLocation }
-                return renderNode(child, ownedBy: owner, defs: &defs, problems: &problems,
+                return renderNode(child, ownedBy: owner, links: links, defs: &defs, problems: &problems,
                            inherited: inherited, depth: depth + 1, flippedTextH: textFlipH, flippedTextV: textFlipV,
                            groupFill: childGroupFill)
             }.joined()
@@ -353,7 +397,7 @@ struct SVGRenderer {
                                   textFlipH: textFlipH, textFlipV: textFlipV, groupFill: groupFill)
         case "p:pic": content = renderPicture(node, ownedBy: owner, defs: &defs, problems: &problems)
         case "p:cxnSp": content = renderConnector(node, defs: &defs, problems: &problems)
-        case "p:graphicFrame": content = renderGraphicFrame(node, ownedBy: owner, defs: &defs, problems: &problems)
+        case "p:graphicFrame": content = renderGraphicFrame(node, ownedBy: owner, links: links, defs: &defs, problems: &problems)
         default:
             problems.record("Preview omitted an unsupported shape-tree element.")
             return ""
@@ -375,7 +419,7 @@ struct SVGRenderer {
         } else {
             transformed = content
         }
-        if !transformed.isEmpty, let href = shapeHyperlinkHref(node, ownedBy: owner) {
+        if !transformed.isEmpty, let href = shapeHyperlinkHref(node, ownedBy: owner, links: links) {
             return "<a href=\"\(escape(href))\">\(transformed)</a>"
         }
         return transformed
@@ -1285,7 +1329,7 @@ struct SVGRenderer {
 
     // MARK: - Tables / charts
 
-    private func renderGraphicFrame(_ gf: XML.Element, ownedBy owner: Part,
+    private func renderGraphicFrame(_ gf: XML.Element, ownedBy owner: Part, links: SVGSlideLinks,
                                     defs: inout SVGDefinitions, problems: inout SlideRenderProblems) -> String {
         guard let xfrm = gf.firstChild(named: "p:xfrm"),
               let off = xfrm.firstChild(named: "a:off"), let ext = xfrm.firstChild(named: "a:ext") else {
@@ -1306,7 +1350,7 @@ struct SVGRenderer {
             return plot
         }
         if uri == GraphicDataURI.diagram,
-           let cached = renderCachedDiagram(gf, ownedBy: owner, x: x, y: y, defs: &defs, problems: &problems) {
+           let cached = renderCachedDiagram(gf, ownedBy: owner, x: x, y: y, links: links, defs: &defs, problems: &problems) {
             return cached
         }
         // Anything still unplotted — SmartArt, OLE, a chart kind with no plot
@@ -1329,7 +1373,7 @@ struct SVGRenderer {
 
     /// Office stores a resolved drawing alongside many SmartArt data models.
     /// Render that snapshot; never run or rewrite the diagram's layout program.
-    private func renderCachedDiagram(_ frame: XML.Element, ownedBy owner: Part, x: Int, y: Int,
+    private func renderCachedDiagram(_ frame: XML.Element, ownedBy owner: Part, x: Int, y: Int, links: SVGSlideLinks,
                                      defs: inout SVGDefinitions, problems: inout SlideRenderProblems) -> String? {
         guard let id = frame.firstChild(named: "a:graphic")?.firstChild(named: "a:graphicData")?
                 .firstChild(named: "dgm:relIds")?[attribute: "r:dm"],
@@ -1380,7 +1424,7 @@ struct SVGRenderer {
             guard let shape = normalize(node), ["p:sp", "p:grpSp", "p:cxnSp"].contains(shape.name) else { return nil }
             diagnostics.inspect(shape, owner: drawing, slideIndex: slideNumber - 1,
                 path: "/dsp:drawing/dsp:spTree/" + node.name, package: package)
-            output += renderNode(shape, ownedBy: drawing, defs: &defs, problems: &problems)
+            output += renderNode(shape, ownedBy: drawing, links: links, defs: &defs, problems: &problems)
         }
         return "<g data-rostrum-diagram=\"cached\" transform=\"\(groupTransform)\">\(output)</g>"
     }
@@ -3743,10 +3787,11 @@ public extension Presentation {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var urls: [URL] = []
         let entries = slides.indexedSnapshot()
+        let links = SVGSlideLinks(entries: entries)
         urls.reserveCapacity(entries.count)
         for (i, entry) in entries.enumerated() {
             let url = directory.appendingPathComponent(String(format: "slide-%02d.svg", i + 1))
-            let rendered = try renderer(for: entry.get(), at: i).render(pixelWidth: 1280)
+            let rendered = try renderer(for: entry.get(), at: i).render(pixelWidth: 1280, links: links)
             try rendered.svg.write(to: url, atomically: true, encoding: .utf8)
             urls.append(url)
         }
