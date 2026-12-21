@@ -92,6 +92,25 @@ import Rostrum
         #expect(draft.checks.allSatisfy { $0.passed })
     }
 
+    @Test func editedLineKeepsItsHiddenKeyAndBothExportedSeries() throws {
+        let retained = ProcessInfo.processInfo.environment["LECTERN_LAB_ARTIFACTS"].map { URL(fileURLWithPath: $0) }
+        let parent = retained ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { if retained == nil { try? FileManager.default.removeItem(at: parent) } }
+        let result = try LibraryLab.run(.chartEditing, options: .init(text: "Revenue", sampleSize: 3, alternative: true), in: parent)
+        #expect(result.passed, "\(result.checks.filter { !$0.passed })")
+        let before = try DeckInspector.inspect(deckAt: #require(result.beforeURL))
+        let after = try DeckInspector.inspect(deckAt: result.afterURL)
+        func keys(_ inspection: DeckInspection) throws -> [String] {
+            let svg = try XML.parse(Data(#require(inspection.previews.first).utf8))
+            return svg.children(named: "g").filter { $0[attribute: "data-rostrum-chart-role"] == "legend" }.map(\.textContent)
+        }
+        #expect(try keys(before) == ["Comparison"])
+        #expect(try keys(after) == ["Added"])
+        let exported = try DeckExporter.export(deckAt: result.afterURL, into: result.directory.appendingPathComponent("export"))
+        let csv = try String(contentsOf: exported.directory.appendingPathComponent("slide-01/chart-1.csv"), encoding: .utf8)
+        #expect(csv.contains("Category,Updated Revenue,Added\r\nRevised Sample 1,13,7"))
+    }
+
     @Test func galleryContainsEveryPlotFamilyAndTwoAxisCombo() throws {
         let draft = try DocumentLabRecipes.make(.charts, options: .init(sampleSize: 3))
         let reopened = try Presentation(data: draft.deck.serializedData())

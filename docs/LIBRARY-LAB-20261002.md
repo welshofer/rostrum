@@ -78,7 +78,7 @@ visible in Lectern and in its JSON report.
 | Partial table styles | Twelve native specimens; missing custom-style edges, empty lines, noFill and direct overrides; clear a direct edge to restore inherited paint | [Platform partial styles](../Lectern/Sources/LecternCore/LibraryLab/PlatformPartialTableStylesRecipe.swift) |
 | Border transitions | Four native reference pages; thirteen admitted color/width transition cases and one unchanged excluded colored merge; a fifth public page toggles a suppressed donor | [Platform border transitions](../Lectern/Sources/LecternCore/LibraryLab/PlatformTableTransitionsRecipe.swift) |
 | Chart gallery | Every category kind, XY/scatter, bubbles, combo/secondary axis, native workbooks and line continuity across blank samples | Document |
-| Chart editing | Replace/add/remove series; multi-group combo replacement; explicit invalid-operation refusals | Document |
+| Chart editing | Replace/add/remove series; preserve hidden keys with reordered IDs in **Edit a line chart**; multi-group combo replacement; explicit invalid-operation refusals | Document |
 | Missing chart caches | Explicit category/XY repair; exact saved values/gaps, unchanged workbook/unrelated parts, atomic refusal, repeated no-op and production inspector/export; native PowerPoint acceptance pending | [Chart cache repair](../Lectern/Sources/LecternCore/LibraryLab/ChartCacheRepairRecipe.swift) |
 | SmartArt | Every public layout: block list, process, cycle, experimental pyramid; layout URNs and extracted labels | Document |
 | Rich speaker notes | Format, append, duplicate, import, independently edit and render notes pages | Document |

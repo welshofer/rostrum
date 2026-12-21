@@ -298,19 +298,6 @@ public extension Chart {
         if let problem = Self.removalProblem(from: plot, at: index) { throw problem }
 
         let seriesBefore = plot.children(named: "c:ser")
-        let originalIndices = seriesBefore.map {
-            $0.firstChild(named: "c:idx")?[attribute: "val"].flatMap(UInt32.init)
-        }
-        let removedIdx = originalIndices[index]
-        var survivingMap: [UInt32: Int] = [:]
-        var nextPosition = 0
-        for (position, oldIdx) in originalIndices.enumerated() where position != index {
-            if let oldIdx {
-                survivingMap[oldIdx] = nextPosition
-            }
-            nextPosition += 1
-        }
-
         let removedSeries = seriesBefore[index]
         let removedCat = removedSeries.firstChild(named: "c:cat")
         let removedHasReadableCategories = removedCat.map { !readStrings(in: $0).isEmpty } ?? false
@@ -332,7 +319,7 @@ public extension Chart {
             element.firstChild(named: "c:order")?[attribute: "val"] = String(position)
             Self.retarget(element, at: position, lastRow: lastRow)
         }
-        remapLegendEntries(removing: removedIdx, remapping: survivingMap, in: plot)
+        remapLegendEntries(removing: index, originalCount: seriesBefore.count, in: plot)
         part.markDirty()
 
         var series = current.series
@@ -553,25 +540,19 @@ extension Chart {
         return candidate
     }
 
-    /// On most chart types a `c:legendEntry` addresses a series by its `c:idx`,
-    /// so removal drops entries matching the removed `c:idx` and remaps each
-    /// surviving `c:idx` to its renumbered position.
-    ///
-    /// On the pie family (including doughnut) the legend enumerates the
-    /// *categories* instead, and removing a series changes none of them; there
-    /// the entries are left exactly as they are.
-    private func remapLegendEntries(removing removedIdx: UInt32?, remapping map: [UInt32: Int], in plot: XML.Element) {
+    /// PowerPoint keys the legend by position, not the potentially sparse or
+    /// reordered c:ser/c:idx. Leave entries outside the series range untouched.
+    private func remapLegendEntries(removing index: Int, originalCount: Int, in plot: XML.Element) {
         guard !Self.pointLegendPlots.contains(plot.name) else { return }
         guard let legend = root?.firstChild(named: "c:chart")?
             .firstChild(named: "c:legend") else { return }
-        for entry in legend.children(named: "c:legendEntry") {
-            guard let idx = entry.firstChild(named: "c:idx"),
-                  let value = idx[attribute: "val"].flatMap({ UInt32($0) }) else { continue }
-            if value == removedIdx {
-                legend.removeChild(entry)
-            } else if let newPosition = map[value] {
-                idx[attribute: "val"] = String(newPosition)
-            }
+        legend.children.removeAll { child in
+            guard case .element(let entry) = child, entry.name == "c:legendEntry",
+                  let idx = entry.firstChild(named: "c:idx"),
+                  let slot = idx.boundedInt("val", in: index...(originalCount - 1)) else { return false }
+            if slot == index { return true }
+            idx[attribute: "val"] = String(slot - 1)
+            return false
         }
     }
 }
