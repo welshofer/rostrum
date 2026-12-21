@@ -289,6 +289,13 @@ enum SectionGUID {
     }
 }
 
+/// One section's values and zero-based slide positions at the time of a read.
+public struct SectionSnapshot: Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let slideIndices: [Int]
+}
+
 /// The section list of a presentation.
 public final class Sections: Sequence {
     let package: OPCPackage
@@ -451,6 +458,19 @@ public final class Sections: Sequence {
         }
     }
 
+    /// Capture all section memberships in document order using one slide-ID
+    /// lookup. Like `Section.slideIndices`, this skips unmatched IDs without
+    /// renumbering later slides. Unlike live `Section` handles, the returned
+    /// values do not change when the presentation is edited.
+    public func membershipSnapshot() -> [SectionSnapshot] {
+        guard let (root, list, names) = try? existingSectionListWithNamespaces() else { return [] }
+        let order = SectionSlideIndex(root, names: names)
+        return names.children(list, "section").map { element in
+            SectionSnapshot(id: element[attribute: "id"] ?? "", name: element[attribute: "name"] ?? "",
+                            slideIndices: order.compactMapMembers(of: element) { _, index in index })
+        }
+    }
+
     /// Replace all sections with a full partition of the deck's current slides.
     /// Boundaries are (name, first-slide-index); the first must start at 0, and
     /// starts must strictly increase and be in range — violations THROW rather
@@ -577,6 +597,32 @@ public final class Sections: Sequence {
     }
 }
 
+private struct SectionSlideIndex {
+    let names: SectionNamespaces
+    private var slots: [Int: (entry: XML.Element, index: Int)] = [:]
+
+    init(_ root: XML.Element, names: SectionNamespaces) {
+        self.names = names
+        guard let list = names.children(root, "sldIdLst", namespace: MinimalTemplate.nsP).first else { return }
+        slots.reserveCapacity(list.children.count)
+        // Slides counts every element slot, even when its ID cannot identify a member.
+        var index = 0
+        for case let .element(entry) in list.children {
+            defer { index += 1 }
+            guard names.matches(entry, "sldId", namespace: MinimalTemplate.nsP),
+                  let id = entry[attribute: "id"].flatMap(Int.init), slots[id] == nil else { continue }
+            slots[id] = (entry, index)
+        }
+    }
+
+    func compactMapMembers<T>(of element: XML.Element, _ transform: (XML.Element, Int) -> T?) -> [T] {
+        names.members(element).compactMap { member in
+            guard let id = member[attribute: "id"].flatMap(Int.init), let slot = slots[id] else { return nil }
+            return transform(slot.entry, slot.index)
+        }
+    }
+}
+
 /// One section (`p14:section`).
 public final class Section {
     let element: XML.Element
@@ -599,21 +645,7 @@ public final class Section {
 
     private func compactMapMembers<T>(_ transform: (XML.Element, Int) -> T?) -> [T] {
         guard let root = try? presentationPart.dom() else { return [] }
-        let names = SectionNamespaces(root)
-        guard let list = names.children(root, "sldIdLst", namespace: MinimalTemplate.nsP).first else { return [] }
-        // Slides counts every element slot, even when its ID cannot identify a member.
-        let entries = list.childElements
-        var indexOf: [Int: Int] = [:]
-        indexOf.reserveCapacity(entries.count)
-        for (index, entry) in entries.enumerated() {
-            guard names.matches(entry, "sldId", namespace: MinimalTemplate.nsP),
-                  let id = entry[attribute: "id"].flatMap(Int.init), indexOf[id] == nil else { continue }
-            indexOf[id] = index
-        }
-        return names.members(element).compactMap { member in
-            guard let id = member[attribute: "id"].flatMap(Int.init), let index = indexOf[id] else { return nil }
-            return transform(entries[index], index)
-        }
+        return SectionSlideIndex(root, names: SectionNamespaces(root)).compactMapMembers(of: element, transform)
     }
 
     /// Indices into the original slide order, skipping members with no matching slide ID.

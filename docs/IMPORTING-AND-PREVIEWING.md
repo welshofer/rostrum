@@ -22,6 +22,12 @@ of slide contents. `indexedSnapshot(from: 10, limit: 5)` starts at slide 11;
 add the starting index to each offset when reporting original positions.
 Lectern uses these slots for inspection details and Markdown export.
 
+For a read-only outline of the native sections, `deck.sections.membershipSnapshot()`
+on `main` returns `SectionSnapshot` values in document order. Each captures the
+section ID, name and zero-based slide positions. Unmatched member IDs are skipped
+without closing gaps in slide numbering. This is not validation of the referenced
+slide parts. Use live `Section` handles to edit; take another snapshot afterward.
+
 `deck.forEachSlidePreview(pixelWidth:_:)` (also after 1.0) shares slide order
 and hyperlink lookup for a synchronous pass. Its visitor receives a zero-based
 index, an optional slide and a throwing `render()` closure. The slide is nil

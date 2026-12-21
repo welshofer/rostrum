@@ -70,6 +70,8 @@ remains a snapshot of that release.
 - **Numbered slide reads:** `slides.indexedSnapshot()` and `forEachSlidePreview`
   keep original positions even when a slide cannot be read. Lectern uses them
   to share slide order during inspection, export and saved-deck previews.
+  `sections.membershipSnapshot()` reads all section IDs, names and slide
+  positions in one pass without retaining live editing handles.
 - **Chart overlays:** linear trendlines follow the observed range; fixed and
   percentage errors keep their selected ends and caps.
   [Unsupported calculations](docs/CHART-PREVIEW-FIDELITY.md) are reported

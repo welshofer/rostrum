@@ -134,7 +134,7 @@ public enum DeckExporter {
         var warnings: [String] = []
         var tableOverrides: [Int: [OutlineTable]] = [:]
         let ordinaryTableCounts = Dictionary(uniqueKeysWithValues: outline.slides.map { ($0.number, $0.tables.count) })
-        let sections = Array(deck.sections)
+        let sections = deck.sections.membershipSnapshot()
         if !sections.isEmpty {
             lines += ["", "## Sections", ""]
             for section in sections {

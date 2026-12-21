@@ -40,7 +40,8 @@ enum DocumentLabRecipes {
               limitations: ["Comments are verified and included in the report; slide previews do not display a PowerPoint review pane."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Leave the thread resolved"),
         .init(.sections, title: "Sections", summary: "Maintain section membership through slide edits, reorder sections and remove one.",
-              operations: ["setSections", "addSection", "Section.name", "Sections.move", "Sections.remove", "slides.add", "slides.duplicate", "slides.move", "slides.remove"],
+              operations: ["setSections", "addSection", "Section.name", "Sections.move", "Sections.remove", "Sections.membershipSnapshot", "slides.add", "slides.duplicate", "slides.move", "slides.remove"],
+              limitations: ["A membership snapshot keeps the names and positions from one read. Take a new snapshot after editing sections."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Move the first section last"),
         .init(.slideImport, title: "Import slides", summary: "Import one slide and a whole deck, preserving embedded fonts, images, notes, comments, layouts and table styles.",
               operations: ["slides.import", "slides.importAll", "Presentation.embedFont", "Presentation.registerEmbeddedFonts", "addPicture", "setNotes", "addComment", "addLegacyComment", "Table.applyBuiltInStyle"],
@@ -587,6 +588,7 @@ enum DocumentLabRecipes {
         let movedCorrect = Array(deck.slides).map(text) == expectedTexts
         let namesBeforeRemove = Array(deck.sections).map(\.name)
         try deck.sections.remove(at: 1)
+        let expectedMembership = deck.sections.membershipSnapshot()
         var names = namesBeforeRemove
         names.remove(at: 1)
         var checks: [LibraryLabCheck] = [
@@ -596,8 +598,11 @@ enum DocumentLabRecipes {
         ]
         checks.append(try refusal("Invalid section move is atomic", deck: deck) { try deck.sections.move(from: 99, to: 0) })
         return LibraryLabDraft(deck: deck, before: before, checks: checks, verify: { reopened in
-            let indices = Array(reopened.sections).flatMap(\.slideIndices)
-            return [.init("Sections survive reorder and removal", Array(reopened.sections).map(\.name) == names && Array(reopened.slides).map(text) == expectedTexts, "Removing a section preserves slide order and transfers its membership."),
+            let membership = reopened.sections.membershipSnapshot()
+            let indices = membership.flatMap(\.slideIndices)
+            return [.init("Section identities survive reopen", membership == expectedMembership,
+                          "Section IDs, names and original slide positions agree with the final edited deck."),
+                    .init("Sections survive reorder and removal", membership.map(\.name) == names && Array(reopened.slides).map(text) == expectedTexts, "Removing a section preserves slide order and transfers its membership."),
                     .init("Every slide belongs exactly once", indices == Array(0..<reopened.slides.count) && Set(indices).count == indices.count, "The remaining sections form a complete ordered partition.")]
         })
     }
