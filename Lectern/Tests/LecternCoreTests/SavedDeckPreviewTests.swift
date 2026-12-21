@@ -92,6 +92,45 @@ import Rostrum
         #expect(try Data(contentsOf: url) == bytes)
     }
 
+    @Test func previewLabelsUseNativeTitleRolesNotTheFirstZeroIndex() throws {
+        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let deck = try Presentation()
+        let frame = Rect(x: .points(24), y: .points(24), width: .points(480), height: .points(90))
+        for (index, type) in ["title", "ctrTitle", ""].enumerated() {
+            let slide = index == 0 ? try deck.slides[0] : try deck.slides.add()
+            let body = try slide.shapes.addTextBox(frame)
+            body.markAsPlaceholder(type: index == 2 ? "" : "body")
+            body.textFrame?.text = "Body only"
+            if type.isEmpty { continue }
+            let empty = try slide.shapes.addTextBox(frame)
+            empty.markAsPlaceholder(type: "title", idx: 3)
+            empty.textFrame?.text = "  "
+            let title = try slide.shapes.addTextBox(frame)
+            title.markAsPlaceholder(type: type, idx: 7)
+            let text = try #require(title.textFrame)
+            text.text = " Report "
+            text.addParagraph().addRun("\(index + 1)")
+        }
+        let file = root.appendingPathComponent("roles.pptx")
+        try deck.save(to: file)
+        let bytes = try Data(contentsOf: file)
+        let expected = ["Report 1", "Report 2", ""]
+        let inspection = try DeckInspector.inspect(deckAt: file)
+        #expect(inspection.slides.map { $0.title ?? "" } == expected)
+        #expect(inspection.previewTitles == expected)
+        #expect(inspection.previewRecords[1].accessibilityLabel(total: 3).hasPrefix("Slide 2 of 3: Report 2"))
+        #expect(!inspection.previewRecords[2].accessibilityLabel(total: 3).contains("Body only"))
+        #expect(DeckPreviews.savedDeck(at: file, failureContext: deck).titles == expected)
+        var single = DeckPreviews()
+        single.append(slideAt: 1, from: deck)
+        #expect(single.titles == ["Report 2"])
+        let failed = DeckPreviews.savedDeck(at: root.appendingPathComponent("absent.pptx"), failureContext: deck)
+        #expect(failed.titles == expected)
+        #expect(failed.records[0].accessibilityLabel(total: 3) == "Slide 1 of 3: Report 1. Preview unavailable")
+        #expect(try Data(contentsOf: file) == bytes)
+        #expect(try deck.serializedData() == bytes)
+    }
+
     @Test func unreadableSavedFileKeepsSlidePositionsAndFailureDiagnostics() throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let deck = try Presentation()

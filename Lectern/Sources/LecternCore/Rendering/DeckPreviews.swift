@@ -83,6 +83,20 @@ struct DeckPreviews {
     /// supplies on macOS and iOS. Arial is the portable last resort.
     static let symbolFallbackFamilies = ["Apple Symbols", "Zapf Dingbats", "Arial"]
 
+    /// Match the outline's title roles. Slide.title looks up index zero,
+    /// which is also the default for a body or object with no explicit index.
+    private static func displayTitle(of slide: Slide?) -> String {
+        guard let slide else { return "" }
+        for shape in DeckDetailExtractor.flatten(slide.shapes.all) {
+            guard let type = shape.placeholder?.type, type == "title" || type == "ctrTitle",
+                  let frame = shape.textFrame else { continue }
+            let title = frame.paragraphs.map { $0.plainText.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            if !title.isEmpty { return title }
+        }
+        return ""
+    }
+
     /// The shared inspection profile. Callers register embedded fonts first;
     /// exact installed faces then fill any gaps, with an explicit preview-only
     /// fallback. Generation's measurement aliases never enter this registry.
@@ -104,7 +118,7 @@ struct DeckPreviews {
         try Task.checkCancellation()
         try presentation.forEachSlidePreview(pixelWidth: 640) { index, slide, render in
             try Task.checkCancellation()
-            result.append(slideAt: index, title: slide?.title?.textFrame?.text ?? "", geometry: geometry, render: render)
+            result.append(slideAt: index, title: displayTitle(of: slide), geometry: geometry, render: render)
             onProgress(index + 1, total)
         }
         try Task.checkCancellation()
@@ -130,7 +144,7 @@ struct DeckPreviews {
             let geometry = SlidePreviewGeometry(width: failureContext.slideSize.width.inches,
                                                 height: failureContext.slideSize.height.inches)
             for (index, entry) in failureContext.slides.indexedSnapshot().enumerated() {
-                let title = (try? entry.get().title?.textFrame?.text) ?? ""
+                let title = displayTitle(of: try? entry.get())
                 result.records.append(.init(number: index + 1, title: title, svg: nil,
                                             geometry: geometry, warnings: ["Preview unavailable."]))
                 result.diagnostics.append(.init(slideNumber: index + 1, failure: String(describing: error)))
@@ -140,7 +154,7 @@ struct DeckPreviews {
     }
 
     mutating func append(slideAt index: Int, from presentation: Presentation) {
-        let title = (try? presentation.slides[index].title?.textFrame?.text) ?? ""
+        let title = Self.displayTitle(of: try? presentation.slides[index])
         let geometry = SlidePreviewGeometry(width: presentation.slideSize.width.inches, height: presentation.slideSize.height.inches)
         append(slideAt: index, title: title, geometry: geometry) {
             try presentation.renderSVGReportingProblems(slideAt: index, pixelWidth: 640)

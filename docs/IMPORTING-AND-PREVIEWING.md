@@ -117,6 +117,11 @@ the same slide, layout, master and theme font declarations as Inspect. Generatio
 font aliases and measurement state are kept separate from this preview registry.
 No preview operation saves or changes the caller's requested font families.
 
+Preview and accessibility labels use the first nonempty `title` or `ctrTitle`
+placeholder, matching the outline. A body or object at index zero is not a
+title. Slides without a title keep their original number and any failure label.
+The index-based `Slide.title` editing accessor is unchanged.
+
 On the same machine with the same font inputs, the result screen and Inspect use
 the same SVG generation and diagnostic path. Embedded faces are registered before
 installed-font lookup. Each original slide keeps its number and aspect ratio,
