@@ -104,9 +104,15 @@ public final class Slides: Sequence {
         return Slide(part: part, package: package)
     }
 
-    /// Snapshot identities, not parts. Keep a slot for broken relationships so
-    /// numbered readers can report them without renumbering later slides.
-    func indexedSnapshot(from firstSlide: Int = 0, limit: Int = .max) -> some RandomAccessCollection<Result<Slide, Error>> {
+    /// Capture slide order once, retaining a result for every requested slot.
+    /// Unlike iteration over `Slides`, failures do not renumber later slides.
+    ///
+    /// `firstSlide` is zero-based and clamped to zero. A nonpositive `limit`
+    /// or a start past the last slide returns an empty collection. Offsets in
+    /// the returned collection start at zero; errors use the original indices.
+    /// The snapshot stores target identities, not copies of slide parts. Parts
+    /// are resolved on access, so take a new snapshot after structural edits.
+    public func indexedSnapshot(from firstSlide: Int = 0, limit: Int = .max) -> some RandomAccessCollection<Result<Slide, Error>> {
         let start = Swift.max(0, firstSlide)
         var uris: [PackURI?] = []
         if limit > 0, let list = try? existingSldIdLst(), start < list.children.count {

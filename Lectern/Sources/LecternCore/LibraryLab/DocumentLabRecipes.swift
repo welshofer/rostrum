@@ -5,7 +5,8 @@ import Rostrum
 enum DocumentLabRecipes {
     static let catalog: [LibraryLabRecipe] = [
         .init(.slides, title: "Slide lifecycle", summary: "Add, duplicate, move and remove slides, then add live furniture.",
-              operations: ["slides.add", "slides.duplicate", "slides.move", "slides.remove", "showDate", "showSlideNumbers", "footer", "addSource"],
+              operations: ["slides.add", "slides.duplicate", "slides.move", "slides.remove", "slides.indexedSnapshot", "showDate", "showSlideNumbers", "footer", "addSource"],
+              limitations: ["A snapshot keeps slide positions, including failures, but does not copy slide contents. Read a new snapshot after reordering."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Move the copy to the end"),
         .init(.charts, title: "Chart gallery", summary: "Native category, XY and combo charts with editable workbooks.",
               operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
@@ -109,11 +110,14 @@ enum DocumentLabRecipes {
         let source = try deck.addSource("Source: authored lab data", to: deck.slides[0])
         source.frame = LibraryLabSupport.frame(0.6, 5.7, 8, 0.4)
         return LibraryLabDraft(deck: deck, before: before, checks: checks, verify: { reopened in
-            let actual = Array(reopened.slides)
+            let actual = try reopened.slides.indexedSnapshot().map { try $0.get() }
+            let second = try reopened.slides.indexedSnapshot(from: 1, limit: 1).map { try $0.get().part.uri }
             let labels = actual.map { $0.shapes.all.first?.textFrame?.text ?? "" }
             let fields = try actual.map { try $0.part.dom().serialized() }
             return [
                 .init("Slide order survives reopen", labels == expected, labels.joined(separator: " → ")),
+                .init("Bounded slide lookup", second == actual.dropFirst().prefix(1).map(\.part.uri),
+                      "Reading one slot starting at index 1 returns only the second slide in the saved order."),
                 .init("Live fields and footer survive", fields.allSatisfy { $0.contains("type=\"slidenum\"") && $0.contains("type=\"datetime\"") } && actual.allSatisfy { text($0).contains("Lectern Library Lab") }, "Every retained slide carries date, slide number and footer."),
                 .init("Source line survives", actual.first.map { text($0).contains("Source: authored lab data") } == true, "The first final slide carries the source line.")
             ]

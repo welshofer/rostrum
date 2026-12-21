@@ -139,6 +139,31 @@ import Rostrum
         #expect(inspection.outlineWarnings.contains { $0.contains("slide 2 cannot be resolved") })
     }
 
+    @Test func brokenMiddleSlotKeepsCommentAndChartPositionsThroughExport() throws {
+        let deck = try Presentation(data: deckData())
+        let main = try deck.package.mainDocumentPart()
+        let ids = try #require(try main.dom().firstChild(named: "p:sldIdLst"))
+        ids.childElements[1][attribute: "r:id"] = "missing"
+        main.markDirty()
+        let saved = try deck.serializedData()
+        try withDeckFile(saved) { url in
+            let inspection = try DeckInspector.inspect(deckAt: url)
+            #expect(inspection.slides.map(\.number) == [1, 3, 4])
+            #expect(inspection.outlineWarnings.contains { $0.contains("slide 2 cannot be resolved") })
+            #expect(inspection.previewSlideNumbers == [1, 2, 3, 4])
+            #expect(inspection.previewRecords[1].svg == nil)
+            #expect(inspection.slides.first { $0.number == 3 }?.comments.first?.author == "Ada")
+            #expect(inspection.charts.map(\.slideIndex) == [3])
+            let export = try DeckExporter.export(deckAt: url, into: url.deletingLastPathComponent())
+            #expect(export.slideCount == 4)
+            let text = try String(contentsOf: export.markdownFile, encoding: .utf8)
+            #expect(text.contains("## Slide 3 comments"))
+            #expect(text.contains("Check the NPS source."))
+            #expect(FileManager.default.fileExists(atPath: export.directory.appendingPathComponent("slide-04/chart-1.csv").path))
+            #expect(try Data(contentsOf: url) == saved)
+        }
+    }
+
     @Test func missingIDDoesNotRenumberLaterSectionsInInspectionOrMarkdown() throws {
         let deck = try Presentation(data: deckData())
         let main = try deck.package.mainDocumentPart()
