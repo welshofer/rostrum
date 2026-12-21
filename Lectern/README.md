@@ -264,6 +264,11 @@ repository's executable contract; internal spec references are historical contex
 - **DeckGenerator**: draft → decode/validate → at most one repair if needed →
   optional QA revision → normalize/revalidate → optional illustrations → render.
   A failed or structurally invalid QA revision keeps the validated draft.
+- **Library slide counts** read the presentation list without opening slide
+  parts. Only direct entries in the presentation's own Transitional or Strict
+  namespace count. An empty presentation shows zero; an unrelated document
+  or conflicting slide lists leave the count unavailable. This fast count
+  is not full slide validation.
 - **DeckInspector / DeckExporter**: the other direction. The app opens on a
   fork — **Create** or **Inspect** — and Inspect (⌘I) takes any `.pptx`, one
   Lectern made or one that arrived by email, and shows what it is made of:

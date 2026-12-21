@@ -266,20 +266,18 @@ public actor DeckCardIndex {
               let root = try? XML.parse(part)
         else { return nil }
 
-        let list = root.childElements.first { Self.localName($0.name) == "sldIdLst" }
-        let slideCount = list?.childElements.filter { Self.localName($0.name) == "sldId" }.count ?? 0
-        return DeckCard(slideCount: slideCount)
+        let presentation = ScopedXMLElement(root)
+        guard let namespace = presentation.namespace,
+              namespace == "http://schemas.openxmlformats.org/presentationml/2006/main" ||
+              namespace == "http://purl.oclc.org/ooxml/presentationml/main",
+              presentation.matches("presentation", namespace: namespace) else { return nil }
+        let lists = presentation.children("sldIdLst", namespace: namespace)
+        guard lists.count <= 1 else { return nil }
+        return DeckCard(slideCount: lists.first?.childCount("sldId", namespace: namespace) ?? 0)
     }
 
     private static let strictOfficeDocumentRelType =
         "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"
-
-    private static func localName(_ name: String) -> Substring {
-        if let colon = name.firstIndex(of: ":") {
-            return name[name.index(after: colon)...]
-        }
-        return name[...]
-    }
 
     private static func percentDecodedMemberName(_ memberName: String) -> String? {
         guard memberName.contains("%") else { return nil }
@@ -359,7 +357,8 @@ public actor DeckCardIndex {
     /// means the card is stale.
     static func key(for deck: DeckFile) -> String {
         let seed = "\(deck.url.path)|\(deck.byteCount)|\(deck.modified.timeIntervalSince1970)"
-        return String(fnv1a(seed), radix: 16)
+        // Older cards counted foreign elements solely by their local names.
+        return "v2-" + String(fnv1a(seed), radix: 16)
     }
 
     /// FNV-1a: stable across launches, which `Hasher` deliberately is not.
