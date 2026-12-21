@@ -15,6 +15,7 @@ enum DocumentLabRecipes {
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
               operations: ["Chart.replaceData", "Chart.addSeries", "Chart.removeSeries", "Chart.replacementProblem", "Chart.addSeriesProblem", "Chart.removeSeriesProblem"],
+              limitations: ["The line example keeps a hidden first legend key across edits with reordered series IDs. Combo charts support data replacement, not series removal."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Edit a line chart"),
         .init(.chartCacheRepair, title: "Missing chart caches", summary: "Rebuild absent chart caches from an embedded workbook, preserving the source data and every unrelated part.",
               operations: ["Chart.rebuildMissingCachesFromWorkbook"],
@@ -127,6 +128,19 @@ enum DocumentLabRecipes {
         ])
     }
 
+    private static func hideFirstLegendKey(_ chart: Chart) throws {
+        guard let legend = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:legend"),
+              legend.childElements.first?.name == "c:legendPos" else {
+            throw RostrumError.packageInvalid("Missing chart legend position")
+        }
+        let entry = XML.Element("c:legendEntry", children: [
+            .element(XML.Element("c:idx", attributes: [("val", "0")])),
+            .element(XML.Element("c:delete", attributes: [("val", "1")]))
+        ])
+        legend.children.insert(.element(entry), at: 1)
+        chart.part.markDirty()
+    }
+
     private static func charts(_ options: LibraryLabOptions) throws -> LibraryLabDraft {
         let deck = try LibraryLabSupport.deck(title: "Native chart gallery")
         let data = categoryData(options)
@@ -154,17 +168,7 @@ enum DocumentLabRecipes {
             }
             try slide.shapes.addChart(kind, data: data, frame: LibraryLabSupport.frame(), colors: palette, options: kindOptions)
             if kind == .line || kind == .pie {
-                let chart = try firstChart(slide)
-                guard let legend = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:legend"),
-                      legend.childElements.first?.name == "c:legendPos" else {
-                    throw RostrumError.packageInvalid("Missing gallery chart legend position")
-                }
-                let entry = XML.Element("c:legendEntry", children: [
-                    .element(XML.Element("c:idx", attributes: [("val", "0")])),
-                    .element(XML.Element("c:delete", attributes: [("val", "1")]))
-                ])
-                legend.children.insert(.element(entry), at: 1)
-                chart.part.markDirty()
+                try hideFirstLegendKey(firstChart(slide))
             }
         }
         let xy = try deck.slides.add()
@@ -285,6 +289,15 @@ enum DocumentLabRecipes {
         try slide.shapes.addChart(options.alternative ? .line : .barClustered, data: initial,
                                   frame: LibraryLabSupport.frame(), colors: [color(options)], options: .init(title: options.text))
         let chart = try firstChart(slide)
+        if options.alternative {
+            let plot = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?.firstChild(named: "c:lineChart")
+            guard let ids = plot?.children(named: "c:ser").compactMap({ $0.firstChild(named: "c:idx") }), ids.count == 2 else {
+                throw RostrumError.packageInvalid("Expected two line series IDs")
+            }
+            ids[0][attribute: "val"] = "1"
+            ids[1][attribute: "val"] = "0"
+            try hideFirstLegendKey(chart)
+        }
         let comboSlide = try deck.slides.add()
         try LibraryLabSupport.text("Combo: replace both groups; series edits are refused", on: comboSlide)
         try comboSlide.shapes.addComboChart(.init(categories: initial.categories, groups: [
@@ -342,10 +355,18 @@ enum DocumentLabRecipes {
             let savedCombo = try firstChart(reopened.slides[1])
             let savedPie = try firstChart(reopened.slides[2])
             let savedXY = try firstChart(reopened.slides[3])
-            return [.init("Combo replacement survives", savedCombo.plotTypes == ["barChart", "lineChart"] && savedCombo.categories == replacement.categories && savedCombo.series.map(\.name) == replacement.series.map(\.name) && savedCombo.series.map(\.values) == replacement.series.map(\.values), "Both groups retain the replacement values, names and shared categories after refused structural edits."),
+            var checks: [LibraryLabCheck] = [
+                    .init("Combo replacement survives", savedCombo.plotTypes == ["barChart", "lineChart"] && savedCombo.categories == replacement.categories && savedCombo.series.map(\.name) == replacement.series.map(\.name) && savedCombo.series.map(\.values) == replacement.series.map(\.values), "Both groups retain the replacement values, names and shared categories after refused structural edits."),
                     .init("Refused pie and XY edits preserve their data", savedPie.series.map(\.values) == [initial.series[0].values] && savedXY.xySeries.first?.points == xyPoints.map { Chart.XYPoint(x: $0.x, y: $0.y) }, "All originally authored pie and scatter values survive the rejected edits."),
                     .init("Edited categories and series survive", saved.categories == replacement.categories && saved.series.map(\.name) == [replacement.series[0].name, "Added"] && saved.series.map(\.values) == [replacement.series[0].values, appended], "Updated first series and appended series remain; comparison is absent."),
                     .init("Chart formatting survives edits", try saved.title == options.text && saved.part.dom().serialized().contains(color(options).hex), "Title and original series color remain after data edits.")]
+            if options.alternative {
+                let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+                let keys = svg.children(named: "g").filter { $0[attribute: "data-rostrum-chart-role"] == "legend" }
+                checks.append(.init("Hidden key survives series removal", keys.map(\.textContent) == ["Added"],
+                    "The first series remains plotted but hidden in the legend; only the added key is visible."))
+            }
+            return checks
         })
     }
 

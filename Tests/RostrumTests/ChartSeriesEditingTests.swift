@@ -640,22 +640,25 @@ import Testing
         #expect(addedOrders == ["0", "2", "3"])
         #expect(try gappedDeck.validate().isEmpty)
 
-        // 2. Gapped c:idx [0, 2] with legendEntry for idx=2 — removing series 0 remaps survivor 2 -> 0 (not 1).
+        // 2. Despite gapped IDs [0, 2], the second series occupies legend slot 1.
         let gappedRemoveDeck = try deckWithChart()
         let gappedRemoveChart = try #require(gappedRemoveDeck.charts.first)
         gappedRemoveChart.seriesElements[1].firstChild(named: "c:idx")?[attribute: "val"] = "2"
         gappedRemoveChart.seriesElements[1].firstChild(named: "c:order")?[attribute: "val"] = "2"
         let gappedChartEl = try #require(gappedRemoveChart.part.dom().firstChild(named: "c:chart"))
         let gappedLegend = gappedChartEl.getOrAddChild("c:legend", beforeAnyOf: ["c:plotVisOnly", "c:dispBlanksAs", "c:extLst"])
-        gappedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"2\"/><c:delete val=\"1\"/></c:legendEntry>".utf8)))
+        gappedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"1\"/><c:delete val=\"1\"/></c:legendEntry>".utf8)))
         gappedRemoveChart.part.markDirty()
 
         try gappedRemoveChart.removeSeries(at: 0)
         let remapped = gappedLegend.children(named: "c:legendEntry").compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] }
         #expect(remapped == ["0"])
+        let hidden = try Presentation(data: gappedRemoveDeck.serializedData())
+        #expect(hidden.charts.first?.series.map(\.name) == ["Cost"])
+        #expect(try !hidden.renderSVG(slideAt: 0).contains("data-rostrum-chart-role=\"legend\""))
 
-        // 3. Reordered c:idx [1, 0] with legendEntry hiding deleted series 0 (idx=1),
-        //    a non-delete entry on survivor (idx=0), and an unrelated entry (idx=99).
+        // 3. Reordered IDs [1, 0] with a hidden first key, a visible second key,
+        //    and an unrelated entry (idx=99).
         let reorderedDeck = try deckWithChart()
         let reorderedChart = try #require(reorderedDeck.charts.first)
         reorderedChart.seriesElements[0].firstChild(named: "c:idx")?[attribute: "val"] = "1"
@@ -664,8 +667,8 @@ import Testing
         reorderedChart.seriesElements[1].firstChild(named: "c:order")?[attribute: "val"] = "0"
         let reorderedChartEl = try #require(reorderedChart.part.dom().firstChild(named: "c:chart"))
         let reorderedLegend = reorderedChartEl.getOrAddChild("c:legend", beforeAnyOf: ["c:plotVisOnly", "c:dispBlanksAs", "c:extLst"])
-        reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"1\"/><c:delete val=\"1\"/></c:legendEntry>".utf8)))
-        reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"0\"/></c:legendEntry>".utf8)))
+        reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"0\"/><c:delete val=\"1\"/></c:legendEntry>".utf8)))
+        reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"1\"/></c:legendEntry>".utf8)))
         reorderedLegend.appendElement(try XML.parse(Data("<c:legendEntry><c:idx val=\"99\"/></c:legendEntry>".utf8)))
         reorderedChart.part.markDirty()
 
@@ -673,7 +676,9 @@ import Testing
         let remainingEntries = reorderedLegend.children(named: "c:legendEntry")
         #expect(remainingEntries.compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] } == ["0", "99"])
         #expect(remainingEntries.allSatisfy { $0.firstChild(named: "c:delete") == nil },
-                "legendEntry deleting removed series (old idx=1) must be dropped, not transferred onto survivor 0")
+                "The deleted first key must be dropped, not transferred onto its survivor")
+        let visible = try Presentation(data: reorderedDeck.serializedData())
+        #expect(try visible.renderSVG(slideAt: 0).contains(">Cost</text>"))
 
         // 4. UInt32.max c:idx/c:order does not overflow on addSeries; picks lowest unused slot (1).
         let maxDeck = try deckWithChart()
@@ -685,6 +690,23 @@ import Testing
         try maxChart.addSeries(name: "Margin", values: [5, 12, 19])
         #expect(maxChart.seriesElements.compactMap { $0.firstChild(named: "c:idx")?[attribute: "val"] } == ["0", String(UInt32.max), "1"])
         #expect(maxChart.seriesElements.compactMap { $0.firstChild(named: "c:order")?[attribute: "val"] } == ["0", String(UInt32.max), "1"])
+    }
+
+    @Test func removalDoesNotAttachAnUnrelatedOverrideToASparseSeriesID() throws {
+        let deck = try deckWithChart(.line, legend: .bottom)
+        let chart = try #require(deck.charts.first)
+        chart.seriesElements[1].firstChild(named: "c:idx")?[attribute: "val"] = "2"
+        let legend = try #require(chart.root?.firstChild(named: "c:chart")?.firstChild(named: "c:legend"))
+        let entry = try XML.parse(Data("<c:legendEntry><c:idx val=\"2\"/><c:delete val=\"1\"/></c:legendEntry>".utf8))
+        legend.insertChild(entry, beforeAnyOf: ["c:layout"])
+        let original = legend.serialized()
+        try chart.removeSeries(at: 0)
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let after = reopened.charts.first?.root?.firstChild(named: "c:chart")?.firstChild(named: "c:legend")
+        #expect(after?.serialized() == original)
+        #expect(try reopened.renderSVG(slideAt: 0).contains(">Cost</text>"))
+        #expect(try reopened.serializedData() == saved)
     }
 
     @Test func preservesCategoriesWhenRemovingSeriesZeroAndPreflightsNonFiniteValues() throws {
