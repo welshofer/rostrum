@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- `Sections.membershipSnapshot()` captures section IDs, names and original slide
+  indices with one shared lookup for Lectern inspection and Markdown export.
 - Fit linear preview trends over the observed domain, including horizontal
   bars and unsorted scatter plots. Report unsupported trendline models.
 - Honor one-sided and capless error bars in classic chart previews. Report

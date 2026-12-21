@@ -173,6 +173,8 @@ import Rostrum
         try withDeckFile(try deck.serializedData()) { url in
             let inspection = try DeckInspector.inspect(deckAt: url, renderPreviews: false)
             #expect(inspection.sections.map(\.slideIndices) == [[1], [2, 3]])
+            #expect(inspection.sections.map(\.id) == deck.sections.map(\.id))
+            #expect(inspection.sections.map(\.name) == ["Opening", "Results"])
             let export = try DeckExporter.export(deckAt: url, into: url.deletingLastPathComponent())
             let text = try String(contentsOf: export.markdownFile, encoding: .utf8)
             #expect(text.contains("Opening — slides 2\n"))

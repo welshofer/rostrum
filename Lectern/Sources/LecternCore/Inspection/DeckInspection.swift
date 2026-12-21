@@ -236,7 +236,7 @@ public enum DeckInspector {
             slideSize: String(format: "%.2fin × %.2fin",
                               deck.slideSize.width.inches, deck.slideSize.height.inches),
             documentKind: DeckDetailExtractor.name(of: deck.documentKind),
-            sections: deck.sections.map {
+            sections: deck.sections.membershipSnapshot().map {
                 SectionInspection(id: $0.id, name: $0.name, slideIndices: $0.slideIndices)
             },
             properties: DeckDetailExtractor.properties(of: deck),

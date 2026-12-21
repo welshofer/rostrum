@@ -30,6 +30,7 @@ import Testing
         let dataA = try a.serializedData()
         let b = try deck(slides: 3)
         #expect(b.sections.count == 0)          // reading does not create the list
+        #expect(b.sections.membershipSnapshot().isEmpty)
         #expect(try b.serializedData() == dataA)
     }
 
@@ -53,8 +54,29 @@ import Testing
         let results = try reopened.sections[1]
         #expect(try reopened.sections[0].slideIndices.isEmpty)
         #expect(results.slideIndices == [3, 4, 5])
+        #expect(reopened.sections.membershipSnapshot().map(\.slideIndices) == [[], [3, 4, 5]])
         #expect(results.slides.map(\.part.uri) == [uris[2], uris[4]])
         #expect(try reopened.serializedData() == saved)
+    }
+
+    @Test func membershipSnapshotKeepsOldValuesWhileSectionHandlesStayLive() throws {
+        let deck = try deck(slides: 5)
+        try deck.setSections([("Intro", 0), ("Body", 2), ("End", 4)])
+        let live = try deck.sections[1]
+        let original = deck.sections.membershipSnapshot()
+        live.name = "New body"
+        try deck.sections.move(from: 1, to: 0)
+        let updated = deck.sections.membershipSnapshot()
+        #expect(original.map(\.name) == ["Intro", "Body", "End"])
+        #expect(original.map(\.slideIndices) == [[0, 1], [2, 3], [4]])
+        #expect(updated.map(\.name) == ["New body", "Intro", "End"])
+        #expect(updated.map(\.slideIndices) == [[0, 1], [2, 3], [4]])
+        #expect(live.slideIndices == [0, 1])
+        #expect(updated.first?.id == live.id && original[1].id == live.id)
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        #expect(reopened.sections.membershipSnapshot() == updated)
+        #expect(try reopened.serializedData() == bytes)
     }
 
     @Test func sectionGUIDsAndOutputAreDeterministic() throws {
