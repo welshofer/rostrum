@@ -869,6 +869,9 @@ inspection/export pipeline. See [support boundaries](CHART-PREVIEW-FIDELITY.md).
 
 Chart gallery includes a thirteenth chart with long categories and measured axis
 titles. Saved/reopened line and pie/doughnut SVGs now check visible data labels.
+The line and pie examples hide the first series or category key in the native
+legend. The gallery checks the remaining keys after reopening; the hidden
+key's data stays in the chart, embedded workbook and CSV export.
 With **Include gaps in category data**, the saved line preview also checks
 that no segment bridges the blank second sample and that the comparison
 series remains continuous. See [blank-cell support](CHART-PREVIEW-FIDELITY.md).

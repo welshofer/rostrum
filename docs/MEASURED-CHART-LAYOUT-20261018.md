@@ -15,6 +15,10 @@ revision containing this work; they are not part of Rostrum 1.0.0.
 - Category labels no longer disappear solely because there are more than 12.
   Legends no longer stop at six entries. Dense category axes sample labels in
   source order when necessary; actual omissions produce a preview finding.
+- Deleted classic chart legend entries (`c:legendEntry/c:delete`) reserve no
+  space. The preview counts original series positions, or category positions
+  for pie and doughnut charts. Hiding a key does not hide the plotted data
+  or shift the colors of later keys. Custom legend formatting is not modeled.
 - Native value/category axis titles receive their own space. Vertical titles
   rotate as a block, preserving the font, size and color.
 - Bar labels use measured rectangles at their requested inside/outside position.

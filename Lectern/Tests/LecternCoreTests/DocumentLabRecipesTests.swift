@@ -106,6 +106,24 @@ import Rostrum
         #expect(reopened.charts[10].xySeries.first?.points.last?.size == 15)
     }
 
+    @Test func hiddenLegendKeysDoNotRemoveExportedData() throws {
+        let retained = ProcessInfo.processInfo.environment["LECTERN_LAB_ARTIFACTS"].map { URL(fileURLWithPath: $0) }
+        let parent = retained ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { if retained == nil { try? FileManager.default.removeItem(at: parent) } }
+        let result = try LibraryLab.run(.charts, options: .init(text: "Revenue", sampleSize: 3), in: parent)
+        #expect(result.passed, "\(result.checks.filter { !$0.passed })")
+        let exported = try DeckExporter.export(deckAt: result.afterURL, into: result.directory.appendingPathComponent("export"))
+        for (number, names) in [("04", ["Comparison"]), ("06", ["Sample 2", "Sample 3"])] {
+            let url = result.directory.appendingPathComponent("previews/slide-\(number).svg")
+            let svg = try XML.parse(Data(contentsOf: url))
+            let keys = svg.children(named: "g").filter { $0[attribute: "data-rostrum-chart-role"] == "legend" }
+            #expect(keys.map(\.textContent) == names)
+            let csv = try String(contentsOf: exported.directory.appendingPathComponent("slide-\(number)/chart-1.csv"), encoding: .utf8)
+            #expect(csv.contains("Category,Revenue"))
+            #expect(csv.contains("Sample 1,3"))
+        }
+    }
+
     @Test(arguments: [false, true])
     func smartArtGalleryIncludesEveryLayoutAndWarnsAboutPyramid(alternative: Bool) throws {
         let draft = try DocumentLabRecipes.make(.smartArt, options: .init(text: "Stage", sampleSize: 3, alternative: alternative))

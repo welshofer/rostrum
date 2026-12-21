@@ -2170,8 +2170,15 @@ struct SVGRenderer {
         var styles: [XML.Element] = []
         var seriesPlots: [XML.Element] = []
         var xyEntries: [Chart.XYSeries] = []
+        let chartNode = chart.root?.firstChild(named: "c:chart")
+        let legendNode = chartNode?.firstChild(named: "c:legend")
+        let hasOverrides = legendNode?.firstChild(named: "c:legendEntry") != nil
+        var seriesBySlot: [Int: Int] = [:]
+        var slot = 0
         plots: for plot in chart.plots {
             for case let .element(element) in plot.children where element.name == "c:ser" {
+                // PowerPoint uses the original legend position, not c:ser/c:idx or c:order.
+                defer { slot += 1 }
                 let entry: ChartData.Series
                 let xy: Chart.XYSeries?
                 if isXY {
@@ -2187,20 +2194,19 @@ struct SVGRenderer {
                     diagnostics.record(.chartApproximation, .omission, "Chart preview shows the first 32 nonempty series; additional series are omitted.")
                     break plots
                 }
+                if hasOverrides { seriesBySlot[slot] = series.count }
                 series.append(entry)
                 styles.append(element)
                 seriesPlots.append(plot)
                 if let xy { xyEntries.append(xy) }
             }
         }
-        let chartNode = chart.root?.firstChild(named: "c:chart")
         let blanks = chartNode?.firstChild(named: "c:dispBlanksAs")?[attribute: "val"]
             .flatMap(ChartBlanks.init(rawValue:)) ?? .gap
         let naAsBlank = chartNode?.firstChild(named: "c:extLst")?.children(named: "c:ext").contains { ext in
             let flag = ext.firstChild(named: "c16r3:dataDisplayOptions16")?.firstChild(named: "c16r3:dispNaAsBlank")
             return ["1", "true"].contains(flag?[attribute: "val"] ?? "0")
         } ?? false
-        let legendNode = chartNode?.firstChild(named: "c:legend")
         let pointStyles: [[Int: XML.Element]] = styles.map { node in
             var result: [Int: XML.Element] = [:]
             for point in node.children(named: "c:dPt") {
@@ -2260,7 +2266,17 @@ struct SVGRenderer {
         }
         let pie = ["pieChart", "pie3DChart", "doughnutChart", "ofPieChart"].contains(kind)
         if let legendNode {
-            out += chartLegend(pie ? Array(categories.prefix(catCount)) : series.map(\.name),
+            var names = pie ? Array(categories.prefix(catCount)) : series.map(\.name)
+            let lastPosition = (pie ? catCount : slot) - 1
+            for case let .element(entry) in legendNode.children where entry.name == "c:legendEntry" {
+                guard let deletion = entry.firstChild(named: "c:delete"),
+                      ["1", "true"].contains(deletion[attribute: "val"] ?? "1"),
+                      let position = entry.firstChild(named: "c:idx")?.boundedInt("val", in: 0...lastPosition),
+                      let index = pie ? position : seriesBySlot[position], names.indices.contains(index) else { continue }
+                // Empty keys skip measurement without renumbering the remaining swatches.
+                names[index] = ""
+            }
+            out += chartLegend(names,
                 position: legendNode.firstChild(named: "c:legendPos")?[attribute: "val"] ?? "r",
                 style: chartTextStyle([chartText, legendNode.firstChild(named: "c:txPr")], color: "#808080"),
                 measure: measure, content: &content, color: { pie ? color(0, $0) : color($0, nil) })
