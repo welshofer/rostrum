@@ -11,6 +11,11 @@ legend, and data-label overrides for font family, size, color, bold and italic.
 Registered faces use the same permitted SVG font resources as ordinary text.
 Font discovery in Lectern includes chart parts.
 
+Supported classic chart Boolean elements such as `c:showVal` and `c:delete`
+default to true when present without `val`. This is distinct from omitting
+the element, which keeps the existing chart or inherited setting. This rule
+does not apply to arbitrary extension elements.
+
 Numeric formats are compiled once per axis or label style. Supported formats
 include decimal digits, optional fractional digits, grouping, positive/negative/
 zero sections, quoted or escaped prefix/suffix text, and comma scaling. A bare

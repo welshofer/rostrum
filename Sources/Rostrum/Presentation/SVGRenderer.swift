@@ -1541,6 +1541,14 @@ struct SVGRenderer {
         return nil
     }
 
+    /// A present DrawingML chart CT_Boolean defaults to true, even when
+    /// the absence of the whole element means false.
+    private static func chartFlag(_ element: XML.Element?, ifAbsent: Bool = false) -> Bool {
+        guard let element else { return ifAbsent }
+        let value = element[attribute: "val"] ?? "1"
+        return value == "1" || value == "true"
+    }
+
     private func chartLabels(plot: XML.Element?, series: [XML.Element], chartText: XML.Element?,
                              kind: String, seriesPlots: [XML.Element] = []) -> [ChartLabels] {
         var formats: [String: ChartNumberFormat] = [:]
@@ -1548,7 +1556,7 @@ struct SVGRenderer {
             func property(_ name: String) -> XML.Element? {
                 nodes.reversed().lazy.compactMap { $0.firstChild(named: name) }.first
             }
-            func flag(_ name: String) -> Bool { ["1", "true"].contains(property(name)?[attribute: "val"] ?? "0") }
+            func flag(_ name: String) -> Bool { Self.chartFlag(property(name)) }
             let explicitCode = property("c:numFmt")?[attribute: "formatCode"]
             let code = explicitCode ?? "General"
             let format = formats[code] ?? chartNumberFormat(code)
@@ -1633,7 +1641,7 @@ struct SVGRenderer {
 
     private func chartTicks(scale: ValueScale, axis: XML.Element?, style: ChartTextAppearance,
                             measure: ChartTextMeasurer, width: Double) -> [ChartTick] {
-        guard let axis, !["1", "true"].contains(axis.firstChild(named: "c:delete")?[attribute: "val"] ?? "0") else { return [] }
+        guard let axis, !Self.chartFlag(axis.firstChild(named: "c:delete")) else { return [] }
         let exponent = pow(10, floor(log10(scale.range / 5)))
         guard exponent.isFinite, exponent > 0 else { return [] }
         let unit = ([1.0, 2, 5, 10].first { $0 * exponent >= scale.range / 5 } ?? 10) * exponent
@@ -1659,7 +1667,7 @@ struct SVGRenderer {
     private func chartAxisTitle(_ axis: XML.Element?, chartText: XML.Element?,
                                 measure: ChartTextMeasurer, content: inout ChartTextRect,
                                 vertical: Bool, rightSide: Bool = false) -> String {
-        guard !["1", "true"].contains(axis?.firstChild(named: "c:delete")?[attribute: "val"] ?? "0"),
+        guard !Self.chartFlag(axis?.firstChild(named: "c:delete")),
               let node = axis?.firstChild(named: "c:title") else { return "" }
         func text(_ node: XML.Element, depth: Int = 0) -> String {
             guard depth < 32 else { return "" }
@@ -1957,7 +1965,7 @@ struct SVGRenderer {
             let stroke = colorHex(in: ln?.firstChild(named: "a:solidFill")) ?? "#595959"
             let width = max(6350, ln?.coordinate("w") ?? 12700)
             let capHalf = Double(3 * emuPerPoint)
-            let noEndCap = ["1", "true"].contains(errBars.firstChild(named: "c:noEndCap")?[attribute: "val"] ?? "0")
+            let noEndCap = Self.chartFlag(errBars.firstChild(named: "c:noEndCap"))
             for pt in points {
                 let delta: Double
                 switch errValType {
@@ -2269,8 +2277,7 @@ struct SVGRenderer {
             var names = pie ? Array(categories.prefix(catCount)) : series.map(\.name)
             let lastPosition = (pie ? catCount : slot) - 1
             for case let .element(entry) in legendNode.children where entry.name == "c:legendEntry" {
-                guard let deletion = entry.firstChild(named: "c:delete"),
-                      ["1", "true"].contains(deletion[attribute: "val"] ?? "1"),
+                guard Self.chartFlag(entry.firstChild(named: "c:delete")),
                       let position = entry.firstChild(named: "c:idx")?.boundedInt("val", in: 0...lastPosition),
                       let index = pie ? position : seriesBySlot[position], names.indices.contains(index) else { continue }
                 // Empty keys skip measurement without renumbering the remaining swatches.
@@ -2296,7 +2303,7 @@ struct SVGRenderer {
             let categoryAxis = plotArea?.firstChild(named: "c:catAx") ?? plotArea?.firstChild(named: "c:dateAx")
             let scale = ValueScale(series: series, catCount: catCount, axis: axis?.firstChild(named: "c:scaling"))
             let categoryStyle = chartTextStyle([chartText, categoryAxis?.firstChild(named: "c:txPr")], color: "#808080")
-            let categoriesVisible = !["1", "true"].contains(categoryAxis?.firstChild(named: "c:delete")?[attribute: "val"] ?? "0")
+            let categoriesVisible = !Self.chartFlag(categoryAxis?.firstChild(named: "c:delete"))
                 && categoryAxis?.firstChild(named: "c:tickLblPos")?[attribute: "val"] != "none"
             var preparedCategories: [(Int, ChartPreparedText)] = []
             if categoriesVisible && !categories.isEmpty {
@@ -2473,7 +2480,7 @@ struct SVGRenderer {
             var body = ""
             var decorations = ""
             if kind == "bubbleChart" {
-                let showNeg = ["1", "true"].contains(plot?.firstChild(named: "c:showNegBubbles")?[attribute: "val"] ?? "0")
+                let showNeg = Self.chartFlag(plot?.firstChild(named: "c:showNegBubbles"))
                 let bubbleScale = Double(plot?.firstChild(named: "c:bubbleScale")?.boundedInt("val", in: 0...300) ?? 100) / 100.0
                 let sizes = xyEntries.flatMap { $0.points.prefix(catCount) }.compactMap(\.size).filter {
                     $0.isFinite && ($0 > 0 || (showNeg && $0 < 0))
@@ -2520,7 +2527,7 @@ struct SVGRenderer {
                     let errors = naAsBlank ? [] : blanks.connectedErrors(in: styles[s], wrapper: "c:yVal", data: series[s])
                     body += chartLinePath(count: min(catCount, xy.points.count), blanks: blanks, skip: errors,
                         line: ln, color: seriesCol, connect: connect,
-                        smooth: Self.isSmoothSeries(styles[s], defaultSmooth: defaultSmooth)) { index in
+                        smooth: Self.chartFlag(styles[s].firstChild(named: "c:smooth"), ifAbsent: defaultSmooth)) { index in
                         guard let xVal = Self.finite(xSeries[s], index) else { return nil }
                         let px = area.x + area.width * xScale.fraction(xVal)
                         guard let yVal = Self.finite(series[s], index) else {
@@ -2599,7 +2606,7 @@ struct SVGRenderer {
         let secTickWidth = secondaryTicks.compactMap(\.text).map { $0.block.width }.max() ?? 0
         let secTickHeight = secondaryTicks.compactMap(\.text).map { $0.block.height }.max() ?? 0
         let categoryStyle = chartTextStyle([chartText, categoryAxis?.firstChild(named: "c:txPr")], color: "#808080")
-        let categoriesVisible = !["1", "true"].contains(categoryAxis?.firstChild(named: "c:delete")?[attribute: "val"] ?? "0")
+        let categoriesVisible = !Self.chartFlag(categoryAxis?.firstChild(named: "c:delete"))
             && categoryAxis?.firstChild(named: "c:tickLblPos")?[attribute: "val"] != "none"
         let flattened = labels.flatMap { $0.values }
         let outside = flattened.filter { !["ctr", "inEnd", "inBase"].contains($0.position) }
@@ -2816,7 +2823,7 @@ struct SVGRenderer {
     private func measuredAxes(area: ChartTextRect, scale: ValueScale, axis: XML.Element?, ticks: [ChartTick],
                               horizontal: Bool, labelX: Double, labelY: Double, bounds: ChartTextRect,
                               rightSide: Bool = false) -> String {
-        guard !["1", "true"].contains(axis?.firstChild(named: "c:delete")?[attribute: "val"] ?? "0") else { return "" }
+        guard !Self.chartFlag(axis?.firstChild(named: "c:delete")) else { return "" }
         let zero = horizontal ? area.x + area.width * scale.zeroFraction : area.y + area.height * (1 - scale.zeroFraction)
         var out = horizontal
             ? "<line x1=\"\(coord(zero))\" y1=\"\(coord(area.y))\" x2=\"\(coord(zero))\" y2=\"\(coord(area.bottom))\" stroke=\"#BFBFBF\" stroke-width=\"6350\"/>"
@@ -3008,7 +3015,7 @@ struct SVGRenderer {
             let line = styles[s].firstChild(named: "c:spPr")?.firstChild(named: "a:ln")
             let errors = naAsBlank || filled ? [] : blanks.connectedErrors(in: styles[s], wrapper: "c:val", data: entry)
             out += chartLinePath(count: min(catCount, entry.values.count), blanks: blanks, skip: errors, line: line,
-                color: seriesColor, smooth: !filled && Self.isSmoothSeries(styles[s], defaultSmooth: false),
+                color: seriesColor, smooth: !filled && Self.chartFlag(styles[s].firstChild(named: "c:smooth")),
                 areaBase: filled ? plotY + plotH * (1 - scale.zeroFraction) : nil) { index in
                 let x = plotX + step * (Double(index) + 0.5)
                 guard let value = Self.finite(entry, index) else {
@@ -3021,14 +3028,6 @@ struct SVGRenderer {
             }
         }
         return out
-    }
-
-    private static func isSmoothSeries(_ seriesElement: XML.Element, defaultSmooth: Bool) -> Bool {
-        guard let smooth = seriesElement.firstChild(named: "c:smooth") else {
-            return defaultSmooth
-        }
-        let val = smooth[attribute: "val"] ?? "1"
-        return val == "1" || val == "true"
     }
 
     private func catmullRomSplinePath(_ points: [(Double, Double)]) -> String {
