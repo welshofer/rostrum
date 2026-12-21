@@ -19,6 +19,13 @@ width. A foreign lookalike does not consume a slot; a native cell without a
 text body still does. This avoids building temporary arrays of every scoped
 child for first-element lookups. Both existing cell budgets still apply.
 
+## Exported attachment names
+
+Outline extraction assigns names case-insensitively within each slide folder.
+When distinct parts share a basename, the next search resumes after the last
+assigned suffix instead of trying every earlier number again. Explicitly named
+files still reserve their own names, and the first free suffix is unchanged.
+
 ## Latest reconciled measurements
 
 The 2026-11-20 archive slice and codec follow-up replaces single-byte `CRC32`

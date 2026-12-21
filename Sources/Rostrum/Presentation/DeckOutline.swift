@@ -182,16 +182,24 @@ extension SlideOutline {
         // Filenames are handed out once per slide folder, case-insensitively,
         // because the folder may well land on a case-insensitive filesystem
         // and two files differing only in case would silently become one.
-        var taken: Set<String> = []
+        // A reserved name is never freed within a slide. Resume each basename
+        // at its first untried suffix, including names that already have one.
+        var nextSuffix: [String: Int] = [:]
         func unique(_ candidate: String) -> String {
-            var name = candidate
-            var suffix = 2
-            while taken.contains(name.lowercased()) {
-                name = SlideOutline.appending(suffix: suffix, to: candidate)
-                suffix += 1
+            let key = candidate.lowercased()
+            guard var suffix = nextSuffix[key] else {
+                nextSuffix[key] = 2
+                return candidate
             }
-            taken.insert(name.lowercased())
-            return name
+            while true {
+                let name = SlideOutline.appending(suffix: suffix, to: candidate)
+                suffix += 1
+                let reserved = name.lowercased()
+                if nextSuffix[reserved] != nil { continue }
+                nextSuffix[key] = suffix
+                nextSuffix[reserved] = 2
+                return name
+            }
         }
 
         var title: String?

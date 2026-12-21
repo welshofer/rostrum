@@ -121,6 +121,41 @@ import Testing
         #expect(assets.count == 2 && assets[0] == original[0])
         if assets.count == 2 { #expect(assets[1].filename == "IMAGE1-2.PNG") }
     }
+    @Test func collidingBasenamesKeepFirstFreeSuffixAndOriginalBytesPerSlide() throws {
+        let deck = try Presentation()
+        let names = ["Logo.v2.png", "Logo.v2-3.png", "logo.v2.PNG", "Logo.v2.png", "logo.v2-2.png", "LOGO.V2.PNG"]
+        let expected = ["Logo.v2.png", "Logo.v2-3.png", "logo.v2-2.PNG", "Logo.v2-4.png", "logo.v2-2-2.png", "LOGO.V2-5.PNG"]
+        for (page, slide) in [try deck.slides[0], try deck.slides.add()].enumerated() {
+            for (i, name) in names.enumerated() {
+                let (_, id) = addImage(deck, owner: slide.part, name: "set\(page)/item\(i)/\(name)", tag: UInt8(i))
+                let shape = try slide.shapes.addTextBox(frame)
+                let properties = try #require(shape.element.firstChild(named: "p:spPr"))
+                for choice in Fill.choiceNames { properties.removeChildren(named: choice) }
+                properties.appendElement(Fill.blipFill(rId: id, fit: .stretch))
+            }
+            slide.part.markDirty()
+        }
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let outline = reopened.outline()
+        #expect(outline.slides.map { $0.assets.map(\.filename) } == [expected, expected])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for _ in 0..<2 {
+            let result = try DeckExport.write(reopened, to: directory, named: "Logos")
+            #expect(result.assetsWritten == 12 && result.warnings.isEmpty)
+            let markdown = try String(contentsOf: result.markdownFile, encoding: .utf8)
+            for folder in ["slide-01", "slide-02"] {
+                for (i, name) in expected.enumerated() {
+                    let path = "\(folder)/\(name)"
+                    #expect(markdown.contains("`\(path)`"))
+                    #expect(try Data(contentsOf: directory.appendingPathComponent(path)) == png + Data([UInt8(i)]))
+                }
+            }
+        }
+        #expect(try reopened.serializedData() == saved)
+    }
+
     private func setBackground(_ owner: Part, id: String?) throws {
         let common = try #require(try owner.dom().firstChild(named: "p:cSld"))
         common.removeChildren(named: "p:bg")
