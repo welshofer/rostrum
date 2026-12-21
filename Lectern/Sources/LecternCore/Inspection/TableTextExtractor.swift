@@ -17,32 +17,6 @@ enum TableTextExtractor {
     private static let presentation = "http://schemas.openxmlformats.org/presentationml/2006/main"
     private static let drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
-    private struct Node {
-        let element: XML.Element
-        let namespaces: [String: String]
-        init(_ element: XML.Element, inherited: [String: String] = [:]) {
-            self.element = element
-            var scope = inherited
-            for (name, value) in element.attributes {
-                if name == "xmlns" { scope[""] = value }
-                else if name.hasPrefix("xmlns:") { scope[String(name.dropFirst(6))] = value }
-            }
-            namespaces = scope
-        }
-        func matches(_ local: String, namespace: String) -> Bool {
-            let pieces = element.name.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            let prefix = pieces.count == 2 ? String(pieces[0]) : ""
-            return pieces.last.map(String.init) == local && namespaces[prefix] == namespace
-        }
-        var children: [Node] { element.childElements.map { Node($0, inherited: namespaces) } }
-        func children(_ local: String, namespace: String) -> [Node] {
-            children.filter { $0.matches(local, namespace: namespace) }
-        }
-        func first(_ local: String, namespace: String) -> Node? {
-            children.first { $0.matches(local, namespace: namespace) }
-        }
-    }
-
     /// Check before the legacy outline can materialize a ragged dense matrix.
     /// Its lexical readers may also recognize namespace lookalikes; conservatively
     /// bound that matrix independently, without treating it as semantic table text.
@@ -68,7 +42,7 @@ enum TableTextExtractor {
 
     static func extract(in root: XML.Element, remainingCells: inout Int, includeText: Bool = true) -> Result {
         var result = Result()
-        let slide = Node(root)
+        let slide = ScopedXMLElement(root)
         guard slide.matches("sld", namespace: presentation),
               let common = slide.first("cSld", namespace: presentation),
               let tree = common.first("spTree", namespace: presentation) else { return result }
@@ -115,7 +89,7 @@ enum TableTextExtractor {
         return result
     }
 
-    private static func paragraphText(_ paragraph: Node) -> String {
+    private static func paragraphText(_ paragraph: ScopedXMLElement) -> String {
         var result = ""
         for child in paragraph.children {
             if child.matches("r", namespace: drawing) || child.matches("fld", namespace: drawing) {

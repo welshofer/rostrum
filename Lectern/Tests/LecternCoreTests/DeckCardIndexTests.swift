@@ -318,6 +318,49 @@ import Rostrum
         #expect(DeckCardIndex.build(from: fallback) == DeckCard(slideCount: 1))
     }
 
+    @Test(arguments: ["http://schemas.openxmlformats.org/presentationml/2006/main",
+                      "http://purl.oclc.org/ooxml/presentationml/main"])
+    func cardCountsOnlyDirectSlotsInThePresentationNamespace(namespace: String) async throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let file = deck("Scoped", in: dir)
+        let xml = """
+        <p:presentation xmlns:p="\(namespace)" xmlns:f="urn:foreign">
+          <f:sldIdLst><f:sldId/></f:sldIdLst>
+          <sldIdLst xmlns="\(namespace)">
+            <sldId/><sldId xmlns="urn:foreign"/><p:sldId/>
+            <p:sldId xmlns:p="urn:foreign"/><f:sldId xmlns:f="\(namespace)"/>
+            <f:other><sldId/></f:other>
+          </sldIdLst>
+        </p:presentation>
+        """
+        var writer = ZipWriter()
+        writer.addFile(name: "ppt/presentation.xml", data: Data(xml.utf8))
+        let bytes = try writer.finalize()
+        try bytes.write(to: file.url)
+        let oldSeed = "\(file.url.path)|\(file.byteCount)|\(file.modified.timeIntervalSince1970)"
+        DeckCardIndex.write(DeckCard(slideCount: 1), key: String(DeckCardIndex.fnv1a(oldSeed), radix: 16), in: dir)
+        let expected = DeckCard(slideCount: 3)
+        #expect(await DeckCardIndex(directory: dir).card(for: file) == expected)
+        #expect(DeckCardIndex.read(key: DeckCardIndex.key(for: file), in: dir) == expected)
+        #expect(try Data(contentsOf: file.url) == bytes)
+    }
+
+    @Test func unsupportedOrAmbiguousCardIsNotAnEmptyPresentation() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let file = deck("Input", in: dir)
+        let ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+        func card(_ xml: String) throws -> DeckCard? {
+            var writer = ZipWriter()
+            writer.addFile(name: "ppt/presentation.xml", data: Data(xml.utf8))
+            try writer.finalize().write(to: file.url)
+            return DeckCardIndex.build(from: file.url)
+        }
+        #expect(try card("<presentation xmlns=\"\(ns)\"/>") == DeckCard(slideCount: 0))
+        #expect(try card("<presentation xmlns=\"urn:foreign\"><sldIdLst><sldId/></sldIdLst></presentation>") == nil)
+        #expect(try card("<document xmlns=\"\(ns)\"><sldIdLst/></document>") == nil)
+        #expect(try card("<presentation xmlns=\"\(ns)\"><sldIdLst/><sldIdLst/></presentation>") == nil)
+    }
+
     @Test func cancelledMemoryHitReturnsNilWithoutDiscardingTheCard() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe()
