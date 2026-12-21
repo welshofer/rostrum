@@ -4,7 +4,7 @@ import Rostrum
 @testable import LecternCore
 
 /// Concurrency deduplication, parse-gate capping, and waiter cancellation for `DeckCardIndex`.
-@Suite struct DeckCardIndexTests {
+@Suite(.timeLimit(.minutes(5))) struct DeckCardIndexTests {
     private func tempDir() throws -> URL {
         let url = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("deckcardindex-\(UUID().uuidString)", isDirectory: true)
@@ -24,19 +24,40 @@ import Rostrum
     /// Pure-async build coordinator using CheckedContinuations so tests never
     /// block cooperative threads even on 2-core CI runners.
     private actor BuildProbe {
+        enum Event: Sendable, Equatable {
+            case queued, joined, returned(DeckCard?)
+        }
+
+        nonisolated let events = AsyncStream<Event>.makeStream()
         private var counts: [String: Int] = [:]
         private var active = 0
         private var maxActive = 0
         private let gatedNames: Set<String>
         private let expectedStarts: Int
         private var startedNames: Set<String> = []
-        private var startWaiters: [CheckedContinuation<Void, Never>] = []
+        private let starts = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
         private var released = false
         private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
         init(gatedNames: Set<String> = [], expectedStarts: Int = 0) {
             self.gatedNames = gatedNames
             self.expectedStarts = expectedStarts
+        }
+
+        nonisolated func index(in directory: URL) -> DeckCardIndex {
+            DeckCardIndex(directory: directory, onRegistration: { [events] count in
+                if count == 2 { events.continuation.yield(.joined) }
+            }, onParseQueued: { [events] in
+                events.continuation.yield(.queued)
+            }, build: { await self.build($0) })
+        }
+
+        nonisolated func request(_ file: DeckFile, in index: DeckCardIndex) -> Task<DeckCard?, Never> {
+            Task {
+                let result = await index.card(for: file)
+                events.continuation.yield(.returned(result))
+                return result
+            }
         }
 
         func build(_ url: URL) async -> DeckCard? {
@@ -47,9 +68,8 @@ import Rostrum
             if gatedNames.contains(name) {
                 startedNames.insert(name)
                 if startedNames.count >= expectedStarts {
-                    let waiters = startWaiters
-                    startWaiters.removeAll()
-                    waiters.forEach { $0.resume() }
+                    starts.continuation.yield(())
+                    starts.continuation.finish()
                 }
                 if !released {
                     await withCheckedContinuation { continuation in
@@ -67,13 +87,9 @@ import Rostrum
 
         func waitForGatedStarts() async {
             if startedNames.count >= expectedStarts { return }
-            await withCheckedContinuation { continuation in
-                if startedNames.count >= expectedStarts {
-                    continuation.resume()
-                } else {
-                    startWaiters.append(continuation)
-                }
-            }
+            var iterator = starts.stream.makeAsyncIterator()
+            _ = await iterator.next()
+            #expect(startedNames.count >= expectedStarts)
         }
 
         func releaseAll() {
@@ -92,36 +108,41 @@ import Rostrum
         }
     }
 
-    @Test func diskHitDoesNotWaitBehindTwoActiveParses() async throws {
+    @Test(arguments: [true, false])
+    func diskHitDoesNotWaitBehindTwoActiveParses(diskHit: Bool) async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe(gatedNames: ["A", "B"], expectedStarts: 2)
-        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let index = probe.index(in: dir)
         let a = deck("A", in: dir), b = deck("B", in: dir), cached = deck("cached", in: dir)
         let card = DeckCard(slideCount: 17)
-        DeckCardIndex.write(card, key: DeckCardIndex.key(for: cached), in: dir)
+        if diskHit { DeckCardIndex.write(card, key: DeckCardIndex.key(for: cached), in: dir) }
         async let first = index.card(for: a)
         async let second = index.card(for: b)
         await probe.waitForGatedStarts()
-        let result = await withTaskGroup(of: DeckCard?.self) { group in
-            group.addTask { await index.card(for: cached) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                return nil
-            }
-            let result = await group.next()
-            group.cancelAll()
-            await probe.releaseAll()
-            return result ?? nil
+        // A miss must queue while both slots are held. A hit must return
+        // without ever entering that queue, regardless of runner load.
+        var events = probe.events.stream.makeAsyncIterator()
+        let third = probe.request(cached, in: index)
+        let outcome = await events.next()
+        #expect(outcome == (diskHit ? .returned(card) : .queued))
+        await probe.releaseAll()
+        let result = await third.value
+        if diskHit {
+            #expect(result == card)
+            #expect(await probe.count(for: "cached") == 0)
+        } else {
+            #expect(result == DeckCard(slideCount: cached.name.count))
+            #expect(await probe.count(for: "cached") == 1)
         }
-        #expect(result == card)
-        #expect(await probe.count(for: "cached") == 0)
+        #expect(await probe.peakConcurrency == 2)
         _ = await (first, second)
     }
 
     @Test func concurrentCallersCoalesceEvenWhenParseSlotsAreBusy() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe(gatedNames: ["A", "B"], expectedStarts: 2)
-        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let index = probe.index(in: dir)
+        var events = probe.events.stream.makeAsyncIterator()
 
         let deckA = deck("A", in: dir)
         let deckB = deck("B", in: dir)
@@ -134,9 +155,10 @@ import Rostrum
         // Both parse slots are occupied by A and B. Queue two concurrent
         // callers for C; they must share one in-flight parse rather than both
         // queuing independent builds behind acquire().
-        let taskC1 = Task { await index.card(for: deckC) }
-        let taskC2 = Task { await index.card(for: deckC) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let taskC1 = probe.request(deckC, in: index)
+        #expect(await events.next() == .queued)
+        let taskC2 = probe.request(deckC, in: index)
+        #expect(await events.next() == .joined)
 
         await probe.releaseAll()
         let (_, _, cardC1, cardC2) = await (taskA.value, taskB.value, taskC1.value, taskC2.value)
@@ -150,7 +172,8 @@ import Rostrum
     @Test func cancelledWaiterReturnsPromptlyWithoutParsingWhenSlotOpens() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe(gatedNames: ["A", "B"], expectedStarts: 2)
-        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let index = probe.index(in: dir)
+        var events = probe.events.stream.makeAsyncIterator()
 
         let deckA = deck("A", in: dir)
         let deckB = deck("B", in: dir)
@@ -160,15 +183,15 @@ import Rostrum
         let taskB = Task { await index.card(for: deckB) }
         await probe.waitForGatedStarts()
 
-        let taskD = Task { await index.card(for: deckD) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let taskD = probe.request(deckD, in: index)
+        #expect(await events.next() == .queued)
         taskD.cancel()
 
         // Must complete *before* A and B release their parse slots.
-        let cardD = await taskD.value
-        #expect(cardD == nil)
+        #expect(await events.next() == .returned(nil))
 
         await probe.releaseAll()
+        #expect(await taskD.value == nil)
         _ = await (taskA.value, taskB.value)
         #expect(await probe.count(for: "D") == 0)
     }
@@ -176,7 +199,8 @@ import Rostrum
     @Test func cancellingOneSharedCallerPreservesRemainingCaller() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe(gatedNames: ["A", "B"], expectedStarts: 2)
-        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let index = probe.index(in: dir)
+        var events = probe.events.stream.makeAsyncIterator()
 
         let deckA = deck("A", in: dir)
         let deckB = deck("B", in: dir)
@@ -186,15 +210,17 @@ import Rostrum
         let taskB = Task { await index.card(for: deckB) }
         await probe.waitForGatedStarts()
 
-        let taskE1 = Task { await index.card(for: deckE) }
-        let taskE2 = Task { await index.card(for: deckE) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let taskE1 = probe.request(deckE, in: index)
+        #expect(await events.next() == .queued)
+        let taskE2 = probe.request(deckE, in: index)
+        #expect(await events.next() == .joined)
         taskE1.cancel()
-        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(await events.next() == .returned(nil))
 
         await probe.releaseAll()
-        let (_, _, _, cardE2) = await (taskA.value, taskB.value, taskE1.value, taskE2.value)
+        let (_, _, cardE1, cardE2) = await (taskA.value, taskB.value, taskE1.value, taskE2.value)
 
+        #expect(cardE1 == nil)
         #expect(cardE2 == DeckCard(slideCount: 1))
         #expect(await probe.count(for: "E") == 1)
     }
@@ -202,7 +228,8 @@ import Rostrum
     @Test func removeAllDrainsQueuedWaitersAndPreventsStaleDiskWrites() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let probe = BuildProbe(gatedNames: ["A", "B"], expectedStarts: 2)
-        let index = DeckCardIndex(directory: dir, build: { await probe.build($0) })
+        let index = probe.index(in: dir)
+        var events = probe.events.stream.makeAsyncIterator()
 
         let deckA = deck("A", in: dir)
         let deckB = deck("B", in: dir)
@@ -212,15 +239,15 @@ import Rostrum
         let taskB = Task { await index.card(for: deckB) }
         await probe.waitForGatedStarts()
 
-        let taskF = Task { await index.card(for: deckF) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let taskF = probe.request(deckF, in: index)
+        #expect(await events.next() == .queued)
 
         await index.removeAll()
         // Queued waiter F should unblock immediately with nil and never build.
-        let cardF = await taskF.value
-        #expect(cardF == nil)
+        #expect(await events.next() == .returned(nil))
 
         await probe.releaseAll()
+        #expect(await taskF.value == nil)
         _ = await (taskA.value, taskB.value)
         #expect(await probe.count(for: "F") == 0)
         // Stale builds A and B must not recreate the cleared cache directory.
