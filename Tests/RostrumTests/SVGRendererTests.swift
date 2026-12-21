@@ -64,6 +64,45 @@ import Testing
         #expect(try String(contentsOf: updated[0], encoding: .utf8).contains("href=\"#slide-2\""))
     }
 
+    @Test func previewWalkKeepsBrokenSlotsAndSupportsEarlyExit() throws {
+        let deck = try Presentation()
+        let first = try deck.slides[0]
+        let target = try deck.slides.add()
+        let button = try first.shapes.addShape(.rectangle,
+            frame: Rect(x: .points(10), y: .points(10), width: .points(80), height: .points(40)),
+            fill: .solid(Color("3666BB")))
+        button.setSlideLink(to: target)
+        let list = try #require(try deck.presentationPart.dom().firstChild(named: "p:sldIdLst"))
+        list.children.insert(.element(XML.Element("p:sldId", attributes: [("r:id", "missing")])), at: 1)
+        var visited: [Int] = []
+        try deck.forEachSlidePreview(pixelWidth: 640) { index, slide, render in
+            visited.append(index)
+            if index == 1 {
+                #expect(slide == nil)
+                #expect(throws: RostrumError.self) { _ = try render() }
+                return
+            }
+            let actual = try render()
+            let single = try deck.renderSVGReportingProblems(slideAt: index, pixelWidth: 640)
+            #expect(actual.svg == single.svg)
+            #expect(actual.problems == single.problems)
+            #expect(slide?.part.uri == (index == 0 ? first : target).part.uri)
+            if index == 0 { #expect(actual.svg.contains("href=\"#slide-3\"")) }
+        }
+        #expect(visited == [0, 1, 2])
+        list.children.remove(at: 1)
+        visited.removeAll()
+        #expect(throws: CancellationError.self) {
+            try deck.forEachSlidePreview { index, _, render in
+                visited.append(index)
+                let updated = try render()
+                #expect(updated.svg.contains("href=\"#slide-2\""))
+                throw CancellationError()
+            }
+        }
+        #expect(visited == [0])
+    }
+
     @Test func shapeLinksUseFirstResolvedSlideSlotAndSkipInvalidTargets() throws {
         let deck = try Presentation()
         let slide = try deck.slides[0]

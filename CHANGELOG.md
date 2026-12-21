@@ -6,6 +6,9 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- `Slides.indexedSnapshot(from:limit:)` and `Presentation.forEachSlidePreview`
+  preserve original slide positions, including failures. Lectern reuses slide
+  order for inspection and export, and shares hyperlink lookup across previews.
 - Open decks faster and with lower memory: `Presentation(contentsOf:)` maps
   files with `.mappedIfSafe`, `ZipReader` slices archive payloads without
   copying, `CRC32` uses Slicing-by-8 lookup tables, `Inflate` decodes through a

@@ -109,6 +109,29 @@ import Rostrum
         #expect(try Data(contentsOf: url) == bytes)
     }
 
+    @Test func sharedPreviewWalkPreservesTitlesAfterABrokenSlot() throws {
+        let deck = try Presentation()
+        try deck.titleSlide("Broken")
+        try deck.titleSlide("Still third")
+        let main = try deck.package.mainDocumentPart()
+        let list = try #require(try main.dom().firstChild(named: "p:sldIdLst"))
+        list.childElements[1][attribute: "r:id"] = "missing"
+        main.markDirty()
+        let saved = try deck.serializedData()
+        var progress: [Int] = []
+        let result = try DeckPreviews.render(from: deck) { done, total in
+            #expect(total == 3)
+            progress.append(done)
+        }
+        #expect(progress == [0, 1, 2, 3])
+        #expect(result.titles == ["", "", "Still third"])
+        #expect(result.records.map(\.number) == [1, 2, 3])
+        #expect(result.records[1].svg == nil)
+        #expect(result.diagnostics.filter { $0.failure != nil }.map(\.slideNumber) == [2])
+        #expect(try result.records[2].svg == deck.renderSVG(slideAt: 2, pixelWidth: 640))
+        #expect(try deck.serializedData() == saved)
+    }
+
     @Test func cancellationSkipsSavedPreviewsAndStopsSharedRenderingBetweenSlides() async throws {
         let skipped = try await Task {
             let deck = try Presentation()
