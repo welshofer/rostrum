@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Fit linear preview trends over the observed domain, including horizontal
+  bars and unsorted scatter plots. Report unsupported trendline models.
 - Honor one-sided and capless error bars in classic chart previews. Report
   unsupported calculations rather than inventing a fixed magnitude.
 - Chart previews honor default-true DrawingML flags written without `val`,

@@ -292,6 +292,62 @@ import Testing
         #expect(descendants(svg, "circle").compactMap { $0[attribute: "fill"] } == ["#119955"])
     }
 
+    @Test func scatterTrendlineSpansTheObservedRangeEvenWithEqualFirstAndLastX() throws {
+        let deck = try Presentation()
+        try deck.slides[0].shapes.addScatterChart(.init(name: "Rate", points: [
+            (x: 2, y: 4), (x: 4, y: 8), (x: 1, y: 2), (x: 2, y: 4)
+        ]), frame: Rect(x: .zero, y: .zero, width: .inches(8), height: .inches(4)))
+        let chart = try #require(deck.charts.first)
+        let trend = try XML.parse(Data("<c:trendline><c:trendlineType/></c:trendline>".utf8))
+        chart.seriesElements[0].insertChild(trend, beforeAnyOf: ["c:xVal"])
+        chart.part.markDirty()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+        let line = try #require(descendants(svg, "line").first { $0[attribute: "data-rostrum-chart-role"] == "trendline" })
+        let dots = descendants(svg, "circle")
+        try #require(dots.count == 4)
+        #expect(line[attribute: "x1"] == dots[2][attribute: "cx"])
+        #expect(line[attribute: "y1"] == dots[2][attribute: "cy"])
+        #expect(line[attribute: "x2"] == dots[1][attribute: "cx"])
+        #expect(line[attribute: "y2"] == dots[1][attribute: "cy"])
+        #expect(try reopened.serializedData() == saved)
+    }
+
+    @Test(arguments: [[20.0], [20.0, 20.0, 20.0]])
+    func absentOrClippedLinearSegmentDoesNotAddAFinding(values: [Double]) throws {
+        let (deck, root) = try make(values: values, options: .init(valueAxis: .init(min: 0, max: 10)))
+        let baseline = try deck.renderSVGReportingProblems(slideAt: 0)
+        let series = try #require(descendants(root, "c:ser").first)
+        let trend = try XML.parse(Data("<c:trendline><c:trendlineType val=\"linear\"/></c:trendline>".utf8))
+        series.insertChild(trend, beforeAnyOf: ["c:cat"])
+        let preview = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(preview.svg == baseline.svg)
+        #expect(preview.problems == baseline.problems)
+    }
+
+    @Test func horizontalFitUsesCategoriesAndRejectsSubstitutedModels() throws {
+        let (deck, root) = try make(values: [20, 20, 20], options: .init(valueAxis: .init(min: 0, max: 40)))
+        let plot = try #require(descendants(root, "c:barChart").first)
+        plot.firstChild(named: "c:barDir")?[attribute: "val"] = "bar"
+        let series = try #require(plot.firstChild(named: "c:ser"))
+        let trend = try XML.parse(Data("<c:trendline><c:trendlineType val=\"linear\"/></c:trendline>".utf8))
+        series.insertChild(trend, beforeAnyOf: ["c:cat"])
+        let svg = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+        let line = try #require(descendants(svg, "line").first { $0[attribute: "data-rostrum-chart-role"] == "trendline" })
+        #expect(line[attribute: "x1"] == line[attribute: "x2"])
+        #expect(line[attribute: "y1"] != line[attribute: "y2"])
+        plot.firstChild(named: "c:barDir")?[attribute: "val"] = "col"
+        for type in ["movingAvg", "exp", "poly", "log", "power", "linear"] {
+            trend.firstChild(named: "c:trendlineType")?[attribute: "val"] = type
+            if type == "linear" { trend.appendElement(XML.Element("c:intercept", attributes: [("val", "0")])) }
+            let result = try deck.renderSVGReportingProblems(slideAt: 0)
+            #expect(!result.svg.contains("data-rostrum-chart-role=\"trendline\""))
+            #expect(result.problems.fidelityIssues.contains { $0.impact == .omission && $0.message.contains("trendline") })
+        }
+        #expect(throws: StrictRenderingError.self) { _ = try deck.renderSVG(slideAt: 0, strictRendering: true) }
+    }
+
     @Test(arguments: [false, true])
     func oneSidedErrorBarsMeetAtTheObservationAndCapOnlyTheOuterEnd(horizontal: Bool) throws {
         let (deck, root) = try make(values: [20, -10], options: .init(valueAxis: .init(min: -40, max: 40)))

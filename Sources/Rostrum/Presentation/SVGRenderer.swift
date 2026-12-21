@@ -2006,6 +2006,53 @@ struct SVGRenderer {
         return svg
     }
 
+    private func linearTrendline(_ points: [(x: Double, y: Double, val: Double)], scale: ValueScale,
+                                 area: ChartTextRect, horizontal: Bool)
+        -> (x1: Double, y1: Double, x2: Double, y2: Double)? {
+        guard points.count >= 2 else { return nil }
+        // Fit against category position (Y for horizontal bars) or scatter X.
+        // Use unclipped values: the end of a clipped bar isn't an observation.
+        let positions = points.map { horizontal ? $0.y : $0.x }
+        let values = points.map { point in
+            let fraction = scale.fraction(point.val)
+            return horizontal ? area.x + area.width * fraction : area.y + area.height * (1 - fraction)
+        }
+        let count = Double(points.count)
+        let center = positions.reduce(0, +) / count
+        let mean = values.reduce(0, +) / count
+        var numerator = 0.0, denominator = 0.0
+        for (position, value) in zip(positions, values) {
+            let offset = position - center
+            numerator += offset * (value - mean)
+            denominator += offset * offset
+        }
+        guard denominator != 0 else { return nil }
+        let slope = numerator / denominator
+        let intercept = mean - slope * center
+        guard denominator.isFinite, slope.isFinite, intercept.isFinite else {
+            diagnostics.record(.chartApproximation, .omission, "Chart preview cannot represent the linear trendline at this scale.")
+            return nil
+        }
+        guard let first = positions.min(), let last = positions.max(), first < last else { return nil }
+        var start = max(first, horizontal ? area.y : area.x)
+        var end = min(last, horizontal ? area.bottom : area.right)
+        let low = horizontal ? area.x : area.y
+        let high = horizontal ? area.right : area.bottom
+        // Intersect the sampled domain with the visible value range.
+        if slope != 0 {
+            let atMin = (low - intercept) / slope
+            let atMax = (high - intercept) / slope
+            start = max(start, min(atMin, atMax))
+            end = min(end, max(atMin, atMax))
+        } else if mean < low || mean > high { return nil }
+        guard start < end else { return nil }
+        func projected(_ position: Double) -> Double {
+            max(low, min(high, slope * position + intercept))
+        }
+        return horizontal ? (projected(start), start, projected(end), end)
+            : (start, projected(start), end, projected(end))
+    }
+
     private func renderSeriesOverlays(_ seriesElement: XML.Element, points: [(x: Double, y: Double, val: Double)],
                                       scale: ValueScale, area: ChartTextRect, horizontal: Bool,
                                       defaultColor: String) -> String {
@@ -2023,27 +2070,34 @@ struct SVGRenderer {
                 svg += renderErrorBars(bars, points: points, scale: scale, area: area, horizontal: horizontal)
             }
         }
-        for trendline in seriesElement.children(named: "c:trendline") where points.count >= 2 {
-            let n = Double(points.count)
-            let sumX = points.reduce(0.0) { $0 + $1.x }
-            let sumY = points.reduce(0.0) { $0 + $1.y }
-            let meanX = sumX / n, meanY = sumY / n
-            var num = 0.0, den = 0.0
-            for pt in points {
-                num += (pt.x - meanX) * (pt.y - meanY)
-                den += (pt.x - meanX) * (pt.x - meanX)
-            }
-            guard den > 1e-9 else { continue }
-            let slope = num / den
-            let intercept = meanY - slope * meanX
-            let x1 = points.first!.x, x2 = points.last!.x
-            let y1 = slope * x1 + intercept, y2 = slope * x2 + intercept
+        lazy var segment = linearTrendline(points, scale: scale, area: area, horizontal: horizontal)
+        for case let .element(trendline) in seriesElement.children where trendline.name == "c:trendline" {
             let ln = trendline.firstChild(named: "c:spPr")?.firstChild(named: "a:ln")
+            if Self.chartFlag(trendline.firstChild(named: "c:dispEq")) ||
+                Self.chartFlag(trendline.firstChild(named: "c:dispRSqr")) ||
+                trendline.firstChild(named: "c:trendlineLbl") != nil {
+                diagnostics.record(.chartApproximation, .omission, "Chart preview omits trendline labels and equations.")
+            }
+            if ln?.firstChild(named: "a:noFill") != nil { continue }
+            guard let type = trendline.firstChild(named: "c:trendlineType"),
+                  (type[attribute: "val"] ?? "linear") == "linear",
+                  trendline.firstChild(named: "c:intercept") == nil else {
+                diagnostics.record(.chartApproximation, .omission, "Chart preview supports only linear trendlines without a fixed intercept.")
+                continue
+            }
+            guard let (x1, y1, x2, y2) = segment else { continue }
+            if ["c:forward", "c:backward"].contains(where: { name in
+                guard let node = trendline.firstChild(named: name) else { return false }
+                return node[attribute: "val"].flatMap(Double.init) != 0
+            }) {
+                diagnostics.record(.chartApproximation, .omission, "Chart preview omits trendline forecasts beyond the sampled range.")
+            }
             let stroke = colorHex(in: ln?.firstChild(named: "a:solidFill")) ?? defaultColor
             let width = max(6350, ln?.coordinate("w") ?? 19050)
-            let dash = dashAttributes(ln, width: width).isEmpty
+            let pattern = dashAttributes(ln, width: width)
+            let dash = pattern.isEmpty
                 ? " stroke-dasharray=\"\(width * 3) \(width * 2)\""
-                : dashAttributes(ln, width: width)
+                : pattern
             svg += "<line data-rostrum-chart-role=\"trendline\" x1=\"\(coord(x1))\" y1=\"\(coord(y1))\" x2=\"\(coord(x2))\" y2=\"\(coord(y2))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"\(dash)/>"
         }
         return svg
