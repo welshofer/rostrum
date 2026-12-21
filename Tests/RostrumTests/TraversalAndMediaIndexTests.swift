@@ -43,9 +43,22 @@ import Testing
         }
         #expect(expectedWarnings.count == 2)
         #expect(outline.warnings == expectedWarnings)
+        let window = deck.slides.indexedSnapshot(from: 1, limit: 2)
+        let errors = window.compactMap { entry -> String? in
+            guard case .failure(let error) = entry else { return nil }
+            return String(describing: error)
+        }
+        #expect(window.count == 2)
+        #expect(errors.enumerated().map { "slide \($0.offset + 2) could not be read: \($0.element)" } == expectedWarnings)
+        #expect(deck.slides.indexedSnapshot(from: .max).isEmpty)
+        #expect(deck.slides.indexedSnapshot(limit: 0).isEmpty)
+        #expect(try deck.slides.indexedSnapshot(from: -1, limit: 1).map { try $0.get().part.uri } == [slides[0].part.uri])
         #expect(try deck.serializedData() == before)
         second[attribute: "r:id"] = originalID
         #expect(deck.outline().slides.map(\.number) == [1, 2, 4])
+        #expect(throws: RostrumError.self) { _ = try window.first?.get() }
+        let refreshed = deck.slides.indexedSnapshot(from: 1, limit: 1)
+        #expect(try refreshed.first?.get().part.uri == slides[1].part.uri)
     }
 
     @Test(arguments: ["master", "external", "wrong relationship", "wrong part", "missing ID", "missing relationship"])

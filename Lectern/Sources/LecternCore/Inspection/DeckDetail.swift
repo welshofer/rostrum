@@ -179,11 +179,12 @@ enum DeckDetailExtractor {
         var remainingTableCells = TableTextExtractor.maximumTotalCells
         var lexicalTableCells = TableTextExtractor.maximumTotalCells
 
-        for index in 0..<presentation.slides.count {
+        try checkCancellation()
+        for (index, entry) in presentation.slides.indexedSnapshot().enumerated() {
             try checkCancellation()
             let slide: Slide
             do {
-                slide = try presentation.slides.slide(at: index)
+                slide = try entry.get()
             } catch {
                 // One unreadable slide is a finding, not a failed inspection.
                 result.issues.append("slide \(index + 1) cannot be resolved: \(error)")

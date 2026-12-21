@@ -48,9 +48,10 @@ enum TableTextExtractor {
     /// bound that matrix independently, without treating it as semantic table text.
     static func preflight(_ deck: Presentation) throws {
         var semanticCells = maximumTotalCells, lexicalCells = maximumTotalCells
-        for index in 0..<deck.slides.count {
+        try Task.checkCancellation()
+        for entry in deck.slides.indexedSnapshot() {
             try Task.checkCancellation()
-            guard let slide = try? deck.slides.slide(at: index) else { continue }
+            guard let slide = try? entry.get() else { continue }
             if let root = try? slide.part.dom(),
                extract(in: root, remainingCells: &semanticCells, includeText: false).budgetExceeded {
                 throw BudgetError()

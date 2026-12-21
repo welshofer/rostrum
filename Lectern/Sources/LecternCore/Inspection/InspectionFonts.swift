@@ -33,9 +33,10 @@ enum InspectionFonts {
         // Inspection has already walked the slides. Other saved-deck callers
         // discover the same declarations without extracting the entire outline.
         if explicit == nil {
-            for index in 0..<deck.slides.count {
+            try Task.checkCancellation()
+            for entry in deck.slides.indexedSnapshot() {
                 try Task.checkCancellation()
-                guard let slide = try? deck.slides.slide(at: index), let root = try? slide.part.dom() else { continue }
+                guard let slide = try? entry.get(), let root = try? slide.part.dom() else { continue }
                 families.formUnion(DeckDetailExtractor.declaredFonts(in: root))
             }
         }

@@ -81,9 +81,10 @@ public enum DeckExporter {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         try Task.checkCancellation()
-        let extractedTables = try extractTables(from: presentation)
+        let entries = presentation.slides.indexedSnapshot()
+        let extractedTables = try extractTables(from: entries)
         let outline = presentation.outline()
-        let metadata = try metadataMarkdown(from: presentation, outline: outline, extractedTables: extractedTables)
+        let metadata = try metadataMarkdown(from: presentation, entries: entries, outline: outline, extractedTables: extractedTables)
         // Retain the base export's assets and all other outline fields while
         // reusing the single precomputed outline and writing Markdown once.
         let markdown = outline.markdown(title: name, tableOverrides: metadata.tableOverrides) + metadata.text
@@ -95,19 +96,19 @@ public enum DeckExporter {
                                            markdown: markdown)
         return Outcome(directory: summary.directory,
                        markdownFile: summary.markdownFile,
-                       slideCount: presentation.slides.count,
+                       slideCount: entries.count,
                        assetsWritten: summary.assetsWritten,
                        chartsWritten: summary.chartsWritten,
                        warnings: summary.warnings + metadata.warnings)
     }
 
-    private static func extractTables(from deck: Presentation) throws -> [Int: TableTextExtractor.Result] {
+    private static func extractTables(from entries: some Collection<Result<Slide, Error>>) throws -> [Int: TableTextExtractor.Result] {
         var semanticCells = TableTextExtractor.maximumTotalCells
         var lexicalCells = TableTextExtractor.maximumTotalCells
         var extracted: [Int: TableTextExtractor.Result] = [:]
-        for index in 0..<deck.slides.count {
+        for (index, entry) in entries.enumerated() {
             try Task.checkCancellation()
-            guard let slide = try? deck.slides.slide(at: index) else { continue }
+            guard let slide = try? entry.get() else { continue }
             for shape in DeckDetailExtractor.flatten(slide.shapes.all) {
                 guard let table = (shape as? TableFrame)?.table else { continue }
                 let rows = table.rowCount, columns = table.columnCount
@@ -125,6 +126,7 @@ public enum DeckExporter {
     }
 
     private static func metadataMarkdown(from deck: Presentation,
+                                         entries: some Collection<Result<Slide, Error>>,
                                          outline: Rostrum.DeckOutline,
                                          extractedTables: [Int: TableTextExtractor.Result]) throws
         -> (text: String, warnings: [String], tableOverrides: [Int: [OutlineTable]]) {
@@ -145,9 +147,9 @@ public enum DeckExporter {
                 }
             }
         }
-        for index in 0..<deck.slides.count {
+        for (index, entry) in entries.enumerated() {
             try Task.checkCancellation()
-            guard let slide = try? deck.slides.slide(at: index) else { continue }
+            guard let slide = try? entry.get() else { continue }
             if let extraction = extractedTables[index] {
                 warnings += extraction.warnings.map { "slide \(index + 1): " + $0 }
                 // Keys use the outline's one-based slide numbers. Empty overrides
