@@ -115,6 +115,10 @@ import Rostrum
         let draft = try DocumentLabRecipes.make(.charts, options: .init(sampleSize: 3))
         let reopened = try Presentation(data: draft.deck.serializedData())
         #expect(reopened.charts.count == 13)
+        let area = try reopened.charts[4].part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")
+        let category = try #require(area?.firstChild(named: "c:catAx"))
+        #expect(category.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] == "maxMin")
+        #expect(reopened.charts[4].categories == ["Sample 1", "Sample 2", "Sample 3"])
         #expect(Set(reopened.charts.flatMap(\.plotTypes)) == Set(["barChart", "lineChart", "areaChart", "pieChart", "doughnutChart", "radarChart", "scatterChart", "bubbleChart"]))
         let combo = reopened.charts[11]
         let xml = try combo.part.dom().serialized()

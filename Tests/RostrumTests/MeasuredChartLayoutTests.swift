@@ -168,6 +168,65 @@ import Testing
         #expect(try deck.renderSVG(slideAt: 0) == hidden)
     }
 
+    @Test(arguments: [false, true])
+    func reversedCategoriesMoveBarsAndLabelsWithoutReorderingData(horizontal: Bool) throws {
+        let deck = try make(categories: ["East", "North", "West"],
+            series: [.init(name: "Growth", values: [12, 30, 19])],
+            options: .init(dataLabels: .init(showValue: true), valueAxis: .init(min: 0, max: 40)))
+        let chart = try #require(deck.charts.first)
+        let axis = try #require(descendants(chart.part.dom(), "c:catAx").first)
+        chart.plots.first?.firstChild(named: "c:barDir")?[attribute: "val"] = horizontal ? "bar" : "col"
+        let normal = try groups(deck, role: "category").map { try bounds($0) }
+        axis.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] = "maxMin"
+        chart.part.markDirty()
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        try reopened.fonts.register(TestFont.standard(familyName: "Measured"))
+        let labels = try groups(reopened, role: "category")
+        let values = try groups(reopened, role: "data-label")
+        let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+        let bars = descendants(svg, "rect").filter { $0[attribute: "fill"] != "#FFFFFF" }
+        try #require(normal.count == 3 && bars.count == 3)
+        try #require(labels.map(\.textContent) == ["East", "North", "West"])
+        try #require(values.map(\.textContent) == ["12", "30", "19"])
+        func center(_ rect: ChartTextRect) -> Double {
+            horizontal ? rect.y + rect.height / 2 : rect.x + rect.width / 2
+        }
+        for i in 0..<3 {
+            let origin = try #require(Double(bars[i][attribute: horizontal ? "y" : "x"] ?? ""))
+            let size = try #require(Double(bars[i][attribute: horizontal ? "height" : "width"] ?? ""))
+            let midpoint = origin + size / 2
+            #expect(abs(center(normal[2 - i]) - midpoint) <= 2)
+            #expect(try abs(center(bounds(labels[i])) - midpoint) <= 2)
+            #expect(try abs(center(bounds(values[i])) - midpoint) <= 2)
+        }
+        #expect(reopened.charts.first?.categories == ["East", "North", "West"])
+        #expect(try reopened.serializedData() == bytes)
+    }
+
+    @Test(arguments: [ChartKind.line, .area])
+    func reversedDateSlotsKeepTheGapAndSourcePointLabels(_ kind: ChartKind) throws {
+        let deck = try make(kind, categories: ["A", "B", "C", "D"],
+            series: [.init(name: "Input", values: [10, nil, 30, 20])],
+            options: .init(dataLabels: .init(showValue: true), valueAxis: .init(min: 0, max: 40)))
+        let chart = try #require(deck.charts.first)
+        let axis = try #require(descendants(chart.part.dom(), "c:catAx").first)
+        axis.name = "c:dateAx"
+        axis.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] = "maxMin"
+        let svg = try XML.parse(Data(deck.renderSVG(slideAt: 0).utf8))
+        let run = try #require(descendants(svg, "polyline").first?[attribute: "points"])
+        let xs = run.split(separator: " ").compactMap { $0.split(separator: ",").first.flatMap { Double($0) } }
+        try #require(xs.count == 2)
+        let categories = try groups(deck, role: "category")
+        try #require(categories.map(\.textContent) == ["A", "B", "C", "D"])
+        #expect(xs[0] > xs[1])
+        for i in 0..<2 {
+            let label = try bounds(categories[i + 2])
+            #expect(abs(label.x + label.width / 2 - xs[i]) <= 2)
+        }
+        #expect(try groups(deck, role: "data-label").map(\.textContent) == ["10", "30", "20"])
+    }
+
     @Test func lineLabelsKeepGapsAndPerPointOverridesAndStayOutsideTheClip() throws {
         let deck = try make(.line, categories: ["First", "Gap", "Third", "Last"],
             series: [.init(name: "S", values: [10, nil, 30, 20])], options: .init(
@@ -482,6 +541,16 @@ import Testing
         #expect(try groups(comboDeck, role: "axis-title").count == 3)
         #expect(try groups(comboDeck, role: "category").map(\.textContent) == ["Q1", "Q2", "Q3"])
         try assertContained(comboDeck)
+        let chart = try #require(comboDeck.charts.first)
+        let axes = try descendants(chart.part.dom(), "c:catAx")
+        try #require(axes.count == 2)
+        axes[1].firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] = "maxMin"
+        let reversed = try XML.parse(Data(comboDeck.renderSVG(slideAt: 0).utf8))
+        let line = try #require(descendants(reversed, "polyline").first?[attribute: "points"])
+        let xs = line.split(separator: " ").compactMap { $0.split(separator: ",").first.flatMap { Double($0) } }
+        try #require(xs.count == 3)
+        #expect(xs[0] > xs[2])
+        #expect(descendants(reversed, "rect").map { $0.serialized() } == descendants(comboDOM, "rect").map { $0.serialized() })
     }
 }
 
