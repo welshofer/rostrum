@@ -1953,43 +1953,74 @@ struct SVGRenderer {
         }
     }
 
-    /// Render `c:trendline` (linear OLS regression) and `c:errBars` whiskers for a series.
+    private func renderErrorBars(_ errBars: XML.Element, points: [(x: Double, y: Double, val: Double)],
+                                 scale: ValueScale, area: ChartTextRect, horizontal: Bool) -> String {
+        let ln = errBars.firstChild(named: "c:spPr")?.firstChild(named: "a:ln")
+        if ln?.firstChild(named: "a:noFill") != nil { return "" }
+        let side = errBars.firstChild(named: "c:errBarType")?[attribute: "val"] ?? "both"
+        let mode = errBars.firstChild(named: "c:errValType")?[attribute: "val"] ?? "fixedVal"
+        guard ["both", "plus", "minus"].contains(side), mode == "fixedVal" || mode == "percentage",
+              let amount = errBars.firstChild(named: "c:val")?[attribute: "val"].flatMap(Double.init),
+              amount.isFinite, amount >= 0 else {
+            diagnostics.record(.chartApproximation, .omission,
+                "Chart preview omits error bars with an unsupported type or invalid magnitude.")
+            return ""
+        }
+        let stroke = colorHex(in: ln?.firstChild(named: "a:solidFill")) ?? "#595959"
+        let width = max(6350, ln?.coordinate("w") ?? 12700)
+        let capHalf = Double(3 * emuPerPoint)
+        let capped = !Self.chartFlag(errBars.firstChild(named: "c:noEndCap"))
+        let minus = side != "plus", plus = side != "minus"
+        var svg = ""
+        for pt in points {
+            let delta = mode == "percentage" ? abs(pt.val) * (amount / 100) : amount
+            guard delta > 0 else { continue }
+            let lower = minus ? pt.val - delta : pt.val
+            let upper = plus ? pt.val + delta : pt.val
+            // Overflow of a finite magnitude can only extend past the corresponding edge.
+            let lo = lower.isFinite ? max(0, min(1, scale.fraction(lower))) : 0
+            let hi = upper.isFinite ? max(0, min(1, scale.fraction(upper))) : 1
+            guard hi > lo else { continue }
+            if horizontal {
+                let xLo = area.x + area.width * lo
+                let xHi = area.x + area.width * hi
+                svg += "<line data-rostrum-chart-role=\"error-bar\" x1=\"\(coord(xLo))\" y1=\"\(coord(pt.y))\" x2=\"\(coord(xHi))\" y2=\"\(coord(pt.y))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
+                if capped && minus {
+                    svg += "<line x1=\"\(coord(xLo))\" y1=\"\(coord(pt.y - capHalf))\" x2=\"\(coord(xLo))\" y2=\"\(coord(pt.y + capHalf))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
+                }
+                if capped && plus {
+                    svg += "<line x1=\"\(coord(xHi))\" y1=\"\(coord(pt.y - capHalf))\" x2=\"\(coord(xHi))\" y2=\"\(coord(pt.y + capHalf))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
+                }
+            } else {
+                let yHi = area.y + area.height * (1 - hi)
+                let yLo = area.y + area.height * (1 - lo)
+                svg += "<line data-rostrum-chart-role=\"error-bar\" x1=\"\(coord(pt.x))\" y1=\"\(coord(yHi))\" x2=\"\(coord(pt.x))\" y2=\"\(coord(yLo))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
+                if capped && plus {
+                    svg += "<line x1=\"\(coord(pt.x - capHalf))\" y1=\"\(coord(yHi))\" x2=\"\(coord(pt.x + capHalf))\" y2=\"\(coord(yHi))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
+                }
+                if capped && minus {
+                    svg += "<line x1=\"\(coord(pt.x - capHalf))\" y1=\"\(coord(yLo))\" x2=\"\(coord(pt.x + capHalf))\" y2=\"\(coord(yLo))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
+                }
+            }
+        }
+        return svg
+    }
+
     private func renderSeriesOverlays(_ seriesElement: XML.Element, points: [(x: Double, y: Double, val: Double)],
                                       scale: ValueScale, area: ChartTextRect, horizontal: Bool,
                                       defaultColor: String) -> String {
         var svg = ""
-        if let errBars = seriesElement.firstChild(named: "c:errBars"), !points.isEmpty {
-            let errValType = errBars.firstChild(named: "c:errValType")?[attribute: "val"] ?? "fixedVal"
-            let rawVal = errBars.firstChild(named: "c:val")?[attribute: "val"].flatMap(Double.init) ?? 5.0
-            let ln = errBars.firstChild(named: "c:spPr")?.firstChild(named: "a:ln")
-            let stroke = colorHex(in: ln?.firstChild(named: "a:solidFill")) ?? "#595959"
-            let width = max(6350, ln?.coordinate("w") ?? 12700)
-            let capHalf = Double(3 * emuPerPoint)
-            let noEndCap = Self.chartFlag(errBars.firstChild(named: "c:noEndCap"))
-            for pt in points {
-                let delta: Double
-                switch errValType {
-                case "percentage": delta = abs(pt.val) * (rawVal / 100.0)
-                default: delta = abs(rawVal)
+        if !points.isEmpty {
+            var found = false
+            let axis = horizontal ? "x" : "y"
+            for case let .element(bars) in seriesElement.children where bars.name == "c:errBars" {
+                guard !found, (bars.firstChild(named: "c:errDir")?[attribute: "val"] ?? axis) == axis else {
+                    diagnostics.record(.chartApproximation, .omission,
+                        "Chart preview omits duplicate or unsupported error bar directions.")
+                    continue
                 }
-                guard delta > 0, delta.isFinite else { continue }
-                if horizontal {
-                    let xLo = area.x + area.width * max(0, min(1, scale.fraction(pt.val - delta)))
-                    let xHi = area.x + area.width * max(0, min(1, scale.fraction(pt.val + delta)))
-                    svg += "<line data-rostrum-chart-role=\"error-bar\" x1=\"\(coord(xLo))\" y1=\"\(coord(pt.y))\" x2=\"\(coord(xHi))\" y2=\"\(coord(pt.y))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
-                    if !noEndCap {
-                        svg += "<line x1=\"\(coord(xLo))\" y1=\"\(coord(pt.y - capHalf))\" x2=\"\(coord(xLo))\" y2=\"\(coord(pt.y + capHalf))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
-                        svg += "<line x1=\"\(coord(xHi))\" y1=\"\(coord(pt.y - capHalf))\" x2=\"\(coord(xHi))\" y2=\"\(coord(pt.y + capHalf))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
-                    }
-                } else {
-                    let yHi = area.y + area.height * (1 - max(0, min(1, scale.fraction(pt.val + delta))))
-                    let yLo = area.y + area.height * (1 - max(0, min(1, scale.fraction(pt.val - delta))))
-                    svg += "<line data-rostrum-chart-role=\"error-bar\" x1=\"\(coord(pt.x))\" y1=\"\(coord(yHi))\" x2=\"\(coord(pt.x))\" y2=\"\(coord(yLo))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
-                    if !noEndCap {
-                        svg += "<line x1=\"\(coord(pt.x - capHalf))\" y1=\"\(coord(yHi))\" x2=\"\(coord(pt.x + capHalf))\" y2=\"\(coord(yHi))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
-                        svg += "<line x1=\"\(coord(pt.x - capHalf))\" y1=\"\(coord(yLo))\" x2=\"\(coord(pt.x + capHalf))\" y2=\"\(coord(yLo))\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"/>"
-                    }
-                }
+                found = true
+                svg += renderErrorBars(bars, points: points, scale: scale, area: area, horizontal: horizontal)
             }
         }
         for trendline in seriesElement.children(named: "c:trendline") where points.count >= 2 {

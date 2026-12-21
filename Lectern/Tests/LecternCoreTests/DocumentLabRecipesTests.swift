@@ -123,6 +123,21 @@ import Rostrum
         #expect(combo.series.count == 2)
         #expect(reopened.charts[9].xySeries.first?.points == [.init(x: 1, y: 1), .init(x: 2, y: 4), .init(x: 3, y: 9)])
         #expect(reopened.charts[10].xySeries.first?.points.last?.size == 15)
+        let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 12).utf8))
+        let errors = svg.children(named: "line").filter { $0[attribute: "data-rostrum-chart-role"] == "error-bar" }
+        try #require(errors.count == 3)
+        for (error, value) in zip(errors, [25, 40, 35]) {
+            let center = try #require(Int(error[attribute: "x1"] ?? ""))
+            let bar = try #require(svg.children(named: "rect").first {
+                guard let x = Int($0[attribute: "x"] ?? ""), let width = Int($0[attribute: "width"] ?? "") else { return false }
+                return abs(x + width / 2 - center) <= 1
+            })
+            let height = try #require(Int(bar[attribute: "height"] ?? ""))
+            let top = try #require(Int(error[attribute: "y1"] ?? ""))
+            let bottom = try #require(Int(error[attribute: "y2"] ?? ""))
+            #expect(error[attribute: "y1"] == bar[attribute: "y"])
+            #expect(abs(bottom - top - 3 * height / value) <= 2)
+        }
     }
 
     @Test func hiddenLegendKeysDoNotRemoveExportedData() throws {

@@ -16,6 +16,14 @@ default to true when present without `val`. This is distinct from omitting
 the element, which keeps the existing chart or inherited setting. This rule
 does not apply to arbitrary extension elements.
 
+Classic Cartesian previews draw fixed and percentage error bars along the
+value axis, including plus-only, minus-only and capless forms. A percentage
+uses the absolute observation, including for negative values. Unsupported
+directions, custom ranges, statistical modes and missing magnitudes are
+reported rather than replaced with a guessed five-unit error. These marks
+do not expand the preview's axis range. Native chart and workbook data remain
+available in the saved file.
+
 Numeric formats are compiled once per axis or label style. Supported formats
 include decimal digits, optional fractional digits, grouping, positive/negative/
 zero sections, quoted or escaped prefix/suffix text, and comma scaling. A bare
