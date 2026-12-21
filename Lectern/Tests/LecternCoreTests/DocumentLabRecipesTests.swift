@@ -122,6 +122,13 @@ import Rostrum
         #expect(xml.contains("Secondary units"))
         #expect(combo.series.count == 2)
         #expect(reopened.charts[9].xySeries.first?.points == [.init(x: 1, y: 1), .init(x: 2, y: 4), .init(x: 3, y: 9)])
+        let scatter = try XML.parse(Data(reopened.renderSVG(slideAt: 9).utf8))
+        let trends = scatter.children(named: "svg").flatMap { $0.children(named: "line") }
+            .filter { $0[attribute: "data-rostrum-chart-role"] == "trendline" }
+        let trend = try #require(trends.first)
+        #expect(trends.count == 1)
+        #expect(trend[attribute: "x1"] != trend[attribute: "x2"])
+        #expect(trend[attribute: "y1"] != trend[attribute: "y2"])
         #expect(reopened.charts[10].xySeries.first?.points.last?.size == 15)
         let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 12).utf8))
         let errors = svg.children(named: "line").filter { $0[attribute: "data-rostrum-chart-role"] == "error-bar" }

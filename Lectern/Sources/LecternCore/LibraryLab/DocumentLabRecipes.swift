@@ -13,6 +13,7 @@ enum DocumentLabRecipes {
               limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks.",
                             "The line and pie examples hide the first legend key, not its data. Custom legend formatting is not reproduced.",
                             "The measured bars have minus-only error bars. Custom and statistical error amounts are omitted from previews.",
+                            "Scatter includes a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
                             "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
@@ -156,6 +157,18 @@ enum DocumentLabRecipes {
         chart.part.markDirty()
     }
 
+    private static func insertOverlay(_ overlay: XML.Element, on slide: Slide, plot: String, before name: String) throws {
+        let chart = try firstChart(slide)
+        let area = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")
+        guard let series = area?.firstChild(named: plot)?.firstChild(named: "c:ser"),
+              let position = series.children.firstIndex(where: {
+                  if case .element(let node) = $0 { return node.name == name }
+                  return false
+              }) else { throw RostrumError.packageInvalid("Missing \(name) in gallery \(plot)") }
+        series.children.insert(.element(overlay), at: position)
+        chart.part.markDirty()
+    }
+
     private static func charts(_ options: LibraryLabOptions) throws -> LibraryLabDraft {
         let deck = try LibraryLabSupport.deck(title: "Native chart gallery")
         let data = categoryData(options)
@@ -199,6 +212,10 @@ enum DocumentLabRecipes {
         try LibraryLabSupport.text("Scatter · \(options.text)", on: xy)
         let points = (1...count(options)).map { (x: Double($0), y: Double($0 * $0)) }
         try xy.shapes.addScatterChart(.init(name: options.text, points: points), frame: LibraryLabSupport.frame(), colors: palette, options: styles)
+        let trend = XML.Element("c:trendline", children: [
+            .element(XML.Element("c:trendlineType", attributes: [("val", "linear")]))
+        ])
+        try insertOverlay(trend, on: xy, plot: "c:scatterChart", before: "c:xVal")
         let bubbles = try deck.slides.add()
         try LibraryLabSupport.text("Bubble · \(options.text)", on: bubbles)
         let bubblePoints = points.map { BubbleChartData.Point(x: $0.x, y: $0.y, size: $0.x * 5) }
@@ -218,21 +235,13 @@ enum DocumentLabRecipes {
                 dataLabels: .init(showValue: true, numberFormat: "0\"M\"", position: "outEnd"),
                 valueAxis: .init(numberFormat: "0\"M\"", title: "Expenditure"), categoryAxisTitle: "Funding categories",
                 text: .init(font: "Arial", color: color(options), sizePt: 14)))
-        let sample = try firstChart(measured)
-        let area = try sample.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")
-        guard let series = area?.firstChild(named: "c:barChart")?.firstChild(named: "c:ser"),
-              let position = series.children.firstIndex(where: {
-                  if case .element(let node) = $0 { return node.name == "c:cat" }
-                  return false
-              }) else { throw RostrumError.packageInvalid("Missing measured chart categories") }
         let errors = XML.Element("c:errBars", children: [
             .element(XML.Element("c:errDir", attributes: [("val", "y")])),
             .element(XML.Element("c:errBarType", attributes: [("val", "minus")])),
             .element(XML.Element("c:errValType", attributes: [("val", "fixedVal")])),
             .element(XML.Element("c:val", attributes: [("val", "3")]))
         ])
-        series.children.insert(.element(errors), at: position)
-        sample.part.markDirty()
+        try insertOverlay(errors, on: measured, plot: "c:barChart", before: "c:cat")
         return LibraryLabDraft(deck: deck, verify: { reopened in
             let all = reopened.charts
             var checks = [LibraryLabCheck("Complete chart gallery", all.count == kinds.count + 4, "Nine category kinds, scatter, bubble, combo, and measured long categories.")]
@@ -306,6 +315,12 @@ enum DocumentLabRecipes {
                 }
             }
             let scatter = try firstChart(reopened.slides[kinds.count])
+            let scatterPlot = try scatter.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?.firstChild(named: "c:scatterChart")
+            let trendType = scatterPlot?.firstChild(named: "c:ser")?.firstChild(named: "c:trendline")?.firstChild(named: "c:trendlineType")
+            let scatterSVG = try reopened.renderSVG(slideAt: kinds.count)
+            checks.append(.init("Linear trendline survives", trendType?[attribute: "val"] == "linear" &&
+                scatterSVG.contains("data-rostrum-chart-role=\"trendline\""),
+                "The saved scatter series retains a native linear trendline and its preview stroke."))
             let bubble = try firstChart(reopened.slides[kinds.count + 1])
             checks.append(.init("XY points read back", scatter.xySeries.first?.points == points.map { Chart.XYPoint(x: $0.x, y: $0.y) } && bubble.xySeries.first?.points == bubblePoints.map { Chart.XYPoint(x: $0.x, y: $0.y, size: $0.size) }, "Scatter coordinates and bubble sizes survive."))
             let last = try firstChart(reopened.slides[kinds.count + 2])

@@ -24,6 +24,12 @@ reported rather than replaced with a guessed five-unit error. These marks
 do not expand the preview's axis range. Native chart and workbook data remain
 available in the saved file.
 
+Linear trendlines use the observed category or scatter X range, regardless of
+source order, and are clipped to the plot. Horizontal bars use category position,
+not bar length, as the independent coordinate. Nonlinear and fixed-intercept
+fits are omitted with a finding rather than replaced with an unrelated straight
+line. Forecast extensions, equations and trendline labels are not drawn.
+
 Numeric formats are compiled once per axis or label style. Supported formats
 include decimal digits, optional fractional digits, grouping, positive/negative/
 zero sections, quoted or escaped prefix/suffix text, and comma scaling. A bare
