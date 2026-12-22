@@ -204,6 +204,38 @@ import Testing
         #expect(try reopened.serializedData() == bytes)
     }
 
+    @Test(arguments: [false, true])
+    func reversedValuesMoveTicksAndOutsideLabelsWithSignedBarEnds(horizontal: Bool) throws {
+        let deck = try make(series: [.init(name: "Change", values: [20, -10])],
+            options: .init(dataLabels: .init(showValue: true, position: "outEnd"),
+                           valueAxis: .init(min: -20, max: 30, majorUnit: 10)))
+        let chart = try #require(deck.charts.first)
+        chart.plots.first?.firstChild(named: "c:barDir")?[attribute: "val"] = horizontal ? "bar" : "col"
+        let axis = try #require(descendants(chart.part.dom(), "c:valAx").first)
+        axis.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] = "maxMin"
+        chart.part.markDirty()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        try reopened.fonts.register(TestFont.standard(familyName: "Measured"))
+        let ticks = try groups(reopened, role: "value-axis")
+        let labels = try groups(reopened, role: "data-label")
+        let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 0).utf8))
+        let bars = descendants(svg, "rect").filter { $0[attribute: "fill"] != "#FFFFFF" }
+        try #require(labels.map(\.textContent) == ["20", "-10"] && bars.count == 2)
+        for i in 0..<2 {
+            let start = try #require(Double(bars[i][attribute: horizontal ? "x" : "y"] ?? ""))
+            let size = try #require(Double(bars[i][attribute: horizontal ? "width" : "height"] ?? ""))
+            let tick = try bounds(#require(ticks.first { $0.textContent == labels[i].textContent }))
+            let label = try bounds(labels[i])
+            let before = horizontal == (i == 0)
+            let center = horizontal ? tick.x + tick.width / 2 : tick.y + tick.height / 2
+            #expect(abs(center - (before ? start : start + size)) <= 2)
+            #expect(before ? (horizontal ? label.right : label.bottom) < start
+                           : (horizontal ? label.x : label.y) > start + size)
+        }
+        #expect(try reopened.serializedData() == saved)
+    }
+
     @Test(arguments: [ChartKind.line, .area])
     func reversedDateSlotsKeepTheGapAndSourcePointLabels(_ kind: ChartKind) throws {
         let deck = try make(kind, categories: ["A", "B", "C", "D"],
