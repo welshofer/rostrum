@@ -179,6 +179,27 @@ import Testing
         #expect(lastGraphicFrameIndex < extLstIndex)
     }
 
+    @Test func chartInsertionDoesNotRetypeOrCollideWithForeignParts() throws {
+        let deck = try Presentation()
+        let existing = PackURI("/ppt/charts/CHART1.XML")
+        let foreign = PackURI("/ppt/embeddings/MICROSOFT_EXCEL_SHEET2.XLSX")
+        deck.package.addPart(uri: existing, contentType: "application/xml", blob: Data("<old/>".utf8))
+        deck.package.contentTypes.setDefault(extension: "xlsx", contentType: "application/octet-stream")
+        deck.package.addPart(uri: foreign, contentType: "application/octet-stream", blob: Data([17]))
+        deck.package.contentTypes.removeOverride(partName: foreign)
+        let frame = Rect(x: .zero, y: .zero, width: .inches(4), height: .inches(3))
+        try deck.slides[0].shapes.addChart(.line, data: sample, frame: frame)
+        try deck.slides[0].shapes.addExtendedChart(.funnel, data: sample, frame: frame)
+        let reopened = try Presentation(data: deck.serializedData())
+        #expect(try reopened.package.part(at: existing).blob == Data("<old/>".utf8))
+        #expect(try reopened.package.part(at: foreign).contentType == "application/octet-stream")
+        let classic = try #require(reopened.charts.first?.workbookPart)
+        let modern = try #require(reopened.extendedCharts.first?.workbookPart)
+        #expect(classic.uri.value == "/ppt/embeddings/Microsoft_Excel_Sheet3.xlsx")
+        #expect(classic.uri != modern.uri)
+        #expect(classic.contentType == ContentType.xlsx && modern.contentType == ContentType.xlsx)
+    }
+
     @Test func failedChartInsertionLeavesNoOrphanPartsOrRelationships() throws {
         let deck = try Presentation()
         let corruptPart = deck.package.addPart(

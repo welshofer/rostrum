@@ -277,6 +277,7 @@ public final class OPCPackage {
     /// `PackURI.relsURI` does not derive. Same reason as `directoryEntries`:
     /// read, not modelled, and previously not written back.
     private(set) var orphanRelationshipStreams: [CarriedEntry] = []
+    private lazy var orphanRelationshipNames = Set(orphanRelationshipStreams.map { Self.asciiLowercased($0.name) })
 
     /// Entries with no declared content type.
     ///
@@ -387,6 +388,13 @@ public final class OPCPackage {
             return true
         }
         return false
+    }
+
+    /// Generated names must leave room for both the part and its sidecar.
+    /// Serialization reserves the sidecar even when the new part has no links.
+    func isPartNameReserved(_ uri: PackURI) -> Bool {
+        hasEntryCaseInsensitive(uri) ||
+            (!orphanRelationshipStreams.isEmpty && orphanRelationshipNames.contains(Self.asciiLowercased(uri.relsURI.memberName)))
     }
 
     // Indexed by size plus CRC, with exact-byte verification for collisions.
@@ -849,6 +857,7 @@ public final class OPCPackage {
             removePart(at: uri)
         }
         orphanRelationshipStreams.removeAll()
+        orphanRelationshipNames = []
         untypedEntries.removeAll()
         untypedLowerSet = nil
         nextSlideNumberHint = 1

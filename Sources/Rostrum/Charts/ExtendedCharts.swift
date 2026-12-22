@@ -748,19 +748,12 @@ extension ShapeCollection {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
 
-        let orphanStreams = Set(package.orphanRelationshipStreams.map { OPCPackage.asciiLowercased($0.name) })
-        func occupied(_ uri: PackURI) -> Bool {
-            package.hasEntryCaseInsensitive(uri) || orphanStreams.contains(OPCPackage.asciiLowercased(uri.relsURI.memberName))
-        }
         var n = 1
-        while occupied(PackURI("/ppt/charts/chartEx\(n).xml")) { n += 1 }
+        while package.isPartNameReserved(PackURI("/ppt/charts/chartEx\(n).xml")) { n += 1 }
         let chartURI = PackURI("/ppt/charts/chartEx\(n).xml")
-        var wbIndex = n
-        while occupied(PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")) { wbIndex += 1 }
-        let workbookURI = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")
         var styleIndex = n
-        while occupied(PackURI("/ppt/charts/style\(styleIndex).xml")) ||
-              occupied(PackURI("/ppt/charts/colors\(styleIndex).xml")) { styleIndex += 1 }
+        while package.isPartNameReserved(PackURI("/ppt/charts/style\(styleIndex).xml")) ||
+              package.isPartNameReserved(PackURI("/ppt/charts/colors\(styleIndex).xml")) { styleIndex += 1 }
         let styleURI = PackURI("/ppt/charts/style\(styleIndex).xml")
         let colorsURI = PackURI("/ppt/charts/colors\(styleIndex).xml")
 
@@ -774,12 +767,7 @@ extension ShapeCollection {
 
         let chartPart = package.addPart(
             uri: chartURI, contentType: ContentType.extendedChart, blob: chartBytes)
-        package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
-        package.addPart(uri: workbookURI, contentType: ContentType.xlsx, blob: workbookBytes)
-        package.contentTypes.removeOverride(partName: workbookURI)
-        chartPart.rels.add(
-            type: RelType.package,
-            target: chartURI.relativeReference(to: workbookURI))
+        ChartWorkbook.attach(workbookBytes, to: chartPart, in: package, startingAt: n)
         package.addPart(uri: styleURI, contentType: "application/vnd.ms-office.chartstyle+xml", blob: ExtendedChartStyle.style)
         package.addPart(uri: colorsURI, contentType: "application/vnd.ms-office.chartcolorstyle+xml", blob: ExtendedChartStyle.colors)
         chartPart.rels.add(type: ExtendedChartStyle.styleRel, target: chartURI.relativeReference(to: styleURI))

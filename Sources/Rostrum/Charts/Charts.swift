@@ -11,6 +11,28 @@ extension RelType {
     public static let package = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package"
 }
 
+extension ChartWorkbook {
+    /// Install the workbook first: both chart formats refer to it as rId1.
+    static func attach(_ bytes: Data, to chart: Part, in package: OPCPackage, startingAt number: Int) {
+        var index = number
+        var uri = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(index).xlsx")
+        while package.isPartNameReserved(uri) {
+            index += 1
+            uri = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(index).xlsx")
+        }
+        package.addPart(uri: uri, contentType: ContentType.xlsx, blob: bytes)
+        // A new default must not reclassify existing, undeclared ZIP members.
+        if package.contentTypes.defaults["xlsx"] == nil,
+           !package.untypedEntries.contains(where: { OPCPackage.asciiLowercased($0.name).hasSuffix(".xlsx") }) {
+            package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
+        }
+        if package.contentTypes.defaults["xlsx"] == ContentType.xlsx {
+            package.contentTypes.removeOverride(partName: uri)
+        }
+        chart.rels.add(type: RelType.package, target: chart.uri.relativeReference(to: uri))
+    }
+}
+
 extension ShapeCollection {
     /// Add a native chart. `colors` (optional) styles series — for pie/doughnut,
     /// the slices — with explicit brand colors; otherwise theme accents apply.
@@ -92,23 +114,12 @@ extension ShapeCollection {
 
         // Package-wide numbering for chart and workbook parts.
         var n = 1
-        while package.parts[PackURI("/ppt/charts/chart\(n).xml")] != nil { n += 1 }
+        while package.isPartNameReserved(PackURI("/ppt/charts/chart\(n).xml")) { n += 1 }
         let chartURI = PackURI("/ppt/charts/chart\(n).xml")
-        var wbIndex = n
-        while package.parts[PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")] != nil { wbIndex += 1 }
-        let workbookURI = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")
 
         let chartPart = package.addPart(
             uri: chartURI, contentType: ContentType.chart, blob: chart)
-
-        // The workbook rides on an xlsx extension Default, and its rId1 is
-        // what c:externalData references (chart-part rel scope).
-        package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
-        package.addPart(uri: workbookURI, contentType: ContentType.xlsx, blob: workbook)
-        package.contentTypes.removeOverride(partName: workbookURI)
-        chartPart.rels.add(
-            type: RelType.package,
-            target: chartURI.relativeReference(to: workbookURI))
+        ChartWorkbook.attach(workbook, to: chartPart, in: package, startingAt: n)
 
         // Slide-scope relationship for the graphicFrame's c:chart reference.
         let rId = part.rels.add(

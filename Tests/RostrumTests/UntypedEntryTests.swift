@@ -26,6 +26,36 @@ import Testing
         return try zip.finalize()
     }
 
+    @Test func chartAndDiagramBundlesPreserveCarriedEntriesAndTheirNames() throws {
+        let workbook = "ppt/embeddings/Microsoft_Excel_Sheet1.xlsx"
+        let original = try ZipReader(data: deckWithTrash(workbook))
+        var zip = ZipWriter()
+        for name in original.entryNames { zip.addFile(name: name, data: try original.data(forEntry: name)) }
+        let streams = ["ppt/charts/_rels/CHART1.XML.RELS", "ppt/diagrams/_rels/data1.xml.rels",
+                       "ppt/diagrams/_rels/drawing3.xml.rels"]
+        let payload = Relationships().serialized()
+        for name in streams { zip.addFile(name: name, data: payload) }
+        let deck = try Presentation(data: zip.finalize())
+        let slide = try deck.slides[0]
+        let frame = Rect(x: .zero, y: .zero, width: .inches(5), height: .inches(3))
+        let data = ChartData(categories: ["A", "B"], values: [9, 2])
+        try slide.shapes.addChart(.line, data: data, frame: frame)
+        try slide.shapes.addExtendedChart(.waterfall, data: data, frame: frame)
+        try slide.shapes.addSmartArt(items: ["First"], frame: frame)
+        try slide.shapes.addSmartArt(nodes: [.init("Second")], frame: frame)
+        let bytes = try deck.serializedData()
+        let saved = try ZipReader(data: bytes)
+        for name in streams { #expect(try saved.data(forEntry: name) == payload) }
+        #expect(try saved.data(forEntry: workbook) == original.data(forEntry: workbook))
+        let reopened = try Presentation(data: bytes)
+        #expect(reopened.package.untypedEntries.contains { $0.name == workbook })
+        #expect(reopened.charts.first?.part.uri.value == "/ppt/charts/chart2.xml")
+        #expect(reopened.charts.first?.workbookPart?.contentType == ContentType.xlsx)
+        #expect(reopened.extendedCharts.first?.workbookPart?.contentType == ContentType.xlsx)
+        #expect(try reopened.slides[0].smartArtTexts == [["First"], ["Second"]])
+        #expect(try reopened.serializedData() == bytes)
+    }
+
     @Test func aPartWithNoContentTypeDoesNotSinkThePackage() throws {
         let package = try OPCPackage.read(data: try deckWithTrash())
 
