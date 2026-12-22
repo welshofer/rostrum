@@ -158,6 +158,31 @@ import Testing
         })
     }
 
+    @Test func chartLabelBudgetSkipsGapsAndDeletedLabelsWithoutDroppingLaterSeries() throws {
+        let deck = try Presentation()
+        let values = (0..<256).map { Double($0 + 1) }
+        let series = [ChartData.Series(name: "A", values: values), .init(name: "B", values: values),
+                      .init(name: "C", values: [nil, 9] + Array(repeating: nil, count: 254)),
+                      .init(name: "D", values: values)]
+        try deck.slides[0].shapes.addChart(.line,
+            data: .init(categories: values.indices.map { String($0) }, series: series),
+            frame: .init(x: .zero, y: .zero, width: .inches(8), height: .inches(4)),
+            options: .init(dataLabels: .init(showValue: true)))
+        let chart = try #require(deck.charts.first)
+        let nodes = chart.seriesElements
+        try #require(nodes.count == 4)
+        let hidden = try XML.parse(Data("<c:dLbls><c:dLbl><c:idx val=\"1\"/><c:delete/></c:dLbl></c:dLbls>".utf8))
+        nodes[2].insertChild(hidden, beforeAnyOf: ["c:cat"])
+        nodes[3].insertChild(try XML.parse(Data("<c:dLbls><c:delete/></c:dLbls>".utf8)), beforeAnyOf: ["c:cat"])
+        let exact = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(!exact.problems.fidelityIssues.contains { $0.message.contains("512-label") })
+        nodes[2].removeChild(hidden)
+        let overflow = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(overflow.problems.fidelityIssues.filter { $0.message.contains("512-label") }.count == 1)
+        #expect(overflow.svg == exact.svg)
+        #expect(try descendants(XML.parse(Data(overflow.svg.utf8)), "polyline").count == 3)
+    }
+
     @Test func omittedSparseOutlierDoesNotFlattenVisibleBarsOrTruncateReads() throws {
         let (deck, _) = try make()
         let chart = try #require(deck.charts.first)

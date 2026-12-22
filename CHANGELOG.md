@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Stop formatting chart data labels at the first overflow beyond the
+  512-label preview limit without dropping later plots.
 - Respect reversed numeric axes, category and date-axis slots in classic previews
   without changing source point order, styles or exported data.
 - `Sections.membershipSnapshot()` captures section IDs, names and original slide

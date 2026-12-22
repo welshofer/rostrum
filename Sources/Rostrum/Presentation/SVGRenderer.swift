@@ -1753,16 +1753,20 @@ struct SVGRenderer {
         var count = 0
         let pie = ["pieChart", "pie3DChart", "doughnutChart", "ofPieChart"].contains(kind)
         let isXY = ["scatterChart", "bubbleChart"].contains(kind)
-        return series.enumerated().map { s, entry in
-            var result: [Int: ChartPreparedLabel] = [:]
-            let positive = entry.values.prefix(512).compactMap { $0 }.filter { $0.isFinite && $0 > 0 }
+        var labels = Array(repeating: [Int: ChartPreparedLabel](), count: series.count)
+        for (s, entry) in series.enumerated() {
+            let standard = specs[s].standard
+            if specs[s].points.isEmpty && (standard.hidden || (standard.customText == nil &&
+                !standard.showSeries && !standard.showCategory && !standard.showValue &&
+                !standard.showBubbleSize && !standard.showPercent)) { continue }
+            let positive = pie ? entry.values.prefix(512).compactMap { $0 }.filter { $0.isFinite && $0 > 0 } : []
             // Normalize before summing so very large finite pie values remain usable.
             let largest = positive.max() ?? 1
             let total = positive.reduce(0) { $0 + $1 / largest }
             let xy = s < xySeries.count ? xySeries[s] : nil
             for index in 0..<min(512, entry.values.count) {
                 guard let value = Self.finite(entry, index), !pie || value > 0 else { continue }
-                let spec = specs[s].points[index] ?? specs[s].standard
+                let spec = specs[s].points[index] ?? standard
                 guard !spec.hidden else { continue }
                 let labelString: String
                 if let customText = spec.customText, !customText.isEmpty {
@@ -1790,16 +1794,21 @@ struct SVGRenderer {
                     guard !fields.isEmpty else { continue }
                     labelString = fields.joined(separator: spec.separator)
                 }
-                guard count < 512 else { chartOmission("data labels above the 512-label preview bound"); continue }
+                // Only a real extra label warrants a finding, not a gap or
+                // deleted label. Later plots still need their empty slots.
+                guard count < 512 else {
+                    chartOmission("data labels above the 512-label preview bound")
+                    return labels
+                }
                 count += 1
                 guard let text = prepareChartText(labelString, style: spec.style,
                     measure: measure, width: bounds.width * 0.35, lines: 3), text.block.height <= bounds.height * 0.35 else {
                     chartOmission("data labels"); continue
                 }
-                result[index] = ChartPreparedLabel(text: text, position: spec.position)
+                labels[s][index] = ChartPreparedLabel(text: text, position: spec.position)
             }
-            return result
         }
+        return labels
     }
 
     private func renderBarLabel(_ label: ChartPreparedLabel?, endAtTopOrRight: Bool, rect: ChartBarRect,
