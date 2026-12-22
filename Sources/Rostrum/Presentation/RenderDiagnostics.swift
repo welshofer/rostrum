@@ -341,7 +341,7 @@ final class RenderDiagnosticCollector {
                 let uri = element[attribute: "uri"] ?? ""
                 if uri.hasSuffix("/chart") { issue(.chartApproximation, .approximation, "Chart layout is approximated; PowerPoint positioning and unsupported formatting may differ.") }
                 else if uri == ExtendedChart.namespace {
-                    if GraphicFrame(element: currentShape, part: owner, package: package).extendedChart.map({ !$0.series.isEmpty }) == true {
+                    if GraphicFrame(element: currentShape, part: owner, package: package).extendedChart?.firstSeriesElement != nil {
                         issue(.chartApproximation, .approximation, "Chart layout is approximated; PowerPoint positioning and unsupported formatting may differ.")
                     } else {
                         issue(.graphicPlaceholder, .omission, "Graphic content is represented by a labeled placeholder.")

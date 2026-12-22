@@ -47,13 +47,15 @@ public final class ExtendedChart {
         plotAreaRegion?.children(named: "cx:series") ?? []
     }
 
+    var firstSeriesElement: XML.Element? { plotAreaRegion?.firstChild(named: "cx:series") }
+
     var dataElements: [XML.Element] {
         root?.firstChild(named: "cx:chartData")?.children(named: "cx:data") ?? []
     }
 
     /// Raw `layoutId` attribute on the first `cx:series` (e.g. `"waterfall"`, `"funnel"`, `"treemap"`).
     public var rawLayoutId: String? {
-        seriesElements.first?[attribute: "layoutId"]
+        firstSeriesElement?[attribute: "layoutId"]
     }
 
     /// Strongly-typed extended chart kind, when `rawLayoutId` is one of the known Office 2016+ kinds.
@@ -92,14 +94,16 @@ public final class ExtendedChart {
 
     /// Subtotal point indices declared on a waterfall chart (`cx:layoutPr/cx:subtotals/cx:idx@val`).
     public var subtotalIndices: [Int] {
-        guard let subtotals = seriesElements.first?
+        guard let subtotals = firstSeriesElement?
             .firstChild(named: "cx:layoutPr")?
             .firstChild(named: "cx:subtotals") else { return [] }
         return subtotals.children(named: "cx:idx").compactMap { $0[attribute: "val"].flatMap(Int.init) }
     }
 
     /// Categories from `cx:chartData/cx:data/cx:strDim`, preferring series-mapped `cx:data` elements.
-    public var categories: [String] {
+    public var categories: [String] { readCategories(limit: .max) }
+
+    func readCategories(limit: Int) -> [String] {
         let dataById = dataByIdMap
         let datas = dataElements
         var candidates: [XML.Element] = []
@@ -116,7 +120,7 @@ public final class ExtendedChart {
         }
         for dataEl in candidates {
             guard let strDim = dataEl.firstChild(named: "cx:strDim") else { continue }
-            let pts = Self.readStringDimension(strDim)
+            let pts = Self.readStringDimension(strDim, limit: limit)
             if !pts.isEmpty { return pts }
         }
         return []
@@ -133,10 +137,12 @@ public final class ExtendedChart {
     }
 
     /// Series values from `cx:series` paired with `cx:chartData/cx:data/cx:numDim`.
-    public var series: [ChartData.Series] {
+    public var series: [ChartData.Series] { readSeries(seriesLimit: .max, pointLimit: .max) }
+
+    func readSeries(seriesLimit: Int, pointLimit: Int) -> [ChartData.Series] {
         let dataById = dataByIdMap
         let datas = dataElements
-        return seriesElements.enumerated().map { index, ser in
+        return seriesElements.prefix(max(0, seriesLimit)).enumerated().map { index, ser in
             let tx = ser.firstChild(named: "cx:tx")
             let name: String
             if let v = tx?.firstChild(named: "cx:txData")?.firstChild(named: "cx:v")?.textContent {
@@ -152,7 +158,7 @@ public final class ExtendedChart {
             let dataEl = dataId.flatMap { dataById[$0] } ?? (index < datas.count ? datas[index] : nil)
             let values: [Double?]
             if let numDim = dataEl?.firstChild(named: "cx:numDim") {
-                values = Self.readNumberDimension(numDim)
+                values = Self.readNumberDimension(numDim, limit: pointLimit)
             } else {
                 values = []
             }
@@ -435,27 +441,36 @@ public final class ExtendedChart {
 
     private static let pointLimit = 100_000
 
-    private static func readStringDimension(_ dim: XML.Element) -> [String] {
+    private static func readStringDimension(_ dim: XML.Element, limit: Int) -> [String] {
         guard let lvl = dim.firstChild(named: "cx:lvl") else { return [] }
-        return readPoints(in: lvl).map { $0 ?? "" }
+        return readPoints(in: lvl, limit: limit).map { $0 ?? "" }
     }
 
-    private static func readNumberDimension(_ dim: XML.Element) -> [Double?] {
+    private static func readNumberDimension(_ dim: XML.Element, limit: Int) -> [Double?] {
         guard let lvl = dim.firstChild(named: "cx:lvl") else { return [] }
-        return readPoints(in: lvl).map { raw in
+        return readPoints(in: lvl, limit: limit).map { raw in
             guard let value = raw.flatMap(Double.init), value.isFinite else { return nil }
             return value
         }
     }
 
-    private static func readPoints(in lvl: XML.Element) -> [String?] {
-        let pts = lvl.children(named: "cx:pt")
-        let declared = lvl[attribute: "ptCount"].flatMap(Int.init)
-        let highest = pts.compactMap { $0[attribute: "idx"].flatMap(Int.init) }.max()
-        let count = declared ?? highest.map { $0 < pointLimit ? $0 + 1 : 0 } ?? 0
-        guard count > 0, count <= pointLimit else { return [] }
-        var values = [String?](repeating: nil, count: count)
-        for pt in pts {
+    private static func readPoints(in lvl: XML.Element, limit: Int) -> [String?] {
+        let count: Int
+        if let declared = lvl[attribute: "ptCount"].flatMap(Int.init) {
+            count = declared
+        } else {
+            var highest = -1
+            for case let .element(pt) in lvl.children where pt.name == "cx:pt" {
+                if let index = pt[attribute: "idx"].flatMap(Int.init) { highest = max(highest, index) }
+            }
+            guard highest < pointLimit else { return [] }
+            count = highest + 1
+        }
+        // Validate the complete source before bounding storage by point index.
+        // Later XML children may supply or replace an earlier slot.
+        guard count > 0, count <= pointLimit, limit > 0 else { return [] }
+        var values = [String?](repeating: nil, count: min(count, limit))
+        for case let .element(pt) in lvl.children where pt.name == "cx:pt" {
             guard let idx = pt[attribute: "idx"].flatMap(Int.init),
                   values.indices.contains(idx) else { continue }
             values[idx] = pt.firstChild(named: "cx:v")?.textContent ?? pt.textContent

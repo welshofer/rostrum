@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Bound Office ChartEx preview allocations before decoding sparse values and
+  avoid a second full read just to check for series.
 - Preview percentage spellings of bar gaps, overlaps, bubble scales and
   doughnut holes without changing the integer settings written for PowerPoint.
 - Stop formatting chart data labels at the first overflow beyond the
