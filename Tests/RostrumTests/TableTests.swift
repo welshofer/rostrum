@@ -3,6 +3,23 @@ import Testing
 @testable import Rostrum
 
 @Suite struct TableTests {
+    @Test func impossibleGridThrowsBeforeChangingTheSlide() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let frame = Rect(x: .zero, y: .zero, width: .inches(5), height: .inches(2))
+        try slide.shapes.addTable(rows: 1, columns: 1, frame: frame).setContents([["Original"]])
+        let saved = try deck.serializedData()
+        for (rows, columns) in [(0, 2), (2, 0), (-1, 1), (1, Int.min), (Int.max, Int.max), (10_000, 10_000)] {
+            #expect(throws: RostrumError.self) {
+                try slide.shapes.addTable(rows: rows, columns: columns, frame: frame)
+            }
+            #expect(try deck.serializedData() == saved)
+        }
+        try slide.shapes.addTable(rows: 1, columns: 1, frame: frame).setContents([["Next"]])
+        let reopened = try Presentation(data: deck.serializedData())
+        #expect(reopened.outline().slides[0].tables.map(\.rows) == [[["Original"]], [["Next"]]])
+    }
+
     private func makeTable(rows: Int = 3, cols: Int = 3) throws -> (Presentation, Table) {
         let deck = try Presentation()
         let table = try deck.slides[0].shapes.addTable(

@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- `addTable` throws for nonpositive dimensions and grids whose empty cells
+  alone exceed the package entry size limit, before changing the slide.
 - Keep percent escapes and numbers inside part names intact during slide
   import, replacing only the trailing counter when allocating a copy.
 - Reuse the package name index when duplicating slides. New slides, copies

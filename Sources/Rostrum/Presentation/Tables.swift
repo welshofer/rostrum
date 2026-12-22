@@ -4,9 +4,16 @@ extension ShapeCollection {
     /// Add a table. Column widths and row heights start uniform within
     /// `frame`; adjust with `setColumnWidth`/`setRowHeight`. New cells center
     /// their text vertically; override with `TableCell.verticalAnchor`.
+    /// Throws before allocation for nonpositive dimensions or a grid whose
+    /// empty cells alone cannot fit in a single package entry.
     @discardableResult
     public func addTable(rows: Int, columns: Int, frame: Rect) throws -> Table {
-        precondition(rows > 0 && columns > 0, "table needs at least 1×1 cells")
+        guard rows > 0, columns > 0 else {
+            throw RostrumError.packageInvalid("table needs at least one row and one column")
+        }
+        guard rows <= Table.maximumEmptyCells / columns else {
+            throw RostrumError.packageInvalid("empty table grid exceeds the package entry size limit")
+        }
         let id = try Slide.nextShapeID(of: part)
 
         let graphicFrame = XML.Element("p:graphicFrame")
@@ -185,6 +192,10 @@ public final class Table {
         ext[attribute: "cx"] = String(cx)
         ext[attribute: "cy"] = String(cy)
     }
+
+    // The ZIP writer reserves UInt32.max as the ZIP64 size sentinel. This
+    // necessary bound excludes row wrappers, grid widths and other shapes.
+    fileprivate static let maximumEmptyCells = Int((UInt32.max - 1) / UInt32(makeCell().serialized().utf8.count))
 
     static func makeCell() -> XML.Element {
         let tc = XML.Element("a:tc")
