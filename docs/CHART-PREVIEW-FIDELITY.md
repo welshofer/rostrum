@@ -47,6 +47,12 @@ reported rather than replaced with a guessed five-unit error. These marks
 do not expand the preview's axis range. Native chart and workbook data remain
 available in the saved file.
 
+Scatter and bubble plots can show independent X and Y error bars on the
+same observations. Each uses its own numeric scale and percentage base.
+Gaps and suppressed bubbles do not get overlays. A second error definition
+for the same axis is omitted with a finding. Bubble plots also support
+linear trends over the observed X range, excluding suppressed bubbles.
+
 Linear trendlines use the observed category or scatter X range, regardless of
 source order, and are clipped to the plot. Horizontal bars use category position,
 not bar length, as the independent coordinate. Nonlinear and fixed-intercept

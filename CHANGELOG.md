@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Preview independent X and Y error bars on scatter and bubble charts and
+  preserve linear trendlines alongside them.
 - Author, read and preview width-scaled bubbles without altering the data.
   Default area scaling also preserves relative sizes in very small units.
 - Index clip numbers across audio and video insertions instead of rescanning

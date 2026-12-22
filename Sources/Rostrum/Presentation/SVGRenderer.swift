@@ -1975,7 +1975,22 @@ struct SVGRenderer {
         }
     }
 
-    private func renderErrorBars(_ errBars: XML.Element, points: [(x: Double, y: Double, val: Double)],
+    private struct ChartOverlayPoint {
+        let x, y: Double
+        let value: Double
+        // Only XY plots have a second numeric observation. Keep it with the
+        // projected point so gaps never shift the remaining X error bars.
+        var xValue: Double?
+    }
+
+    private static func hasChartOverlays(_ series: XML.Element) -> Bool {
+        series.children.contains { child in
+            guard case .element(let node) = child else { return false }
+            return node.name == "c:errBars" || node.name == "c:trendline"
+        }
+    }
+
+    private func renderErrorBars(_ errBars: XML.Element, points: [ChartOverlayPoint],
                                  scale: ValueScale, area: ChartTextRect, horizontal: Bool) -> String {
         let ln = errBars.firstChild(named: "c:spPr")?.firstChild(named: "a:ln")
         if ln?.firstChild(named: "a:noFill") != nil { return "" }
@@ -1995,10 +2010,11 @@ struct SVGRenderer {
         let minus = side != "plus", plus = side != "minus"
         var svg = ""
         for pt in points {
-            let delta = mode == "percentage" ? abs(pt.val) * (amount / 100) : amount
+            let value = horizontal ? (pt.xValue ?? pt.value) : pt.value
+            let delta = mode == "percentage" ? abs(value) * (amount / 100) : amount
             guard delta > 0 else { continue }
-            let lower = minus ? pt.val - delta : pt.val
-            let upper = plus ? pt.val + delta : pt.val
+            let lower = minus ? value - delta : value
+            let upper = plus ? value + delta : value
             // Overflow of a finite magnitude can only extend past the corresponding edge.
             let lo = max(0, min(1, scale.fraction(lower)))
             let hi = max(0, min(1, scale.fraction(upper)))
@@ -2028,7 +2044,7 @@ struct SVGRenderer {
         return svg
     }
 
-    private func linearTrendline(_ points: [(x: Double, y: Double, val: Double)], scale: ValueScale,
+    private func linearTrendline(_ points: [ChartOverlayPoint], scale: ValueScale,
                                  area: ChartTextRect, horizontal: Bool)
         -> (x1: Double, y1: Double, x2: Double, y2: Double)? {
         guard points.count >= 2 else { return nil }
@@ -2036,7 +2052,7 @@ struct SVGRenderer {
         // Use unclipped values: the end of a clipped bar isn't an observation.
         let positions = points.map { horizontal ? $0.y : $0.x }
         let values = points.map { point in
-            let fraction = scale.fraction(point.val)
+            let fraction = scale.fraction(point.value)
             return horizontal ? area.x + area.width * fraction : area.y + area.height * (1 - fraction)
         }
         let count = Double(points.count)
@@ -2075,21 +2091,23 @@ struct SVGRenderer {
             : (start, projected(start), end, projected(end))
     }
 
-    private func renderSeriesOverlays(_ seriesElement: XML.Element, points: [(x: Double, y: Double, val: Double)],
+    private func renderSeriesOverlays(_ seriesElement: XML.Element, points: [ChartOverlayPoint],
                                       scale: ValueScale, area: ChartTextRect, horizontal: Bool,
-                                      defaultColor: String) -> String {
+                                      defaultColor: String, xScale: ValueScale? = nil) -> String {
         var svg = ""
         if !points.isEmpty {
-            var found = false
-            let axis = horizontal ? "x" : "y"
+            var directions: Set<String> = []
+            let valueAxis = horizontal ? "x" : "y"
             for case let .element(bars) in seriesElement.children where bars.name == "c:errBars" {
-                guard !found, (bars.firstChild(named: "c:errDir")?[attribute: "val"] ?? axis) == axis else {
+                let axis = bars.firstChild(named: "c:errDir")?[attribute: "val"] ?? valueAxis
+                guard axis == valueAxis || (axis == "x" && xScale != nil),
+                      directions.insert(axis).inserted else {
                     diagnostics.record(.chartApproximation, .omission,
                         "Chart preview omits duplicate or unsupported error bar directions.")
                     continue
                 }
-                found = true
-                svg += renderErrorBars(bars, points: points, scale: scale, area: area, horizontal: horizontal)
+                let errorScale = axis == "x" ? (xScale ?? scale) : scale
+                svg += renderErrorBars(bars, points: points, scale: errorScale, area: area, horizontal: axis == "x")
             }
         }
         lazy var segment = linearTrendline(points, scale: scale, area: area, horizontal: horizontal)
@@ -2604,6 +2622,8 @@ struct SVGRenderer {
                 let maxSize = sizes.max() ?? 1
                 let maxRadius = max(Double(3 * emuPerPoint), min(area.width, area.height) * 0.12 * max(0.25, bubbleScale))
                 for (s, xy) in xyEntries.enumerated() {
+                    let hasOverlays = Self.hasChartOverlays(styles[s])
+                    var overlayPts: [ChartOverlayPoint] = []
                     for index in 0..<min(catCount, xy.points.count) {
                         guard let xVal = Self.finite(xSeries[s], index),
                               let yVal = Self.finite(series[s], index) else { continue }
@@ -2611,6 +2631,7 @@ struct SVGRenderer {
                         guard rawSize.isFinite, rawSize > 0 || (showNeg && rawSize < 0) else { continue }
                         let px = area.x + area.width * xScale.fraction(xVal)
                         let py = area.y + area.height * (1 - yScale.fraction(yVal))
+                        if hasOverlays { overlayPts.append(.init(x: px, y: py, value: yVal, xValue: xVal)) }
                         let ratio = min(1, abs(rawSize) / maxSize)
                         let r = max(Double(2 * emuPerPoint), maxRadius * (sizeMode == .width ? ratio : sqrt(ratio)))
                         let ptColor = color(s, index)
@@ -2619,6 +2640,10 @@ struct SVGRenderer {
                         if px >= area.x - 0.01 && px <= area.right + 0.01 && py >= area.y - 0.01 && py <= area.bottom + 0.01 {
                             decorations += renderPointLabel(labels[s][index], x: px, y: py, placements: placements)
                         }
+                    }
+                    if hasOverlays {
+                        body += renderSeriesOverlays(styles[s], points: overlayPts, scale: yScale, area: area,
+                                                     horizontal: false, defaultColor: color(s, nil), xScale: xScale)
                     }
                 }
             } else {
@@ -2630,7 +2655,8 @@ struct SVGRenderer {
                     .element(XML.Element("c:symbol", attributes: [("val", "circle")]))
                 ])
                 for (s, xy) in xyEntries.enumerated() {
-                    var overlayPts: [(x: Double, y: Double, val: Double)] = []
+                    let hasOverlays = Self.hasChartOverlays(styles[s])
+                    var overlayPts: [ChartOverlayPoint] = []
                     let seriesMarker = styles[s].firstChild(named: "c:marker") ?? (defaultMarkers ? fallbackMarker : nil)
                     var pointMarkers: [Int: XML.Element] = [:]
                     for point in styles[s].children(named: "c:dPt") {
@@ -2651,7 +2677,7 @@ struct SVGRenderer {
                             return blanks == .zero ? (px, area.y + area.height * (1 - yScale.fraction(0))) : nil
                         }
                         let py = area.y + area.height * (1 - yScale.fraction(yVal))
-                        overlayPts.append((px, py, yVal))
+                        if hasOverlays { overlayPts.append(.init(x: px, y: py, value: yVal, xValue: xVal)) }
                         if px >= area.x - 0.01 && px <= area.right + 0.01 && py >= area.y - 0.01 && py <= area.bottom + 0.01 {
                             decorations += chartMarker(pointMarkers[index], inherited: seriesMarker,
                                 x: px, y: py, defaultColor: color(s, index))
@@ -2659,7 +2685,10 @@ struct SVGRenderer {
                         }
                         return (px, py)
                     }
-                    body += renderSeriesOverlays(styles[s], points: overlayPts, scale: yScale, area: area, horizontal: false, defaultColor: seriesCol)
+                    if hasOverlays {
+                        body += renderSeriesOverlays(styles[s], points: overlayPts, scale: yScale, area: area,
+                                                     horizontal: false, defaultColor: seriesCol, xScale: xScale)
+                    }
                 }
             }
             out += "<svg x=\"\(area.x)\" y=\"\(area.y)\" width=\"\(area.width)\" height=\"\(area.height)\" viewBox=\"\(area.x) \(area.y) \(area.width) \(area.height)\" overflow=\"hidden\">\(body)</svg>" + decorations
@@ -2821,8 +2850,9 @@ struct SVGRenderer {
             let plotScale = entry.usesSecondaryAxis ? (secondaryScale ?? scale) : scale
             let groupSeries = entry.seriesIndices.map { series[$0] }
             let groupStyles = entry.seriesIndices.map { styles[$0] }
+            let hasOverlays = groupStyles.map(Self.hasChartOverlays)
+            var seriesPts: [[ChartOverlayPoint]] = Array(repeating: [], count: groupSeries.count)
             if ["barChart", "bar3DChart"].contains(entry.kind) {
-                var seriesPts: [[(x: Double, y: Double, val: Double)]] = Array(repeating: [], count: groupSeries.count)
                 out += barBody(groupSeries, slots: entry.slots, scale: plotScale, plot: entry.extent, horizontal: horizontal,
                     gapWidth: Self.chartPercent(entry.element.firstChild(named: "c:gapWidth"), in: 0...500) ?? 150,
                     overlap: Self.chartPercent(entry.element.firstChild(named: "c:overlap"), in: -100...100),
@@ -2832,19 +2862,20 @@ struct SVGRenderer {
                         let globalS = entry.seriesIndices[localS]
                         let val = Self.finite(series[globalS], index) ?? 0
                         let forward = plotScale.endsAtTopOrRight(val)
-                        let px = horizontal ? (forward ? rect.x + rect.width : rect.x) : rect.x + rect.width / 2
-                        let py = horizontal ? rect.y + rect.height / 2 : (forward ? rect.y : rect.y + rect.height)
-                        seriesPts[localS].append((px, py, val))
+                        if hasOverlays[localS] {
+                            let px = horizontal ? (forward ? rect.x + rect.width : rect.x) : rect.x + rect.width / 2
+                            let py = horizontal ? rect.y + rect.height / 2 : (forward ? rect.y : rect.y + rect.height)
+                            seriesPts[localS].append(.init(x: px, y: py, value: val))
+                        }
                         return renderBarLabel(labels[globalS][index], endAtTopOrRight: forward,
                             rect: rect, horizontal: horizontal, placements: placements)
                     })
-                for (localS, serEl) in groupStyles.enumerated() {
+                for (localS, serEl) in groupStyles.enumerated() where hasOverlays[localS] {
                     out += renderSeriesOverlays(serEl, points: seriesPts[localS], scale: plotScale, area: area,
                                                 horizontal: horizontal, defaultColor: color(entry.seriesIndices[localS], nil))
                 }
             } else {
                 var decorations = ""
-                var seriesPts: [[(x: Double, y: Double, val: Double)]] = Array(repeating: [], count: groupSeries.count)
                 var body = lineBody(groupSeries, slots: entry.slots, scale: plotScale,
                     blanks: blanks.forPlot(entry.kind, stacked: entry.extent.stacked), naAsBlank: naAsBlank,
                     filled: ["areaChart", "area3DChart", "surfaceChart", "surface3DChart"].contains(entry.kind),
@@ -2852,14 +2883,14 @@ struct SVGRenderer {
                     styles: groupStyles, color: { localS in color(entry.seriesIndices[localS], nil) },
                     decoration: { localS, index, px, py, marker in
                         let globalS = entry.seriesIndices[localS]
-                        if let val = Self.finite(series[globalS], index) {
-                            seriesPts[localS].append((px, py, val))
+                        if hasOverlays[localS], let val = Self.finite(series[globalS], index) {
+                            seriesPts[localS].append(.init(x: px, y: py, value: val))
                         }
                         guard py >= area.y - 0.01 && py <= area.bottom + 0.01 else { return }
                         decorations += marker
                         decorations += renderPointLabel(labels[globalS][index], x: px, y: py, placements: placements)
                     })
-                for (localS, serEl) in groupStyles.enumerated() {
+                for (localS, serEl) in groupStyles.enumerated() where hasOverlays[localS] {
                     body += renderSeriesOverlays(serEl, points: seriesPts[localS], scale: plotScale, area: area,
                                                  horizontal: false, defaultColor: color(entry.seriesIndices[localS], nil))
                 }
