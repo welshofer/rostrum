@@ -45,8 +45,8 @@ only the archive entry filenames; each `.pptx` payload retains the saved bytes.
 `SHA256SUMS` records the archive digest. The archive and checksum file accompany
 the GitHub release so the generated decks can be inspected independently.
 
-The [Library Lab screenshot](images/lectern-library-lab.png) and
-[table inspector screenshot](images/lectern-table-inspector.png) were captured
+The [Library Lab screenshot](https://github.com/welshofer/rostrum/blob/v1.0.0/docs/images/lectern-library-lab.png) and
+[table inspector screenshot](https://github.com/welshofer/rostrum/blob/v1.0.0/docs/images/lectern-table-inspector.png) were captured
 from the isolated app and visually checked. They document the saved-results and
 inspection workflows; they are not native PowerPoint comparison images.
 

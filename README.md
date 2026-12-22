@@ -251,11 +251,12 @@ offline demo, inspect its generated slides, and reveal the saved `.pptx` on disk
 Each demo has its own result and saved deck; multi-slide demos retain every slide.
 The Library Lab also exposes checks and support boundaries for the exercised API.
 
-![Lectern Library Lab with offline demos and saved PowerPoint results](docs/images/lectern-library-lab.png)
+![Lectern Library Lab showing the Chart gallery after saving all 36 demos](docs/images/lectern-library-lab.png)
 
 ![Lectern inspecting a saved table demonstration](docs/images/lectern-table-inspector.png)
 
-Screenshots show an isolated offline test session. The 1.0 release includes
+The **Test session** label in the toolbar identifies the isolated run shown
+here. It does not appear on a normal launch. The 1.0 release includes
 [34 saved demo decks containing 168 slides](https://github.com/welshofer/rostrum/releases/download/v1.0.0/rostrum-v1.0.0-demo-decks.zip)
 for independent inspection. The [validation receipt](docs/RELEASE-1.0-VALIDATION.md)
 also records the native PowerPoint table check.

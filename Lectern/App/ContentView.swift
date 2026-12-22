@@ -67,15 +67,6 @@ struct ContentView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if app.isTestSession {
-                Label("Lectern test session · API keys and live generation are disabled", systemImage: "testtube.2")
-                    .font(.callout)
-                    .padding(8)
-                    .frame(maxWidth: .infinity)
-                    .background(.tint.opacity(0.12))
-            }
-        }
         // The window's own width, which — unlike the detail column's — does not
         // change when the sidebar comes and goes. Read from a background so it
         // observes the layout without taking part in it.
@@ -244,6 +235,19 @@ struct ContentView: View {
                 .help("Show your decks as a grid or a list")
                 .accessibilityLabel("Library layout")
             }
+        }
+        if app.isTestSession {
+            ToolbarItem {
+                Label("Test session", systemImage: "testtube.2")
+                    .labelStyle(.titleAndIcon)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .help(AppState.testSessionAdvice)
+                    .accessibilityValue(AppState.testSessionAdvice)
+                    .accessibilityIdentifier("lectern.testSession")
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
     }
 

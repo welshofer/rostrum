@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import LecternCore
@@ -5,6 +6,18 @@ import LecternCore
 
 @MainActor
 @Suite struct LibraryStartupTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LECTERN_TEST_HOST"] == "1"))
+    func testSessionNoticeStaysInTheNativeToolbar() throws {
+        let notices = NSApp.windows.compactMap { window in
+            window.toolbar?.visibleItems?.first { $0.label == "Test session" }?.view
+        }
+        let notice = try #require(notices.first)
+        let window = try #require(notice.window)
+        let frame = notice.convert(notice.bounds, to: nil)
+        #expect(!frame.isEmpty)
+        #expect(frame.minY >= window.contentLayoutRect.maxY)
+    }
+
     @Test func refreshRemainsResponsiveAndOnlyNewestScanPublishes() async throws {
         let context = try AppStateTestContext()
         defer { context.remove() }
