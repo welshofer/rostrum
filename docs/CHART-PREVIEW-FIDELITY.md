@@ -83,6 +83,12 @@ full chart reads, edits and exports are not subject to the preview limits.
 Office 2016+ ChartEx previews read only the first series and at most 512
 value and category positions, preserving sparse indices and data-ID mappings.
 The preview limit does not shorten `ExtendedChart.series` or `.categories`.
+New ChartEx objects own both a chart style and a theme-based color style.
+PowerPoint requested repair for the single-series waterfall without these
+parts or with only one of them. Existing files are not retrofitted on save.
+The Chart gallery's fourteenth slide checks a native waterfall, its editable
+workbook, a negative change, the final subtotal, preview and CSV. This does
+not establish visual parity or native acceptance for all ChartEx layouts.
 
 For standard 2D lines and scatter charts, `<c:dispBlanksAs val="gap"/>` (the Office
 default) breaks the stroke at missing samples, including smooth curves. `span`

@@ -164,6 +164,8 @@ import Rostrum
         let result = try LibraryLab.run(.charts, options: .init(text: "Revenue", sampleSize: 3), in: parent)
         #expect(result.passed, "\(result.checks.filter { !$0.passed })")
         let exported = try DeckExporter.export(deckAt: result.afterURL, into: result.directory.appendingPathComponent("export"))
+        let waterfall = try String(contentsOf: exported.directory.appendingPathComponent("slide-14/chart-1.csv"), encoding: .utf8)
+        #expect(waterfall.contains("Category,Units\r\nStart,30\r\nAdded,12\r\nRemoved,-5\r\nTotal,37"))
         for (number, names) in [("04", ["Comparison"]), ("06", ["Sample 2", "Sample 3"])] {
             let url = result.directory.appendingPathComponent("previews/slide-\(number).svg")
             let svg = try XML.parse(Data(contentsOf: url))

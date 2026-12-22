@@ -3,6 +3,40 @@ import Testing
 @testable import Rostrum
 
 @Suite struct ExtendedChartsTests {
+    @Test func waterfallOwnsBothNativeStylesWithoutReplacingExistingParts() throws {
+        let deck = try Presentation()
+        let foreign = PackURI("/ppt/charts/STYLE1.xml")
+        let original = Data("<custom/>".utf8)
+        deck.package.addPart(uri: foreign, contentType: "application/xml", blob: original)
+        let slide = try deck.slides[0]
+        try slide.shapes.addExtendedChart(.waterfall,
+            data: .init(categories: ["A", "B", "Total"], name: "Units", values: [9, -3, 6]),
+            frame: .init(x: .inches(1), y: .inches(1), width: .inches(6), height: .inches(4)),
+            subtotals: [2])
+        _ = try deck.slides.duplicate(at: 0)
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        #expect(try reopened.package.part(at: foreign).decodedData() == original)
+        let charts = reopened.extendedCharts
+        try #require(charts.count == 2)
+        var owned = Set<PackURI>()
+        for chart in charts {
+            let style = try chart.part.related(by: "http://schemas.microsoft.com/office/2011/relationships/chartStyle", in: reopened.package)
+            let colors = try chart.part.related(by: "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle", in: reopened.package)
+            owned.insert(style.uri)
+            owned.insert(colors.uri)
+            #expect(style.contentType == "application/vnd.ms-office.chartstyle+xml")
+            #expect(colors.contentType == "application/vnd.ms-office.chartcolorstyle+xml")
+            let point = try #require(style.dom().firstChild(named: "cs:dataPoint"))
+            #expect(point.firstChild(named: "cs:fillRef")?.firstChild(named: "cs:styleClr")?[attribute: "val"] == "auto")
+            let accents = try colors.dom().children(named: "a:schemeClr").compactMap { $0[attribute: "val"] }
+            #expect(accents == (1...6).map { "accent\($0)" })
+            #expect(chart.workbookPart != nil && chart.subtotalIndices == [2])
+        }
+        #expect(owned.count == 4)
+        #expect(try reopened.serializedData() == saved)
+    }
+
     @Test func replacementProblemMatchesReplaceDataPreflight() throws {
         let deck = try Presentation()
         let slide = try deck.slides[0]
