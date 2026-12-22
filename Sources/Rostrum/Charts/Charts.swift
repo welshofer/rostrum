@@ -80,8 +80,8 @@ extension ShapeCollection {
             workbook: try ChartWorkbook.makeXY(data: data), frame: frame)
     }
 
-    /// Add a bubble chart: an XY chart whose third dimension is the bubble
-    /// area.
+    /// Add an XY chart whose third dimension controls bubble area or width
+    /// according to `BubbleChartData.sizeMode`.
     @discardableResult
     public func addBubbleChart(
         _ data: BubbleChartData, frame: Rect,

@@ -63,6 +63,12 @@ public enum ChartKind: Sendable, CaseIterable {
 /// Categories × series data for a bubble chart: each point carries an x, a y
 /// and a size. The size axis is what distinguishes it from scatter.
 public struct BubbleChartData: Sendable {
+    /// Which geometric quantity is proportional to the stored size.
+    public enum SizeMode: String, Sendable {
+        case area
+        case width = "w"
+    }
+
     public struct Point: Sendable {
         public var x: Double
         public var y: Double
@@ -86,6 +92,8 @@ public struct BubbleChartData: Sendable {
     }
 
     public var series: [Series]
+    /// PowerPoint uses area unless width is explicitly requested.
+    public var sizeMode: SizeMode = .area
 
     public init(series: [Series]) {
         precondition(!series.isEmpty, "bubble chart needs at least one series")

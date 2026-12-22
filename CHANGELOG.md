@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Author, read and preview width-scaled bubbles without altering the data.
+  Default area scaling also preserves relative sizes in very small units.
 - Index clip numbers across audio and video insertions instead of rescanning
   the package. Preserve existing relationship streams for clips and images.
 - `addTable` throws for nonpositive dimensions and grids whose empty cells

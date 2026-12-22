@@ -48,6 +48,14 @@ public final class Chart {
     /// when a combo chart is possible.
     public var plotType: String? { plotTypes.first }
 
+    /// Size interpretation of the first plot, or nil for a non-bubble plot
+    /// or an unrecognized setting. Omitted settings mean area.
+    public var bubbleSizeMode: BubbleChartData.SizeMode? {
+        guard let plot = plots.first, plot.name == "c:bubbleChart" else { return nil }
+        guard let value = plot.firstChild(named: "c:sizeRepresents")?[attribute: "val"] else { return .area }
+        return BubbleChartData.SizeMode(rawValue: value)
+    }
+
     /// True when this chart plots more than one group (a combo chart).
     public var isCombo: Bool { plots.count > 1 }
 
