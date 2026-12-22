@@ -15,6 +15,7 @@ public enum SmartArt {
     static let nsDSP = "http://schemas.microsoft.com/office/drawing/2008/diagram"
     static let layoutURN = "urn:rostrum/basicBlockList"
     static let hierarchyURN = "urn:rostrum/basicHierarchy"
+    fileprivate static let maximumLevels = 64
 
     static let dataContentType = "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"
     static let layoutContentType = "application/vnd.openxmlformats-officedocument.drawingml.diagramLayout+xml"
@@ -467,12 +468,12 @@ extension ShapeCollection {
     /// omitted, blocks use the theme accent (PowerPoint's default look).
     /// When `includeDrawing` is `true`, a cached `dsp:drawing` part is also
     /// embedded so SVG previews and viewers without a SmartArt engine render
-    /// the diagram immediately.
+    /// the diagram immediately. An empty list throws before adding any parts.
     @discardableResult
     public func addSmartArt(items: [String], frame: Rect, colors: [Color]? = nil,
                             layout: SmartArt.Layout = .blockList,
                             includeDrawing: Bool = false) throws -> Shape {
-        precondition(!items.isEmpty, "SmartArt needs at least one item")
+        guard !items.isEmpty else { throw RostrumError.packageInvalid("SmartArt needs at least one item") }
         guard let package else {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
@@ -516,11 +517,23 @@ extension ShapeCollection {
     }
 
     /// Add a hierarchical (organization chart / tree) SmartArt diagram from a
-    /// forest of `SmartArt.Node` roots.
+    /// nonempty forest of `SmartArt.Node` roots. Like `Slide.smartArtTrees`,
+    /// this supports up to 64 levels, counting each root as level one.
     @discardableResult
     public func addSmartArt(nodes: [SmartArt.Node], frame: Rect, colors: [Color]? = nil,
                             includeDrawing: Bool = true) throws -> Shape {
-        precondition(!nodes.isEmpty, "SmartArt needs at least one root node")
+        guard !nodes.isEmpty else { throw RostrumError.packageInvalid("SmartArt needs at least one root node") }
+        // Both serializers recurse. Validate the complete forest before either
+        // can install a part or build a tree the bounded reader would truncate.
+        func checkDepth(_ level: [SmartArt.Node], depth: Int) throws {
+            guard depth <= SmartArt.maximumLevels else {
+                throw RostrumError.packageInvalid("SmartArt hierarchy exceeds \(SmartArt.maximumLevels) levels")
+            }
+            for node in level where !node.children.isEmpty {
+                try checkDepth(node.children, depth: depth + 1)
+            }
+        }
+        try checkDepth(nodes, depth: 1)
         guard let package else {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
@@ -671,7 +684,7 @@ extension Slide {
             }
             var visited: Set<String> = []
             func buildNodes(from parentID: String, depth: Int = 0) -> [SmartArt.Node] {
-                guard depth < 64, let entries = childrenByParent[parentID] else { return [] }
+                guard depth < SmartArt.maximumLevels, let entries = childrenByParent[parentID] else { return [] }
                 return entries.sorted { $0.ord < $1.ord }.compactMap { entry in
                     guard visited.insert(entry.dest).inserted,
                           let text = textByID[entry.dest], !text.isEmpty else { return nil }

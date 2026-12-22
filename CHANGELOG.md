@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Throw before changing a deck for empty SmartArt input or a hierarchy
+  beyond the existing 64-level tree reader limit.
 - Reuse decoded category and series data during Lectern inspection and avoid
   reading ChartEx values twice for outline and CSV export.
 - Write native binned `clusteredColumn` histograms and recognize them on
