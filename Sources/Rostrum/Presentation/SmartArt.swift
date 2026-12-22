@@ -463,6 +463,16 @@ public enum SmartArt {
 }
 
 extension ShapeCollection {
+    private func diagramNumber(in package: OPCPackage, includeDrawing: Bool) -> Int {
+        var names = ["data", "layout", "quickStyle", "colors"]
+        if includeDrawing { names.append("drawing") }
+        var n = 1
+        while names.contains(where: { package.isPartNameReserved(PackURI("/ppt/diagrams/\($0)\(n).xml")) }) {
+            n += 1
+        }
+        return n
+    }
+
     /// Add a SmartArt diagram with one node per item.
     /// `colors` (optional) brand-colors the blocks, cycling through the list;
     /// omitted, blocks use the theme accent (PowerPoint's default look).
@@ -480,13 +490,7 @@ extension ShapeCollection {
 
         let container = try mutableContainer()
         let shapeID = try Slide.nextShapeID(of: part)
-        let requiredNames = includeDrawing
-            ? ["data", "layout", "quickStyle", "colors", "drawing"]
-            : ["data", "layout", "quickStyle", "colors"]
-        var n = 1
-        while requiredNames.contains(where: { (try? package.part(at: PackURI("/ppt/diagrams/\($0)\(n).xml"))) != nil }) {
-            n += 1
-        }
+        let n = diagramNumber(in: package, includeDrawing: includeDrawing)
         func addDiagramPart(_ name: String, contentType: String, xml: String) -> Part {
             package.addPart(
                 uri: PackURI("/ppt/diagrams/\(name)\(n).xml"),
@@ -540,13 +544,7 @@ extension ShapeCollection {
 
         let container = try mutableContainer()
         let shapeID = try Slide.nextShapeID(of: part)
-        let requiredNames = includeDrawing
-            ? ["data", "layout", "quickStyle", "colors", "drawing"]
-            : ["data", "layout", "quickStyle", "colors"]
-        var n = 1
-        while requiredNames.contains(where: { (try? package.part(at: PackURI("/ppt/diagrams/\($0)\(n).xml"))) != nil }) {
-            n += 1
-        }
+        let n = diagramNumber(in: package, includeDrawing: includeDrawing)
         func addDiagramPart(_ name: String, contentType: String, xml: String) -> Part {
             package.addPart(
                 uri: PackURI("/ppt/diagrams/\(name)\(n).xml"),

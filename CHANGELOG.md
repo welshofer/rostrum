@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Preserve undeclared workbooks, existing content types and orphan relationship
+  streams when adding charts and SmartArt to an existing presentation.
 - Keep SmartArt paragraph and manual line breaks in flat and hierarchical
   label reads so exported words no longer run together.
 - Throw before changing a deck for empty SmartArt input or a hierarchy
