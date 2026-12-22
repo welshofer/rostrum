@@ -72,7 +72,7 @@ remains a snapshot of that release.
   to share slide order during inspection, export and saved-deck previews.
   `sections.membershipSnapshot()` reads all section IDs, names and slide
   positions in one pass without retaining live editing handles.
-- **Chart previews:** reversed category axes keep labels aligned with data.
+- **Chart previews:** reversed category and value axes keep labels aligned with data.
   Linear trendlines follow the observed range; fixed and
   percentage errors keep their selected ends and caps.
   [Unsupported calculations](docs/CHART-PREVIEW-FIDELITY.md) are reported

@@ -125,6 +125,9 @@ import Rostrum
         #expect(combo.isCombo)
         #expect(xml.contains("Secondary units"))
         #expect(combo.series.count == 2)
+        let axes = try combo.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?.children(named: "c:valAx")
+        let directions = axes?.compactMap { $0.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] }
+        #expect(directions == ["minMax", "maxMin"])
         #expect(reopened.charts[9].xySeries.first?.points == [.init(x: 1, y: 1), .init(x: 2, y: 4), .init(x: 3, y: 9)])
         let scatter = try XML.parse(Data(reopened.renderSVG(slideAt: 9).utf8))
         let trends = scatter.children(named: "svg").flatMap { $0.children(named: "line") }

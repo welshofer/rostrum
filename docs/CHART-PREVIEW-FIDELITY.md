@@ -21,6 +21,11 @@ the displayed slots for category labels and plotted data, not the source
 series, point overrides or CSV rows. Date categories remain equally spaced;
 continuous calendar scaling and exact axis crossings are not modeled.
 
+`maxMin` on a numeric axis reverses its plotting direction, including ticks,
+bar ends, labels and supported error bars. Scatter X and Y scales and the
+primary and secondary scales of a combo chart are independent. The numeric
+bounds stay in ascending order. This does not implement logarithmic scaling.
+
 Classic Cartesian previews draw fixed and percentage error bars along the
 value axis, including plus-only, minus-only and capless forms. A percentage
 uses the absolute observation, including for negative values. Unsupported

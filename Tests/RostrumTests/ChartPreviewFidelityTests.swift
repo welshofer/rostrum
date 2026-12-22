@@ -383,6 +383,14 @@ import Testing
             lengths.append(abs(hi - lo))
         }
         #expect(abs(lengths[0] - (horizontal ? 2 : 1) * lengths[1]) <= 2)
+        let axis = try #require(descendants(root, "c:valAx").first)
+        axis.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] = "maxMin"
+        let reversed = try lines("plus")
+        try #require(reversed.count == 4)
+        let observed = try #require(Int(reversed[0][attribute: low] ?? ""))
+        let outer = try #require(Int(reversed[0][attribute: high] ?? ""))
+        #expect(horizontal ? outer < observed : outer > observed)
+        #expect(reversed[1][attribute: low] == reversed[0][attribute: high])
         bars.insertChild(XML.Element("c:noEndCap"), beforeAnyOf: ["c:val"])
         #expect(try lines("plus").count == 2)
         let chart = try #require(deck.charts.first)

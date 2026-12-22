@@ -15,6 +15,7 @@ enum DocumentLabRecipes {
                             "The measured bars have minus-only error bars. Custom and statistical error amounts are omitted from previews.",
                             "Scatter includes a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
                             "The area chart reverses category positions, not its workbook. Calendar spacing and axis crossings remain approximate.",
+                            "The combo line uses a reversed secondary scale: larger values plot lower. Axis crossings are approximate.",
                             "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
@@ -237,6 +238,14 @@ enum DocumentLabRecipes {
             .init(kind: .barClustered, series: [data.series[0]], colors: palette, dataLabels: .init(showValue: true)),
             .init(kind: .line, series: [data.series[1]], axis: .secondary, colors: [palette[1]])
         ]), frame: LibraryLabSupport.frame(), options: styles)
+        let comboChart = try firstChart(combo)
+        let valueAxes = try comboChart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?.children(named: "c:valAx")
+        guard let secondary = valueAxes?.first(where: { $0.firstChild(named: "c:axPos")?[attribute: "val"] == "r" }),
+              let direction = secondary.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation") else {
+            throw RostrumError.packageInvalid("Missing secondary value axis in combo chart")
+        }
+        direction[attribute: "val"] = "maxMin"
+        comboChart.part.markDirty()
         let measured = try deck.slides.add()
         try LibraryLabSupport.text("Measured labels · long categories", on: measured)
         let longData = ChartData(categories: ["Undergraduate instructional support", "Graduate research and public service", "Student services and academic support"],
@@ -345,6 +354,12 @@ enum DocumentLabRecipes {
             checks.append(.init("XY points read back", scatter.xySeries.first?.points == points.map { Chart.XYPoint(x: $0.x, y: $0.y) } && bubble.xySeries.first?.points == bubblePoints.map { Chart.XYPoint(x: $0.x, y: $0.y, size: $0.size) }, "Scatter coordinates and bubble sizes survive."))
             let last = try firstChart(reopened.slides[kinds.count + 2])
             checks.append(.init("Combo groups read back", last.isCombo && last.plotTypes == ["barChart", "lineChart"] && last.series.map(\.values) == data.series.map(\.values), "Primary bars and secondary line share categories."))
+            let comboSVG = try XML.parse(Data(reopened.renderSVG(slideAt: kinds.count + 2).utf8))
+            let line = comboSVG.children(named: "svg").flatMap { $0.children(named: "polyline") }.first
+            let ys = line?[attribute: "points"]?.split(separator: " ").compactMap { $0.split(separator: ",").last.flatMap { Double($0) } } ?? []
+            checks.append(.init("Reversed secondary scale", ys.count == data.categories.count &&
+                zip(ys, ys.dropFirst()).allSatisfy { $0 < $1 },
+                "The increasing comparison series runs down the plot without reversing its saved values."))
             checks.append(.init("Titles and workbooks survive", all.prefix(kinds.count + 3).allSatisfy { $0.title == options.text && $0.workbookPart?.blob.isEmpty == false }, "Every original gallery chart has its authored title and editable workbook."))
             let longChart = try firstChart(reopened.slides[kinds.count + 3])
             let longPreview = try reopened.renderSVG(slideAt: kinds.count + 3)

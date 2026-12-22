@@ -1802,7 +1802,7 @@ struct SVGRenderer {
         }
     }
 
-    private func renderBarLabel(_ label: ChartPreparedLabel?, value: Double, rect: ChartBarRect,
+    private func renderBarLabel(_ label: ChartPreparedLabel?, endAtTopOrRight: Bool, rect: ChartBarRect,
                                 horizontal: Bool, placements: ChartLabelPlacement) -> String {
         guard let label else { return "" }
         let width = label.text.block.width, height = label.text.block.height
@@ -1813,13 +1813,13 @@ struct SVGRenderer {
         var anchor = "middle"
         if !centered {
             if horizontal {
-                let right = base ? value < 0 : value >= 0
+                let right = endAtTopOrRight != base
                 let edge = right ? rect.x + rect.width : rect.x
                 let beforeEdge = right == (inside || base)
                 x = beforeEdge ? edge - gap - width : edge + gap
                 anchor = beforeEdge ? "end" : "start"
             } else {
-                let top = base ? value < 0 : value >= 0
+                let top = endAtTopOrRight != base
                 let edge = top ? rect.y : rect.y + rect.height
                 y = top == (inside || base) ? edge + gap : edge - gap - height
             }
@@ -1978,9 +1978,9 @@ struct SVGRenderer {
             let lower = minus ? pt.val - delta : pt.val
             let upper = plus ? pt.val + delta : pt.val
             // Overflow of a finite magnitude can only extend past the corresponding edge.
-            let lo = lower.isFinite ? max(0, min(1, scale.fraction(lower))) : 0
-            let hi = upper.isFinite ? max(0, min(1, scale.fraction(upper))) : 1
-            guard hi > lo else { continue }
+            let lo = max(0, min(1, scale.fraction(lower)))
+            let hi = max(0, min(1, scale.fraction(upper)))
+            guard hi != lo else { continue }
             if horizontal {
                 let xLo = area.x + area.width * lo
                 let xHi = area.x + area.width * hi
@@ -2709,14 +2709,27 @@ struct SVGRenderer {
         let outside = flattened.filter { !["ctr", "inEnd", "inBase"].contains($0.position) }
         let labelWidth = outside.map { $0.text.block.width }.max() ?? 0
         let labelHeight = outside.map { $0.text.block.height }.max() ?? 0
-        let hasPositive = series.contains { $0.values.prefix(catCount).contains { ($0 ?? 0) >= 0 } }
-        let hasNegative = series.contains { $0.values.prefix(catCount).contains { ($0 ?? 0) < 0 } }
+        func hasEnd(atTopOrRight: Bool) -> Bool {
+            plotEntries.contains { entry in
+                let axis = entry.usesSecondaryAxis ? (secondaryScale ?? scale) : scale
+                return entry.seriesIndices.contains { index in
+                    series[index].values.prefix(catCount).contains { axis.endsAtTopOrRight($0 ?? 0) == atTopOrRight }
+                }
+            }
+        }
+        let hasForward = hasEnd(atTopOrRight: true)
+        let hasBackward = hasEnd(atTopOrRight: false)
         let hasLinePlot = allPlotKinds.contains { ["lineChart", "line3DChart", "stockChart"].contains($0) }
+        // Point labels have screen-relative positions, unlike bar end labels.
+        let reversedPoints = plotEntries.contains { entry in
+            !["barChart", "bar3DChart"].contains(entry.kind) &&
+                (entry.usesSecondaryAxis ? (secondaryScale ?? scale) : scale).reversed
+        }
         let outsideX = horizontal && labelWidth > 0 ? labelWidth + gap : hasLinePlot && labelWidth > 0 ? labelWidth + gap : 0
-        let outsideTop = !horizontal && labelHeight > 0 && hasPositive ? labelHeight + gap * 2 : 0
-        let outsideBottom = !horizontal && labelHeight > 0 && (hasNegative || hasLinePlot) ? labelHeight + gap * 2 : 0
-        let leftOutside = horizontal ? (hasNegative ? outsideX : 0) : outsideX
-        let rightOutside = horizontal ? (hasPositive ? outsideX : 0) : outsideX
+        let outsideTop = !horizontal && labelHeight > 0 && (hasForward || reversedPoints) ? labelHeight + gap * 2 : 0
+        let outsideBottom = !horizontal && labelHeight > 0 && (hasBackward || hasLinePlot || reversedPoints) ? labelHeight + gap * 2 : 0
+        let leftOutside = horizontal ? (hasBackward ? outsideX : 0) : outsideX
+        let rightOutside = horizontal ? (hasForward ? outsideX : 0) : outsideX
         let leftTick = horizontal ? tickWidth / 2 : tickWidth + (tickWidth > 0 ? gap : 0)
         let rightTick = horizontal ? tickWidth / 2 : secTickWidth + (secTickWidth > 0 ? gap : 0)
         let topTick = horizontal ? 0 : max(tickHeight / 2, secTickHeight / 2)
@@ -2786,10 +2799,11 @@ struct SVGRenderer {
                     label: { localS, index, rect in
                         let globalS = entry.seriesIndices[localS]
                         let val = Self.finite(series[globalS], index) ?? 0
-                        let px = horizontal ? (val >= 0 ? rect.x + rect.width : rect.x) : rect.x + rect.width / 2
-                        let py = horizontal ? rect.y + rect.height / 2 : (val >= 0 ? rect.y : rect.y + rect.height)
+                        let forward = plotScale.endsAtTopOrRight(val)
+                        let px = horizontal ? (forward ? rect.x + rect.width : rect.x) : rect.x + rect.width / 2
+                        let py = horizontal ? rect.y + rect.height / 2 : (forward ? rect.y : rect.y + rect.height)
                         seriesPts[localS].append((px, py, val))
-                        return renderBarLabel(labels[globalS][index], value: val,
+                        return renderBarLabel(labels[globalS][index], endAtTopOrRight: forward,
                             rect: rect, horizontal: horizontal, placements: placements)
                     })
                 for (localS, serEl) in groupStyles.enumerated() {
@@ -2898,12 +2912,14 @@ struct SVGRenderer {
     private struct ValueScale {
         let minimum: Double
         let range: Double
+        let reversed: Bool
 
         init(series: [ChartData.Series], catCount: Int, axis: XML.Element?) {
             self.init(extents: [PlotExtent(series: series, catCount: catCount, grouping: "standard")], axis: axis)
         }
 
         init(extents: [PlotExtent], axis: XML.Element?) {
+            reversed = axis?.firstChild(named: "c:orientation")?[attribute: "val"] == "maxMin"
             func bound(_ name: String) -> Double? {
                 guard let value = axis?.firstChild(named: name)?[attribute: "val"].flatMap(Double.init),
                       value.isFinite else { return nil }
@@ -2925,10 +2941,13 @@ struct SVGRenderer {
             range = high - low
         }
 
-        /// Where `value` sits in the plot, 0 at the bottom edge and 1 at the top.
+        func endsAtTopOrRight(_ value: Double) -> Bool { (value >= 0) != reversed }
+
+        /// Physical position from bottom to top or left to right. Keep the
+        /// numeric range ascending for ticks, clipping and arithmetic.
         func fraction(_ value: Double) -> Double {
-            guard value.isFinite else { return 0 }
-            return (value - minimum) / range
+            let t = value.isFinite ? (value - minimum) / range : (value > 0 ? 1.0 : 0.0)
+            return reversed ? 1 - t : t
         }
         var zeroFraction: Double { fraction(Swift.max(Swift.min(0, minimum + range), minimum)) }
     }

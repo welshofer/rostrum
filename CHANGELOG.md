@@ -6,7 +6,7 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
-- Respect reversed category and date-axis slots in classic Cartesian previews
+- Respect reversed numeric axes, category and date-axis slots in classic previews
   without changing source point order, styles or exported data.
 - `Sections.membershipSnapshot()` captures section IDs, names and original slide
   indices with one shared lookup for Lectern inspection and Markdown export.
