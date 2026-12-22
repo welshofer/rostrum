@@ -122,6 +122,46 @@ import Testing
         }
     }
 
+    @Test(arguments: [1.0, 1e-20])
+    func bubbleWidthUsesLinearRatiosWithoutChangingCoordinatesOrWorkbook(unit: Double) throws {
+        func make(_ mode: BubbleChartData.SizeMode) throws -> Data {
+            let deck = try Presentation()
+            var data = BubbleChartData(name: "Share", points: [
+                .init(x: 1, y: 2, size: 10 * unit), .init(x: 3, y: 4, size: 40 * unit)
+            ])
+            data.sizeMode = mode
+            try deck.slides[0].shapes.addBubbleChart(data, frame: .init(x: .zero, y: .zero, width: .inches(8), height: .inches(4)))
+            return try deck.serializedData()
+        }
+        let area = try Presentation(data: make(.area))
+        let saved = try make(.width)
+        let width = try Presentation(data: saved)
+        let defaultChart = try #require(area.charts.first)
+        let chart = try #require(width.charts.first)
+        #expect(defaultChart.bubbleSizeMode == .area)
+        #expect(defaultChart.plots.first?.firstChild(named: "c:sizeRepresents") == nil)
+        #expect(chart.bubbleSizeMode == .width)
+        #expect(chart.workbookPart?.blob == defaultChart.workbookPart?.blob)
+        #expect(chart.xySeries.first?.points == defaultChart.xySeries.first?.points)
+        let a = try descendants(XML.parse(Data(area.renderSVG(slideAt: 0).utf8)), "circle")
+        let w = try descendants(XML.parse(Data(width.renderSVG(slideAt: 0).utf8)), "circle")
+        try #require(a.count == 2 && w.count == 2)
+        for attribute in ["cx", "cy", "fill"] {
+            #expect(a.map { $0[attribute: attribute] } == w.map { $0[attribute: attribute] })
+        }
+        let large = try #require(Int(a[1][attribute: "r"] ?? ""))
+        #expect(a[1][attribute: "r"] == w[1][attribute: "r"])
+        let areaRadius = try #require(Int(a[0][attribute: "r"] ?? ""))
+        let widthRadius = try #require(Int(w[0][attribute: "r"] ?? ""))
+        #expect(abs(2 * areaRadius - large) <= 1)
+        #expect(abs(4 * widthRadius - large) <= 2)
+        #expect(try width.serializedData() == saved)
+        let setting = try #require(chart.plots.first?.firstChild(named: "c:sizeRepresents"))
+        setting[attribute: "val"] = nil
+        #expect(chart.bubbleSizeMode == .area)
+        #expect(try width.renderSVG(slideAt: 0) == area.renderSVG(slideAt: 0))
+    }
+
     @Test func compactBubbleVisibilityKeepsNegativeSizes() throws {
         let deck = try Presentation()
         try deck.slides[0].shapes.addBubbleChart(.init(name: "Net", points: [

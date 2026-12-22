@@ -22,6 +22,13 @@ The writer uses whole numbers: a test deck with the alternate spellings
 triggered a PowerPoint repair prompt, while its integer control opened cleanly.
 Previewing an imported deck does not normalize or repair it.
 
+Bubble charts default to proportional area. Set `BubbleChartData.sizeMode`
+to `.width` for proportional diameters (`c:sizeRepresents val="w"`).
+`Chart.bubbleSizeMode` reads the first plot's setting. In a 1:4 pair the
+diameter ratio is 1:2 for area and 1:4 for width, above the preview's minimum
+visible radius. Coordinates, workbook values and the CSV size column do not
+change. Absolute radii and clipping can differ from PowerPoint.
+
 On classic Cartesian charts, `maxMin` on a category or date axis reverses
 the displayed slots for category labels and plotted data, not the source
 series, point overrides or CSV rows. Date categories remain equally spaced;

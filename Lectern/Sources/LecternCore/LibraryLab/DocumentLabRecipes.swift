@@ -9,7 +9,7 @@ enum DocumentLabRecipes {
               limitations: ["A snapshot keeps slide positions, including failures, but does not copy slide contents. Read a new snapshot after reordering."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Move the copy to the end"),
         .init(.charts, title: "Chart gallery", summary: "Native category, XY, combo, waterfall and histogram charts with editable workbooks.",
-              operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "addExtendedChart", "ExtendedChart.series", "ExtendedChart.workbookPart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
+              operations: ["addChart", "addScatterChart", "addBubbleChart", "BubbleChartData.sizeMode", "Chart.bubbleSizeMode", "addComboChart", "addExtendedChart", "ExtendedChart.series", "ExtendedChart.workbookPart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
               limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks.",
                             "The waterfall uses Office 2016+ ChartEx. Its preview approximates the first series, not native style or pixel layout.",
                             "PowerPoint bins the histogram. The preview shows sample magnitudes and the CSV keeps the original observations.",
@@ -19,6 +19,7 @@ enum DocumentLabRecipes {
                             "The area chart reverses category positions, not its workbook. Calendar spacing and axis crossings remain approximate.",
                             "The combo line uses a reversed secondary scale: larger values plot lower. Axis crossings are approximate.",
                             "The gallery writes whole-number chart sizes for PowerPoint. Percent-suffixed sizes are a preview-only import check.",
+                            "Bubble width represents the sample size. The preview keeps a minimum visible radius, so tiny bubbles may look larger.",
                             "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
@@ -234,9 +235,11 @@ enum DocumentLabRecipes {
         ])
         try insertOverlay(trend, on: xy, plot: "c:scatterChart", before: "c:xVal")
         let bubbles = try deck.slides.add()
-        try LibraryLabSupport.text("Bubble · \(options.text)", on: bubbles)
+        try LibraryLabSupport.text("Bubble width · \(options.text)", on: bubbles)
         let bubblePoints = points.map { BubbleChartData.Point(x: $0.x, y: $0.y, size: $0.x * 5) }
-        try bubbles.shapes.addBubbleChart(.init(name: options.text, points: bubblePoints), frame: LibraryLabSupport.frame(), colors: palette, options: styles)
+        var bubbleData = BubbleChartData(name: options.text, points: bubblePoints)
+        bubbleData.sizeMode = .width
+        try bubbles.shapes.addBubbleChart(bubbleData, frame: LibraryLabSupport.frame(), colors: palette, options: styles)
         let combo = try deck.slides.add()
         try LibraryLabSupport.text("Combo · primary bars, secondary line", on: combo)
         try combo.shapes.addComboChart(.init(categories: data.categories, groups: [
@@ -381,6 +384,14 @@ enum DocumentLabRecipes {
                 scatterSVG.contains("data-rostrum-chart-role=\"trendline\""),
                 "The saved scatter series retains a native linear trendline and its preview stroke."))
             let bubble = try firstChart(reopened.slides[kinds.count + 1])
+            let bubbleSVG = try XML.parse(Data(reopened.renderSVG(slideAt: kinds.count + 1).utf8))
+            let radii = bubbleSVG.children(named: "svg").flatMap { $0.children(named: "circle") }
+                .compactMap { $0[attribute: "r"].flatMap(Double.init) }
+            let middle = bubblePoints.count / 2 - 1
+            checks.append(.init("Width-scaled bubbles", bubble.bubbleSizeMode == .width &&
+                radii.count == bubblePoints.count &&
+                abs(radii[middle] - radii[bubblePoints.count - 1] * bubblePoints[middle].size / bubblePoints[bubblePoints.count - 1].size) <= 2,
+                "Bubble diameters follow the original size ratios rather than their square roots."))
             checks.append(.init("XY points read back", scatter.xySeries.first?.points == points.map { Chart.XYPoint(x: $0.x, y: $0.y) } && bubble.xySeries.first?.points == bubblePoints.map { Chart.XYPoint(x: $0.x, y: $0.y, size: $0.size) }, "Scatter coordinates and bubble sizes survive."))
             let last = try firstChart(reopened.slides[kinds.count + 2])
             checks.append(.init("Combo groups read back", last.isCombo && last.plotTypes == ["barChart", "lineChart"] && last.series.map(\.values) == data.series.map(\.values), "Primary bars and secondary line share categories."))

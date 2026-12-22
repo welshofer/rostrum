@@ -216,9 +216,11 @@ enum ChartXML {
             bubble.appendElement(bubbleSeries(index: i, series: series, color: colors?[safe: i]))
         }
         if let d = options.dataLabels { bubble.appendElement(dLbls(d, plot: "c:bubbleChart", text: options.text)) }
-        // Sizes are areas, not radii — PowerPoint's own default.
         bubble.appendElement(V("c:bubbleScale", "100"))
         bubble.appendElement(V("c:showNegBubbles", "0"))
+        if data.sizeMode != .area {
+            bubble.appendElement(V("c:sizeRepresents", data.sizeMode.rawValue))
+        }
         bubble.appendElement(V("c:axId", xValAxID))
         bubble.appendElement(V("c:axId", yValAxID))
         plotArea.appendElement(bubble)

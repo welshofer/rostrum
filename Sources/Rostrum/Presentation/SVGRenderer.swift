@@ -2594,6 +2594,10 @@ struct SVGRenderer {
             if kind == "bubbleChart" {
                 let showNeg = Self.chartFlag(plot?.firstChild(named: "c:showNegBubbles"))
                 let bubbleScale = Double(Self.chartPercent(plot?.firstChild(named: "c:bubbleScale"), in: 0...300) ?? 100) / 100.0
+                let sizeMode = chart.bubbleSizeMode
+                if sizeMode == nil {
+                    diagnostics.record(.chartApproximation, .approximation, "Unknown bubble size setting; preview uses area.")
+                }
                 let sizes = xyEntries.flatMap { $0.points.prefix(catCount) }.compactMap(\.size).filter {
                     $0.isFinite && ($0 > 0 || (showNeg && $0 < 0))
                 }.map(abs)
@@ -2607,7 +2611,8 @@ struct SVGRenderer {
                         guard rawSize.isFinite, rawSize > 0 || (showNeg && rawSize < 0) else { continue }
                         let px = area.x + area.width * xScale.fraction(xVal)
                         let py = area.y + area.height * (1 - yScale.fraction(yVal))
-                        let r = max(Double(2 * emuPerPoint), maxRadius * sqrt(abs(rawSize) / max(maxSize, 1e-12)))
+                        let ratio = min(1, abs(rawSize) / maxSize)
+                        let r = max(Double(2 * emuPerPoint), maxRadius * (sizeMode == .width ? ratio : sqrt(ratio)))
                         let ptColor = color(s, index)
                         let stroke = ptColor == "none" ? "none" : ptColor
                         body += "<circle cx=\"\(coord(px))\" cy=\"\(coord(py))\" r=\"\(coord(r))\" fill=\"\(ptColor)\" fill-opacity=\"0.65\" stroke=\"\(stroke)\" stroke-width=\"12700\"/>"

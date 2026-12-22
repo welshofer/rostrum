@@ -140,6 +140,8 @@ import Rostrum
         #expect(trend[attribute: "x1"] != trend[attribute: "x2"])
         #expect(trend[attribute: "y1"] != trend[attribute: "y2"])
         #expect(reopened.charts[10].xySeries.first?.points.last?.size == 15)
+        #expect(reopened.charts[10].bubbleSizeMode == .width)
+        #expect(reopened.charts[9].bubbleSizeMode == nil)
         let svg = try XML.parse(Data(reopened.renderSVG(slideAt: 12).utf8))
         let errors = svg.children(named: "line").filter { $0[attribute: "data-rostrum-chart-role"] == "error-bar" }
         try #require(errors.count == 3)
@@ -164,6 +166,8 @@ import Rostrum
         let result = try LibraryLab.run(.charts, options: .init(text: "Revenue", sampleSize: 3), in: parent)
         #expect(result.passed, "\(result.checks.filter { !$0.passed })")
         let exported = try DeckExporter.export(deckAt: result.afterURL, into: result.directory.appendingPathComponent("export"))
+        let sizes = try String(contentsOf: exported.directory.appendingPathComponent("slide-11/chart-1.csv"), encoding: .utf8)
+        #expect(sizes.contains("Series,X,Y,Size\r\nRevenue,1,1,5\r\nRevenue,2,4,10\r\nRevenue,3,9,15"))
         let waterfall = try String(contentsOf: exported.directory.appendingPathComponent("slide-14/chart-1.csv"), encoding: .utf8)
         #expect(waterfall.contains("Category,Units\r\nStart,30\r\nAdded,12\r\nRemoved,-5\r\nTotal,37"))
         let inspection = try DeckInspector.inspect(deckAt: result.afterURL)
