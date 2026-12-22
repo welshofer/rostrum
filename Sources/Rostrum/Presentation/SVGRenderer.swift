@@ -1549,6 +1549,19 @@ struct SVGRenderer {
         return value == "1" || value == "true"
     }
 
+    /// Chart size unions use whole percentages with or without a suffix,
+    /// unlike DrawingML paint, whose bare numbers are thousandths of a percent.
+    private static func chartPercent(_ element: XML.Element?, in range: ClosedRange<Int>,
+                                     ifEmpty: Int? = nil) -> Int? {
+        guard let element else { return nil }
+        guard let token = element[attribute: "val"] else { return ifEmpty }
+        guard token.hasSuffix("%") else { return element.boundedInt("val", in: range) }
+        let digits = token.dropLast()
+        guard digits.first != "+", digits.first != "-" || range.lowerBound < 0,
+              let value = Int(digits), range.contains(value) else { return nil }
+        return value
+    }
+
     private func chartLabels(plot: XML.Element?, series: [XML.Element], chartText: XML.Element?,
                              kind: String, seriesPlots: [XML.Element] = []) -> [ChartLabels] {
         var formats: [String: ChartNumberFormat] = [:]
@@ -2575,7 +2588,7 @@ struct SVGRenderer {
             var decorations = ""
             if kind == "bubbleChart" {
                 let showNeg = Self.chartFlag(plot?.firstChild(named: "c:showNegBubbles"))
-                let bubbleScale = Double(plot?.firstChild(named: "c:bubbleScale")?.boundedInt("val", in: 0...300) ?? 100) / 100.0
+                let bubbleScale = Double(Self.chartPercent(plot?.firstChild(named: "c:bubbleScale"), in: 0...300) ?? 100) / 100.0
                 let sizes = xyEntries.flatMap { $0.points.prefix(catCount) }.compactMap(\.size).filter {
                     $0.isFinite && ($0 > 0 || (showNeg && $0 < 0))
                 }.map(abs)
@@ -2801,8 +2814,8 @@ struct SVGRenderer {
             if ["barChart", "bar3DChart"].contains(entry.kind) {
                 var seriesPts: [[(x: Double, y: Double, val: Double)]] = Array(repeating: [], count: groupSeries.count)
                 out += barBody(groupSeries, slots: entry.slots, scale: plotScale, plot: entry.extent, horizontal: horizontal,
-                    gapWidth: entry.element.firstChild(named: "c:gapWidth")?.boundedInt("val", in: 0...500) ?? 150,
-                    overlap: entry.element.firstChild(named: "c:overlap")?.boundedInt("val", in: -100...100),
+                    gapWidth: Self.chartPercent(entry.element.firstChild(named: "c:gapWidth"), in: 0...500) ?? 150,
+                    overlap: Self.chartPercent(entry.element.firstChild(named: "c:overlap"), in: -100...100),
                     plotX: area.x, plotY: area.y, plotW: area.width, plotH: area.height,
                     color: { localS, pt in color(entry.seriesIndices[localS], pt) },
                     label: { localS, index, rect in
@@ -3204,7 +3217,7 @@ struct SVGRenderer {
         let doughnut = kind == "doughnutChart"
         // Doughnuts are stroked arcs rather than a pie with a punched hole, so
         // they don't need to know the slide background color.
-        let hole = Double(plot?.firstChild(named: "c:holeSize")?.boundedInt("val", in: 10...90) ?? 58) / 100
+        let hole = Double(Self.chartPercent(plot?.firstChild(named: "c:holeSize"), in: 1...90, ifEmpty: 10) ?? 58) / 100
         let ringWidth = radius * (1 - hole)
         let ringRadius = radius - ringWidth / 2
         var out = ""

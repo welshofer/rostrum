@@ -16,6 +16,7 @@ enum DocumentLabRecipes {
                             "Scatter includes a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
                             "The area chart reverses category positions, not its workbook. Calendar spacing and axis crossings remain approximate.",
                             "The combo line uses a reversed secondary scale: larger values plot lower. Axis crossings are approximate.",
+                            "The gallery writes whole-number chart sizes for PowerPoint. Percent-suffixed sizes are a preview-only import check.",
                             "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
@@ -309,6 +310,21 @@ enum DocumentLabRecipes {
                     checks.append(.init("\(kind) data labels preview", preview.contains("data-rostrum-chart-role=\"data-label\""),
                         "Saved chart value or percentage labels are present in the measured SVG preview; crowded omissions remain diagnosed."))
                     let svg = try XML.parse(Data(preview.utf8))
+                    if kind == .doughnut {
+                        // PowerPoint may request repair for a percent suffix. Exercise
+                        // the alternate spelling only on a disposable, unsaved copy.
+                        let copy = try Presentation(data: reopened.serializedData())
+                        let variant = try firstChart(copy.slides[index])
+                        guard let hole = try variant.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?
+                            .firstChild(named: "c:doughnutChart")?.firstChild(named: "c:holeSize"),
+                              let value = hole[attribute: "val"], Int(value) != nil else {
+                            throw RostrumError.packageInvalid("Missing integral gallery hole size")
+                        }
+                        hole[attribute: "val"] = value + "%"
+                        let alternate = try copy.renderSVG(slideAt: index)
+                        checks.append(.init("Doughnut hole size spellings", alternate == preview,
+                            "The saved integer and the imported percent token give the same ring and labels."))
+                    }
                     if kind == .line || kind == .pie {
                         let keys = svg.children(named: "g").filter { $0[attribute: "data-rostrum-chart-role"] == "legend" }
                         let visible = kind == .line ? [data.series[1].name] : Array(data.categories.dropFirst())

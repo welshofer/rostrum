@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Preview percentage spellings of bar gaps, overlaps, bubble scales and
+  doughnut holes without changing the integer settings written for PowerPoint.
 - Stop formatting chart data labels at the first overflow beyond the
   512-label preview limit without dropping later plots.
 - Respect reversed numeric axes, category and date-axis slots in classic previews

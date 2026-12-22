@@ -16,6 +16,12 @@ default to true when present without `val`. This is distinct from omitting
 the element, which keeps the existing chart or inherited setting. This rule
 does not apply to arbitrary extension elements.
 
+For bar gap width and overlap, bubble scale and doughnut hole size, previews
+read both whole numbers and the equivalent percent-suffixed chart tokens.
+The writer uses whole numbers: a test deck with the alternate spellings
+triggered a PowerPoint repair prompt, while its integer control opened cleanly.
+Previewing an imported deck does not normalize or repair it.
+
 On classic Cartesian charts, `maxMin` on a category or date axis reverses
 the displayed slots for category labels and plotted data, not the source
 series, point overrides or CSV rows. Date categories remain equally spaced;

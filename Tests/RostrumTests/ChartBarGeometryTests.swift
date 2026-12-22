@@ -80,6 +80,26 @@ import Testing
         #expect(abs(spaced.bar - spaced.slot / 4) < spaced.slot * 0.002)
     }
 
+    @Test func percentTokensHaveTheSameBarGeometryAsWholeNumbers() throws {
+        let (deck, chart) = try make(series: 2)
+        let plot = try #require(descendants(chart, "c:barChart").first)
+        set("c:gapWidth", 40, on: plot)
+        set("c:overlap", -50, on: plot)
+        let normal = try deck.renderSVG(slideAt: 0)
+        plot.firstChild(named: "c:gapWidth")?[attribute: "val"] = "040%"
+        plot.firstChild(named: "c:overlap")?[attribute: "val"] = "-50%"
+        #expect(try deck.renderSVG(slideAt: 0) == normal)
+        set("c:gapWidth", nil, on: plot)
+        set("c:overlap", nil, on: plot)
+        let fallback = try deck.renderSVG(slideAt: 0)
+        #expect(fallback != normal)
+        set("c:gapWidth", 501, on: plot)
+        set("c:overlap", -101, on: plot)
+        plot.firstChild(named: "c:gapWidth")?[attribute: "val"] = "501%"
+        plot.firstChild(named: "c:overlap")?[attribute: "val"] = "-101%"
+        #expect(try deck.renderSVG(slideAt: 0) == fallback)
+    }
+
     @Test func stackedSeriesShareOneColumnWhateverTheOverlapSays() throws {
         let (deck, chart) = try make(.barStacked, series: 3)
         let plot = try #require(descendants(chart, "c:barChart").first)

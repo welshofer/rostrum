@@ -103,6 +103,25 @@ import Testing
         #expect(try text(deck.renderSVG(slideAt: 0)).isEmpty)
     }
 
+    @Test func doughnutPercentageAndCompactHoleUseTheNativeBounds() throws {
+        let (deck, root) = try make(.doughnut)
+        let hole = try #require(descendants(root, "c:holeSize").first)
+        func preview(_ value: String?) throws -> String {
+            hole[attribute: "val"] = value
+            return try deck.renderSVG(slideAt: 0)
+        }
+        let narrow = try preview("1%")
+        let wide = try preview("90%")
+        #expect(narrow != wide)
+        #expect(try preview("1") == narrow)
+        #expect(try preview("90") == wide)
+        #expect(try preview(nil) == preview("10"))
+        let fallback = try preview("58")
+        for token in ["0%", "91%", "60%%", "50.0%", "1e1%", "+60%", "9999999999999999999999%"] {
+            #expect(try preview(token) == fallback)
+        }
+    }
+
     @Test func compactBubbleVisibilityKeepsNegativeSizes() throws {
         let deck = try Presentation()
         try deck.slides[0].shapes.addBubbleChart(.init(name: "Net", points: [
@@ -119,6 +138,12 @@ import Testing
         let compact = try deck.renderSVG(slideAt: 0)
         show[attribute: "val"] = "1"
         #expect(try deck.renderSVG(slideAt: 0) == compact)
+        let scale = try #require(chart.plots.first?.firstChild(named: "c:bubbleScale"))
+        scale[attribute: "val"] = "150%"
+        let enlarged = try deck.renderSVG(slideAt: 0)
+        #expect(enlarged != compact)
+        scale[attribute: "val"] = "150"
+        #expect(try deck.renderSVG(slideAt: 0) == enlarged)
     }
 
     @Test func seriesAndPointLabelOverridesCanSuppressAndRestyleValues() throws {
