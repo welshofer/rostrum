@@ -70,7 +70,7 @@ visible in Lectern and in its JSON report.
 | Mixed faces and exact spacing | 12 native cases and 96 glyphs with equivalent vertical metrics across distinct actual fonts; exact spacing and anchored/scaled controls; both computed fitting APIs in a 40 pt frame; exact saved inspector previews and extracted text | [Platform mixed spacing](../Lectern/Sources/LecternCore/LibraryLab/PlatformMixedFaceSpacingRecipe.swift) |
 | Tab stops and justified fields | Four standard tab alignments with visible guides; adjustable numeric rows and stop positions; tab-aware Latin justification and a shared table cell; public tab properties and exact spans after reopening | [Platform tabs](../Lectern/Sources/LecternCore/LibraryLab/PlatformTabRecipe.swift) |
 | Pictures and image fills | Image formats and metadata, crop, rotation, deduplication, independent replacement, image fills and retained geometry | Drawing |
-| Edit a table grid | Merge topology, unmerge, insert/delete/move/reorder rows and columns; independent permutations and atomic refusals | Drawing |
+| Edit a table grid | Merge topology, unmerge, insert/delete/move/reorder rows and columns; independent permutations and atomic refusals including an empty grid | Drawing |
 | 74 native table styles | Complete native enum gallery, headers/footers/banding/RTL | Drawing |
 | Cell appearance | Border edges/diagonals, fills, text, padding, direction, inheritance and custom styles | Drawing |
 | Table defaults and border joins | Twelve native specimens; absent applied styles, unequal border joins and public style comparison; preserved import defaults and exact saved previews | [Platform table defaults](../Lectern/Sources/LecternCore/LibraryLab/PlatformTableDefaultsRecipe.swift) |

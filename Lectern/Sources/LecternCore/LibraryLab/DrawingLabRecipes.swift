@@ -23,7 +23,8 @@ enum DrawingLabRecipes {
               inputs: [.text, .accent, .alternative], alternativeLabel: "Use asymmetric crop and negative rotation"),
         .init(.tableStructure, title: "Edit a table grid", summary: "Merge, expand, split, insert, delete, move and reorder rows and columns with atomic refusal checks.",
               operations: ["ShapeCollection.addTable", "Table.setContents", "Table.columnWidths", "Table.rowHeights", "Table.setColumnWidth", "Table.setRowHeight", "Table.merge", "Table.mergeInfo", "Table.mergedRegions", "Table.unmerge", "Table.insertRow", "Table.insertColumn", "Table.removeRow", "Table.removeColumn", "Table.moveRow", "Table.moveColumn", "Table.reorderRows", "Table.reorderColumns"],
-              limitations: ["Unmerge preserves the origin; text discarded by merge cannot be recovered. Moves that split a merge are refused."],
+              limitations: ["New tables need positive dimensions and enough space for the empty grid in one package entry.",
+                            "Unmerge preserves the origin; text discarded by merge cannot be recovered. Moves that split a merge are refused."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Leave a final horizontal merge"),
         .init(.tableStyles, title: "74 native table styles", summary: "Every native style with visible names and paired header/banding variants.",
               operations: ["BuiltInTableStyle.allCases", "Table.applyBuiltInStyle", "Table.builtInStyle", "Table.firstRowHeader", "Table.lastRowFooter", "Table.firstColumnHeader", "Table.lastColumnFooter", "Table.bandedRows", "Table.bandedColumns", "Table.rightToLeft"],
@@ -365,6 +366,9 @@ enum DrawingLabRecipes {
         try table.merge(row: 0, column: 0, rowSpan: 2, columnSpan: 2)
         expected[0][1] = ""; expected[1][0] = ""; expected[1][1] = ""
         var checks = [LibraryLabCheck("Merge reports covered cells", try table.mergeInfo(row: 1, column: 1) == TableMergeRegion(row: 0, column: 0, rowSpan: 2, columnSpan: 2), "Covered cells resolve to their origin and span.")]
+        checks.append(try refused("Empty grid is rejected before insertion", deck: deck) {
+            try slide.shapes.addTable(rows: 0, columns: n, frame: LibraryLabSupport.frame())
+        })
         checks.append(try refused("Overlapping merge is atomic", deck: deck) { try table.merge(row: 1, column: 1, rowSpan: 1, columnSpan: 2) })
         checks.append(try refused("Move splitting a merge is atomic", deck: deck) { try table.moveRow(from: 0, to: n - 1) })
         try table.insertRow(at: 1, height: .inches(0.4))
