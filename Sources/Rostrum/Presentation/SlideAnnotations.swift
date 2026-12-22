@@ -64,7 +64,7 @@ extension Slides {
             || (byte >= 0x61 && byte <= 0x66)
     }
 
-    private static func freshCloneURI(like source: PackURI, reservedLower: inout Set<String>) -> PackURI {
+    private static func freshCloneURI(like source: PackURI, reserve: (PackURI) -> Bool) -> PackURI {
         let dir = source.baseURI == "/" ? "" : source.baseURI
         let name = source.filename
         let ext = source.ext
@@ -88,17 +88,19 @@ extension Slides {
         var n = 1
         while true {
             let candidate = PackURI("\(dir)/\(prefix)\(n)\(extPart)")
-            if reservedLower.insert(candidate.value.lowercased()).inserted {
-                return candidate
-            }
+            if reserve(candidate) { return candidate }
             n += 1
         }
     }
 
     func copySlideAnnotations(from source: Part, to destination: PackURI, slideID: Int) throws
         -> (relationships: [Relationship], parts: [Part], legacyAuthors: LegacyAnnotationAuthorImport?) {
-        var reservedLower = Set(package.parts.keys.map { $0.value.lowercased() })
-        reservedLower.insert(destination.value.lowercased())
+        // Installed and carried entries are already indexed. Only names staged
+        // by this copy are not yet visible in the package.
+        var stagedNames: Set<String> = [OPCPackage.asciiLowercased(destination.value)]
+        func reserve(_ uri: PackURI) -> Bool {
+            !package.isPartNameReserved(uri) && stagedNames.insert(OPCPackage.asciiLowercased(uri.value)).inserted
+        }
         var annotationClones: [PackURI: Part] = [:]
         var ownedObjectClones: [PackURI: Part] = [:]
         var parts: [Part] = []
@@ -127,7 +129,7 @@ extension Slides {
                 ownedObjectClones[originalURI] = existing
                 return existing.uri
             }
-            let cloneURI = Self.freshCloneURI(like: original.uri, reservedLower: &reservedLower)
+            let cloneURI = Self.freshCloneURI(like: original.uri, reserve: reserve)
             let clone = try original.cloned(uri: cloneURI)
             ownedObjectClones[originalURI] = clone
             ownedObjectClones[original.uri] = clone
@@ -185,7 +187,7 @@ extension Slides {
                         else if relationship.type == ModernComments.commentsRelType { prefix = "/ppt/comments/modernComment_" }
                         else { prefix = "/ppt/comments/comment" }
                         var uri = PackURI("\(prefix)\(n).xml")
-                        while !reservedLower.insert(uri.value.lowercased()).inserted {
+                        while !reserve(uri) {
                             n += 1
                             uri = PackURI("\(prefix)\(n).xml")
                         }

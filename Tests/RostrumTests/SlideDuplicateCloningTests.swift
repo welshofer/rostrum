@@ -3,6 +3,40 @@ import Testing
 @testable import Rostrum
 
 @Suite struct SlideDuplicateCloningTests {
+    @Test func stagedSlideCopiesDoNotConsumeCarriedRelationshipStreams() throws {
+        let seed = try Presentation()
+        let slide = try seed.slides[0]
+        try slide.setNotes("Keep the notes")
+        try slide.shapes.addChart(.line, data: .init(categories: ["A", "B"], values: [2, 5]),
+                                  frame: .init(x: .zero, y: .zero, width: .inches(5), height: .inches(4)))
+        let reader = try ZipReader(data: seed.serializedData())
+        var zip = ZipWriter()
+        for name in reader.entryNames { zip.addFile(name: name, data: try reader.data(forEntry: name)) }
+        let streams = ["ppt/slides/_rels/SLIDE2.xml.rels", "ppt/charts/_rels/chart2.xml.rels",
+                       "ppt/notesSlides/_rels/notesSlide2.xml.rels"]
+        let payload = Relationships().serialized()
+        for name in streams { zip.addFile(name: name, data: payload) }
+        let bytes = try zip.finalize()
+        for importing in [false, true] {
+            let deck = try Presentation(data: bytes)
+            if importing {
+                try deck.slides.import(from: seed, at: 0)
+            } else {
+                try deck.slides.duplicate(at: 0)
+            }
+            let saved = try deck.serializedData()
+            let archive = try ZipReader(data: saved)
+            for name in streams { #expect(try archive.data(forEntry: name) == payload) }
+            let reopened = try Presentation(data: saved)
+            let copy = try reopened.slides[1]
+            #expect(copy.part.uri.value == "/ppt/slides/slide3.xml")
+            #expect(copy.charts.first?.part.uri.value == "/ppt/charts/chart3.xml")
+            #expect(copy.charts.first?.workbookPart?.uri != reopened.charts.first?.workbookPart?.uri)
+            #expect(copy.notesParagraphs == ["Keep the notes"])
+            #expect(try reopened.serializedData() == saved)
+        }
+    }
+
     @Test func duplicateDeepClonesChartsExtendedChartsWorkbooksAndSmartArtIndependently() throws {
         let deck = try Presentation()
         let slide0 = try deck.slides[0]

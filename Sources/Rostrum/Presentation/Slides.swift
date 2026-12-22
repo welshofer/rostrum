@@ -340,7 +340,7 @@ public final class Slides: Sequence {
         var n = Swift.max(1, package.nextSlideNumberHint)
         while true {
             let uri = PackURI("/ppt/slides/slide\(n).xml")
-            if !package.hasEntryCaseInsensitive(uri) {
+            if !package.isPartNameReserved(uri) {
                 return (uri, n)
             }
             n += 1
