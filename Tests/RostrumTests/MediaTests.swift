@@ -105,6 +105,34 @@ import Testing
         #expect(deck.package.contentTypes.defaults["mov"] == "video/quicktime")
     }
 
+    @Test func clipNumberingTracksStagedNamesRemovalAndCarriedStreams() throws {
+        let original = try ZipReader(data: Presentation().serializedData())
+        var zip = ZipWriter()
+        for name in original.entryNames { zip.addFile(name: name, data: try original.data(forEntry: name)) }
+        zip.addFile(name: "ppt/media/MEDIA7.opaque", data: Data([7]))
+        let streams = ["ppt/media/_rels/media8.mp4.rels", "ppt/media/_rels/IMAGE1.PNG.RELS"]
+        let payload = Relationships().serialized()
+        for name in streams { zip.addFile(name: name, data: payload) }
+        let deck = try Presentation(data: zip.finalize())
+        let package = deck.package
+        let shapes = try deck.slides[0].shapes
+        let movie = try shapes.addMedia(clip, format: .mp4, frame: frame)
+        #expect(movie.mediaPart?.uri.filename == "media9.mp4")
+        #expect(movie.imagePart?.uri.filename == "image2.png")
+        let staged = Part(uri: PackURI("/ppt/media/Media21.mov"), contentType: MediaFormat.mov.contentType, blob: Data([21]))
+        package.installStagedPart(staged)
+        #expect(package.nextClipURI(fileExtension: "wav").filename == "media22.wav")
+        package.removePart(at: staged.uri)
+        let audio = try shapes.addMedia(Data([10]), format: .wav, frame: frame)
+        #expect(audio.mediaPart?.uri.filename == "media10.wav")
+        let saved = try ZipReader(data: deck.serializedData())
+        for name in streams { #expect(try saved.data(forEntry: name) == payload) }
+        let pruned = try Presentation(data: zip.finalize())
+        #expect(pruned.package.nextClipURI(fileExtension: "wav").filename == "media8.wav")
+        pruned.package.prune()
+        #expect(pruned.package.nextClipURI(fileExtension: "wav").filename == "media1.wav")
+    }
+
     @Test func theSameClipEmbeddedTwiceIsStoredOnce() throws {
         let deck = try Presentation()
         let shapes = try deck.slides[0].shapes

@@ -317,6 +317,7 @@ public final class OPCPackage {
     private var untypedLowerSet: Set<String>?
     /// Per-extension high-water number for `/ppt/media/image<N>.<ext>` allocation.
     private var nextMediaNumberByExt: [String: Int] = [:]
+    private var clipNumbers: ClipNumbers?
     var nextSlideNumberHint: Int = 1
 
     static func asciiLowercased(_ value: String) -> String {
@@ -329,6 +330,7 @@ public final class OPCPackage {
 
     private func registerPartURI(_ uri: PackURI) {
         let lower = Self.asciiLowercased(uri.value)
+        clipNumbers?.record(lower)
         if let existing = partURIByLower[lower] {
             if existing != uri {
                 var list = caseCollidingURIs[lower] ?? []
@@ -413,6 +415,45 @@ public final class OPCPackage {
         }
     }
 
+    /// Audio and video share one numeric sequence. Very large stems reserve
+    /// their own slots but must not drive the high-water mark (e.g. Int.max).
+    private struct ClipNumbers {
+        var next = 1
+        var large: Set<Int> = []
+
+        mutating func record(_ lowerURI: String) {
+            let prefix = "/ppt/media/media"
+            guard lowerURI.hasPrefix(prefix),
+                  let number = Int(lowerURI.dropFirst(prefix.count).prefix { $0 != "." }),
+                  number >= next else { return }
+            if number < 1_000_000 {
+                next = number + 1
+            } else {
+                large.insert(number)
+            }
+            while large.remove(next) != nil { next += 1 }
+        }
+    }
+
+    func nextClipURI(fileExtension ext: String) -> PackURI {
+        let numbers: ClipNumbers
+        if let clipNumbers {
+            numbers = clipNumbers
+        } else {
+            var index = ClipNumbers()
+            for key in partURIByLower.keys { index.record(key) }
+            for entry in untypedEntries { index.record("/" + Self.asciiLowercased(entry.name)) }
+            clipNumbers = index
+            numbers = index
+        }
+        var n = numbers.next
+        while true {
+            let uri = PackURI("/ppt/media/media\(n).\(ext)")
+            if !numbers.large.contains(n), !isPartNameReserved(uri) { return uri }
+            n += 1
+        }
+    }
+
     // Indexed by size plus CRC, with exact-byte verification for collisions.
     private struct MediaKey: Hashable { let size: Int; let crc: UInt32 }
     private var mediaIndex: [MediaKey: [PackURI]]?
@@ -470,7 +511,7 @@ public final class OPCPackage {
         }
         var n = nextMediaNumberByExt[ext] ?? 1
         var uri = PackURI("/ppt/media/image\(n).\(ext)")
-        while hasEntryCaseInsensitive(uri) {
+        while isPartNameReserved(uri) {
             n += 1
             uri = PackURI("/ppt/media/image\(n).\(ext)")
         }
@@ -812,6 +853,7 @@ public final class OPCPackage {
         if let old = compressionCache.removeValue(forKey: uri) { compressionCacheBytes -= old.cost }
         if lower.hasPrefix("/ppt/media/") {
             mediaIndex = nil
+            clipNumbers = nil
             nextMediaNumberByExt.removeAll()
         } else if lower.hasPrefix("/ppt/slides/") {
             nextSlideNumberHint = 1
@@ -879,6 +921,7 @@ public final class OPCPackage {
         untypedEntries.removeAll()
         untypedExtensions = []
         untypedLowerSet = nil
+        clipNumbers = nil
         nextSlideNumberHint = 1
         nextMediaNumberByExt.removeAll()
         return orphans

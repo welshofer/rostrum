@@ -120,31 +120,7 @@ public extension ShapeCollection {
         if let existing {
             mediaURI = existing
         } else {
-            let untypedLower = Set(package.untypedEntries.map { "/" + $0.name.lowercased() })
-            var usedStems: Set<Int> = []
-            var highestBounded = 0
-            for lower in package.parts.keys.map({ $0.value.lowercased() }) + Array(untypedLower) {
-                guard lower.hasPrefix("/ppt/media/media") else { continue }
-                let filename = lower.dropFirst("/ppt/media/".count)
-                let stem = filename.prefix(while: { $0 != "." }).dropFirst("media".count)
-                // Bounded: stems come from zip entry names, so keep the max
-                // search below 1_000_000 to avoid Int.max overflow while still
-                // tracking every existing numeric stem to prevent collisions.
-                guard let n = Int(stem), n >= 0 else { continue }
-                usedStems.insert(n)
-                if n < 1_000_000, n > highestBounded { highestBounded = n }
-            }
-            var candidate = highestBounded + 1
-            while true {
-                let probe = PackURI("/ppt/media/media\(candidate).\(format.fileExtension)")
-                if !usedStems.contains(candidate),
-                   (try? package.part(at: probe)) == nil,
-                   !untypedLower.contains(probe.value.lowercased()) {
-                    mediaURI = probe
-                    break
-                }
-                candidate += 1
-            }
+            mediaURI = package.nextClipURI(fileExtension: format.fileExtension)
             let media = package.addPart(uri: mediaURI, contentType: format.contentType, blob: data)
             package.registerContentType(for: media, preferredDefault: format.contentType)
         }
