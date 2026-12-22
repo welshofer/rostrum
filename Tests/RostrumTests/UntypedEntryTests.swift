@@ -64,6 +64,20 @@ import Testing
         #expect(package.untypedEntries.contains { $0.name == "[trash]/0000.dat" })
     }
 
+    @Test func importingAndDuplicatingWorkbooksKeepUnrelatedXLSXUntyped() throws {
+        let other = PackURI("/ppt/embeddings/Other.XLSX")
+        let dest = try Presentation(data: deckWithTrash(other.memberName))
+        let source = try Presentation()
+        try source.slides[0].shapes.addChart(.line, data: .init(categories: ["A", "B"], values: [3, 7]),
+                                            frame: .init(x: .zero, y: .zero, width: .inches(6), height: .inches(4)))
+        try dest.slides.import(from: source, at: 0)
+        try dest.slides.duplicate(at: 1)
+        let copy = try Presentation(data: dest.serializedData())
+        #expect(copy.package.contentTypes.declaredContentType(for: other) == nil)
+        #expect(copy.package.untypedEntries.contains { $0.name == other.memberName })
+        #expect(copy.charts.compactMap { $0.workbookPart?.contentType } == [ContentType.xlsx, ContentType.xlsx])
+    }
+
     @Test func theDeckItselfOpensAndIsUsable() throws {
         let deck = try Presentation(data: try deckWithTrash())
         #expect(deck.slides.count == 1, "the real content survived the malformed entry")

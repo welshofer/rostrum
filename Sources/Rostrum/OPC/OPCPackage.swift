@@ -294,6 +294,7 @@ public final class OPCPackage {
     /// `Part`s — a `Part` without a content type has no legal serialization —
     /// and dropping them would break the round trip.
     private(set) var untypedEntries: [CarriedEntry] = []
+    private lazy var untypedExtensions = Set(untypedEntries.map { PackURI("/" + $0.name).ext })
 
     /// Diagnostics from `read`: carried entries (directory placeholders,
     /// orphan `.rels` streams) that could not be decoded and were dropped, or
@@ -397,6 +398,21 @@ public final class OPCPackage {
             (!orphanRelationshipStreams.isEmpty && orphanRelationshipNames.contains(Self.asciiLowercased(uri.relsURI.memberName)))
     }
 
+    /// Prefer the usual extension default only when no other member would
+    /// change type. A local override also preserves nonstandard imported types.
+    func registerContentType(for part: Part, preferredDefault: String) {
+        let ext = part.uri.ext
+        if part.contentType == preferredDefault, contentTypes.defaults[ext] == nil,
+           !untypedExtensions.contains(ext) {
+            contentTypes.setDefault(extension: ext, contentType: preferredDefault)
+        }
+        if contentTypes.defaults[ext] == part.contentType {
+            contentTypes.removeOverride(partName: part.uri)
+        } else {
+            contentTypes.setOverride(partName: part.uri, contentType: part.contentType)
+        }
+    }
+
     // Indexed by size plus CRC, with exact-byte verification for collisions.
     private struct MediaKey: Hashable { let size: Int; let crc: UInt32 }
     private var mediaIndex: [MediaKey: [PackURI]]?
@@ -431,23 +447,25 @@ public final class OPCPackage {
         mediaIndex = index
     }
 
-    func matchingMedia(for data: Data) -> Part? {
+    func matchingMedia(for data: Data, contentType: String? = nil) -> Part? {
         ensureMediaIndex()
         for uri in mediaIndex?[mediaKey(data)] ?? [] {
-            if let part = parts[uri], (try? part.decodedData()) == data { return part }
+            if let part = parts[uri], contentType == nil || part.contentType == contentType,
+               (try? part.decodedData()) == data { return part }
         }
         return nil
     }
 
     /// Single-CRC content-deduplicated media insertion under `/ppt/media/image<N>.<ext>`,
     /// avoiding case collisions with both `parts` and `untypedEntries` and registering
-    /// extension-level Defaults without creating a throwaway per-part Override.
+    /// an extension-level Default when compatible with the rest of the package.
     func getOrAddMediaPart(data: Data, contentType: String, fileExtension ext: String) -> Part {
         ensureMediaIndex()
         let key = mediaKey(data)
         if let candidates = mediaIndex?[key] {
             for uri in candidates {
-                if let part = parts[uri], (try? part.decodedData()) == data { return part }
+                if let part = parts[uri], part.contentType == contentType,
+                   (try? part.decodedData()) == data { return part }
             }
         }
         var n = nextMediaNumberByExt[ext] ?? 1
@@ -469,8 +487,7 @@ public final class OPCPackage {
         } else {
             mediaIndex?[key] = [uri]
         }
-        contentTypes.setDefault(extension: ext, contentType: contentType)
-        contentTypes.removeOverride(partName: uri)
+        registerContentType(for: part, preferredDefault: contentType)
         return part
     }
 
@@ -487,7 +504,8 @@ public final class OPCPackage {
         guard let candidates = mediaIndex?[key], !candidates.isEmpty else { return nil }
         let data = try sourcePart.decodedData()
         for uri in candidates {
-            if let part = parts[uri], (try? part.decodedData()) == data { return part }
+            if let part = parts[uri], part.contentType == sourcePart.contentType,
+               (try? part.decodedData()) == data { return part }
         }
         return nil
     }
@@ -859,6 +877,7 @@ public final class OPCPackage {
         orphanRelationshipStreams.removeAll()
         orphanRelationshipNames = []
         untypedEntries.removeAll()
+        untypedExtensions = []
         untypedLowerSet = nil
         nextSlideNumberHint = 1
         nextMediaNumberByExt.removeAll()

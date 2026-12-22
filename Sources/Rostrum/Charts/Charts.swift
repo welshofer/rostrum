@@ -20,15 +20,8 @@ extension ChartWorkbook {
             index += 1
             uri = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(index).xlsx")
         }
-        package.addPart(uri: uri, contentType: ContentType.xlsx, blob: bytes)
-        // A new default must not reclassify existing, undeclared ZIP members.
-        if package.contentTypes.defaults["xlsx"] == nil,
-           !package.untypedEntries.contains(where: { OPCPackage.asciiLowercased($0.name).hasSuffix(".xlsx") }) {
-            package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
-        }
-        if package.contentTypes.defaults["xlsx"] == ContentType.xlsx {
-            package.contentTypes.removeOverride(partName: uri)
-        }
+        let workbook = package.addPart(uri: uri, contentType: ContentType.xlsx, blob: bytes)
+        package.registerContentType(for: workbook, preferredDefault: ContentType.xlsx)
         chart.rels.add(type: RelType.package, target: chart.uri.relativeReference(to: uri))
     }
 }
