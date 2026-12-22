@@ -861,7 +861,9 @@ acceptance is pending; prior table review does not certify these new composition
 The area chart checks reversed category positions. The combo checks that
 increasing values on the reversed secondary axis plot downward after reopening.
 Both keep the original workbook order. Chart gallery verifies literal-percent tick/value text, the compact `c:showVal`
-flag and authored chart font styling after save/reopen. Extraction and honest previews adds an ASCII-only
+flag and authored chart font styling after save/reopen. It compares the reopened
+doughnut against a percent-suffixed hole size on an unsaved copy only.
+Extraction and honest previews adds an ASCII-only
 licensed outline fixture plus an explicit registered checkmark fallback, retains
 the substitution diagnostic, and verifies that reopening preserves the text/font
 and reproduces the SVG with the same policy. Both use the ordinary Lab

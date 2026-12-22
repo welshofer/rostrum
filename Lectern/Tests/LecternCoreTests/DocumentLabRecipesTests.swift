@@ -119,6 +119,9 @@ import Rostrum
         let category = try #require(area?.firstChild(named: "c:catAx"))
         #expect(category.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")?[attribute: "val"] == "maxMin")
         #expect(reopened.charts[4].categories == ["Sample 1", "Sample 2", "Sample 3"])
+        let ring = try reopened.charts[6].part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?
+            .firstChild(named: "c:doughnutChart")
+        #expect(ring?.firstChild(named: "c:holeSize")?[attribute: "val"] == "50")
         #expect(Set(reopened.charts.flatMap(\.plotTypes)) == Set(["barChart", "lineChart", "areaChart", "pieChart", "doughnutChart", "radarChart", "scatterChart", "bubbleChart"]))
         let combo = reopened.charts[11]
         let xml = try combo.part.dom().serialized()
