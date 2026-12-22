@@ -63,11 +63,8 @@ struct LibraryLabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Library Lab").font(.largeTitle.bold())
-                    Text("Run Rostrum’s features, inspect the results, and open the actual PowerPoint files. All demos work offline. Completed decks are saved to your library.")
-                        .foregroundStyle(.secondary)
-                }
+                Text("Run Rostrum demos offline and inspect the PowerPoint files they save to your library.")
+                    .foregroundStyle(.secondary)
                 Picker("Demonstration", selection: $model.selection) {
                     ForEach(LibraryLab.catalog) { recipe in
                         Text(catalogTitle(recipe)).tag(recipe.id)
