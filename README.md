@@ -43,6 +43,37 @@ The following enhancements are on `main` after **1.0.0**. Use a reviewed commit
 revision or the development branch to adopt them; the 1.0 demo download below
 remains a snapshot of that release.
 
+### PowerPoint editing and previews
+
+- **Editable waterfalls and histograms:** `addExtendedChart` now includes the
+  chart and color styles PowerPoint needs to open new waterfalls without repair.
+  PowerPoint bins histogram samples; the SVG preview shows sample magnitudes,
+  not bin counts, and CSV export keeps the original values. Try both in
+  Lectern's [Chart gallery](docs/LIBRARY-LAB-20261002.md#executable-coverage).
+- **Chart previews:** reversed category and value axes keep labels aligned with
+  data. Line and scatter charts respect blank-cell settings. Hiding a legend
+  entry leaves its data visible. `BubbleChartData.sizeMode` supports `.width`
+  as well as the default `.area`. Linear trendlines follow the observed range.
+  Fixed and percentage error bars keep their selected ends and caps, with
+  independent X and Y errors on scatter and bubble charts.
+  [Unsupported calculations](docs/CHART-PREVIEW-FIDELITY.md) are reported
+  rather than guessed.
+- **Faster slide copies and media insertion:** Rostrum reuses package indexes
+  instead of scanning every part for each copy or clip. Slide copies skip names
+  reserved by existing relationship files. Imported media and workbooks keep
+  their content types. See the [measurements](#verification-and-performance).
+- **Safer edits:** slide removal rejects ambiguous references. `addSmartArt`
+  rejects empty input and trees deeper than 64 levels. `addTable` rejects
+  nonpositive dimensions and grids whose empty cells alone exceed the ZIP
+  entry size limit. These checks run before the deck changes.
+- **Numbered slide reads:** `slides.indexedSnapshot()` and `forEachSlidePreview`
+  keep original positions even when a slide cannot be read. Lectern uses them
+  for inspection, export and saved-deck previews, and takes preview titles from
+  PowerPoint title placeholders. `sections.membershipSnapshot()` reads section
+  IDs, names and slide positions in one pass without retaining live editing handles.
+
+### Layout and composition
+
 - **More generated layouts:** Lectern offers cards, three-column panels and numbered
   steps, backed by measured editable `PanelLayout` compositions. Generated tables
   carry merged cells, multiple repeated headers and 90°/270° labels through
@@ -67,18 +98,6 @@ remains a snapshot of that release.
 - **Less repeated work:** bounded preparation and measurement reuse improve
   fitting, table width search and pagination. Release comparisons record CPU,
   elapsed time, peak memory and output preservation; results are workload-specific.
-- **Numbered slide reads:** `slides.indexedSnapshot()` and `forEachSlidePreview`
-  keep original positions even when a slide cannot be read. Lectern uses them
-  to share slide order during inspection, export and saved-deck previews.
-  `sections.membershipSnapshot()` reads all section IDs, names and slide
-  positions in one pass without retaining live editing handles.
-- **Chart previews:** reversed category and value axes keep labels aligned with data.
-  `BubbleChartData.sizeMode` supports `.width` as well as the default `.area`.
-  Linear trendlines follow the observed range; fixed and
-  percentage errors keep their selected ends and caps, including separate
-  X and Y error bars on scatter and bubble charts.
-  [Unsupported calculations](docs/CHART-PREVIEW-FIDELITY.md) are reported
-  instead of drawn with guessed values.
 
 See the [layout guide](docs/LAYOUT-ENGINE.md),
 [font and preview guide](docs/IMPORTING-AND-PREVIEWING.md),
@@ -193,8 +212,13 @@ pack has [user-reported PowerPoint acceptance](docs/POWERPOINT-REVIEW-20261016.m
 new multi-row header and rotated-text cases still need native review.
 
 Chart previews reserve measured space for titles, axes, legends and labels,
-wrap long categories, and render line and pie labels. Crowded omissions remain
-diagnosed. See [measured chart layout](docs/MEASURED-CHART-LAYOUT-20261018.md).
+wrap long categories, and render line and pie labels. Classic previews use up
+to 512 point positions from each of the first 32 nonempty series. Office 2016+
+ChartEx previews use up to 512 positions from the first series. Both apply
+these limits before expanding sparse data. Full chart reads and CSV exports
+are not subject to the preview limits. See
+[measured chart layout](docs/MEASURED-CHART-LAYOUT-20261018.md) for how the
+renderer reports labels it cannot fit.
 
 Chart previews preserve literal percentage/currency units, authored label styles,
 bar values and line markers. Explicit symbol fallback keeps font choices in the
@@ -252,9 +276,10 @@ file persistence and end-to-end verification.
 | **Tables** | centered text in new cells, explicit vertical alignment, merge inspection/unmerge, row/column insertion, removal and reordering, edge/diagonal borders, padding, image fills, embedded/custom style resolution |
 | **Charts** | bar / line / pie / area / doughnut / scatter / **radar / bubble / combo**, stacked & multi-series, titles, **data labels**, axis control, embedded Edit-Data workbook |
 | **Missing chart caches** | Explicit workbook-backed repair of absent caches; atomic refusal, unchanged workbook and unrelated parts; [scope and native review status](docs/CHART-CACHE-REPAIR.md) |
-| **Chart editing** | `deck.charts` reads any deck's charts; `replaceData` swaps every cache and the workbook or **refuses without writing a byte**; `addSeries` / `removeSeries` |
+| **Chart editing** | `deck.charts` reads classic charts; `replaceData` swaps every cache and the workbook or **refuses without writing a byte**; `addSeries` / `removeSeries` |
+| **Office 2016+ charts** | `deck.extendedCharts` and `addExtendedChart` for waterfall, histogram, funnel, treemap, sunburst and box-and-whisker charts |
 | **Rendering** | `renderSVG(slideAt:)` / `exportSVG` — deterministic SVG previews with shared rich-text layout and master/layout inheritance; structured fidelity reports and opt-in `strictRendering` reject known gaps |
-| **SmartArt** | Nonempty lists and hierarchies up to 64 levels; **text extraction from any diagram**; bounded preview of saved drawing caches |
+| **SmartArt** | Nonempty lists and hierarchies up to 64 levels; text extraction preserves paragraphs and manual line breaks; bounded preview of saved drawing caches |
 | **Comments** | modern threads/replies, text editing, resolve/reopen/delete, slide/shape/text anchors; legacy comment read/create/edit/delete |
 | **Notes** | rich speaker notes, independent duplicates, source notes-master preservation on import; bounded notes-page SVG previews with fidelity diagnostics; incompatible masters are refused atomically |
 | **Fonts** | distinct regular/bold/italic faces, TTF/OTF embedding, bounded Swift kerning/ligature shaping with diagnostics for unsupported scripts; permitted registered fonts are embedded in SVG; explicit measured preview fallback with missing-font diagnostics |
@@ -394,8 +419,22 @@ The full local acceptance workflow is documented in
 checks and structural lint establish different facts; a passing unit test or
 an issue-free preview alone does not establish pixel equivalence.
 
-Performance reports retain workload, source revisions, font inputs and output
-checks. Recent Release comparisons include:
+This table reports median CPU time per operation on an Apple silicon Mac.
+Each comparison used seven alternating pairs of baseline and updated Release
+builds on the same input. Saved decks and sampled previews matched byte for byte.
+
+| Workload | Before | After | Evidence |
+| --- | ---: | ---: | --- |
+| First SVG render, 32 labelled series of 512 points | 47.98 ms | 27.95 ms | [Label formatting](https://github.com/welshofer/rostrum/pull/240) |
+| First SVG render, sparse ChartEx with 12 series | 16.36 ms | 2.20 ms | [Bounded chart reads](https://github.com/welshofer/rostrum/pull/242) |
+| 120 slide copies, 6,000 unrelated package parts | 52.61 ms | 1.30 ms | [Slide copies](https://github.com/welshofer/rostrum/pull/250) |
+| Insert 150 distinct synthetic clips, 6,000 unrelated package parts | 38.71 ms | 2.55 ms | [Media insertion](https://github.com/welshofer/rostrum/pull/253) |
+
+On the sparse ChartEx input, median peak memory for the whole process fell
+from 30.8 to 8.8 MB. The small ChartEx control was slightly slower
+(0.392 to 0.411 ms CPU).
+
+Other Release comparisons cover fitting and composition:
 
 | Workload | Observed result | Evidence |
 | --- | --- | --- |
@@ -403,9 +442,8 @@ checks. Recent Release comparisons include:
 | 1,000-row distinct-text merged table | 13.24% lower planning CPU; 13.02% lower composition CPU | [Fragment reuse](docs/TABLE-SHAPING-20261013.md) |
 | Lectern authored render, save and previews on Linux | 10.37% lower paired CPU for long sources; 6.20% for dense text; 7.59% for dense cited text | [Pagination decision reuse](docs/CONTINUATION-PERFORMANCE-20261014.md) |
 
-These use different baselines and must not be added. Small controls include
-slowdowns, richer fidelity paths can cost more, and no general peak-memory
-reduction or native Mac speedup is established by these results. The
+These workloads use different baselines. The gains are not additive or
+predictions of whole-app performance. Richer rendering can cost more. The
 [performance ledger](docs/PERFORMANCE.md) retains elapsed time, memory, adverse
 samples and output-preservation checks alongside historical rendering results.
 
