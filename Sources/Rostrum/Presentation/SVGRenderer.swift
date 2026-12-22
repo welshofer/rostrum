@@ -2247,6 +2247,10 @@ struct SVGRenderer {
             out += pieBody(seriesEntry, kind: "doughnutChart", plot: doughnutPlot, cx: cx, cy: cy, radius: radius,
                            color: { self.seriesColor($0) }, label: { _, _, _ in })
         default:
+            if extChart.kind == .histogram {
+                diagnostics.record(.chartApproximation, .approximation,
+                    "Histogram preview shows sample magnitudes, not PowerPoint's binned frequencies.")
+            }
             let maxVal = max(1e-9, values.map(abs).max() ?? 1)
             let plotH = max(Double(emuPerPoint), content.height - Double(18 * emuPerPoint))
             let slot = content.width / Double(count)

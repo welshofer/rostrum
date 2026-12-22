@@ -90,6 +90,13 @@ The Chart gallery's fourteenth slide checks a native waterfall, its editable
 workbook, a negative change, the final subtotal, preview and CSV. This does
 not establish visual parity or native acceptance for all ChartEx layouts.
 
+`ExtendedChartKind.histogram` writes the Office `clusteredColumn` layout
+with `cx:binning`. `rawLayoutId` reports the actual token; the typed reader,
+inspection and outline distinguish binned columns from other column charts.
+Legacy `histogram` tokens remain readable and are not rewritten on open.
+PowerPoint chooses the bins. SVG previews report that they show sample
+magnitudes, not frequencies; the workbook and CSV retain signed samples.
+
 For standard 2D lines and scatter charts, `<c:dispBlanksAs val="gap"/>` (the Office
 default) breaks the stroke at missing samples, including smooth curves. `span`
 connects the available points; `zero` routes the line through zero for a missing

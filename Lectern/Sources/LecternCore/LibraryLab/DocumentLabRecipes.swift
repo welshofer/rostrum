@@ -8,10 +8,11 @@ enum DocumentLabRecipes {
               operations: ["slides.add", "slides.duplicate", "slides.move", "slides.remove", "slides.indexedSnapshot", "forEachSlidePreview", "showDate", "showSlideNumbers", "footer", "addSource"],
               limitations: ["A snapshot keeps slide positions, including failures, but does not copy slide contents. Read a new snapshot after reordering."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Move the copy to the end"),
-        .init(.charts, title: "Chart gallery", summary: "Native category, XY, combo and waterfall charts with editable workbooks.",
+        .init(.charts, title: "Chart gallery", summary: "Native category, XY, combo, waterfall and histogram charts with editable workbooks.",
               operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "addExtendedChart", "ExtendedChart.series", "ExtendedChart.workbookPart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
               limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks.",
                             "The waterfall uses Office 2016+ ChartEx. Its preview approximates the first series, not native style or pixel layout.",
+                            "PowerPoint bins the histogram. The preview shows sample magnitudes and the CSV keeps the original observations.",
                             "The line and pie examples hide the first legend key, not its data. Custom legend formatting is not reproduced.",
                             "The measured bars have minus-only error bars. Custom and statistical error amounts are omitted from previews.",
                             "Scatter includes a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
@@ -269,6 +270,11 @@ enum DocumentLabRecipes {
         let bridge = ChartData(categories: ["Start", "Added", "Removed", "Total"], name: "Units", values: [30, 12, -5, 37])
         try waterfall.shapes.addExtendedChart(.waterfall, data: bridge, frame: LibraryLabSupport.frame(),
                                                title: "Change in units", subtotals: [3])
+        let histogram = try deck.slides.add()
+        try LibraryLabSupport.text("Histogram · \(options.text)", on: histogram)
+        let observations = ChartData(categories: (1...6).map { "Trial \($0)" }, name: "Delay", values: [-1, 0, 2, 2, 4, 9])
+        try histogram.shapes.addExtendedChart(.histogram, data: observations, frame: LibraryLabSupport.frame(),
+                                              title: "Distribution of delays")
         return LibraryLabDraft(deck: deck, verify: { reopened in
             let all = reopened.charts
             var checks = [LibraryLabCheck("Complete chart gallery", all.count == kinds.count + 4, "Nine category kinds, scatter, bubble, combo, and measured long categories.")]
@@ -406,6 +412,16 @@ enum DocumentLabRecipes {
                 savedBridge.subtotalIndices == [3] && savedBridge.workbookPart?.blob.isEmpty == false &&
                 bridgePreview.contains("data-rostrum-chart-kind=\"waterfall\""),
                 "The reopened ChartEx retains all changes, the final total, its workbook and a plotted preview."))
+            guard let distribution = try reopened.slides[index + 1].extendedCharts.first else {
+                throw RostrumError.packageInvalid("Missing gallery histogram")
+            }
+            let samplePreview = try reopened.renderSVGReportingProblems(slideAt: index + 1)
+            checks.append(.init("Native histogram with unbinned samples", distribution.kind == .histogram &&
+                distribution.rawLayoutId == "clusteredColumn" && distribution.categories == observations.categories &&
+                distribution.series.first?.values == observations.series.first?.values &&
+                distribution.workbookPart?.blob.isEmpty == false &&
+                samplePreview.problems.fidelityIssues.contains { $0.message.contains("binned frequencies") },
+                "PowerPoint bins the original observations. Repeated values and the negative sample survive."))
             let xml = try firstChart(reopened.slides[0]).part.dom().serialized()
             checks.append(.init("Chart appearance survives", xml.contains("Units") && xml.contains("Samples") && xml.contains("showVal") && xml.contains(color(options).hex), "Axis titles, labels and selected series color survive."))
             return checks

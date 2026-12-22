@@ -3,6 +3,39 @@ import Testing
 @testable import Rostrum
 
 @Suite struct ExtendedChartsTests {
+    @Test func histogramBinningSurvivesEditsAndDoesNotMislabelOtherColumns() throws {
+        let deck = try Presentation()
+        try deck.slides[0].shapes.addExtendedChart(.histogram,
+            data: .init(categories: ["A", "B", "C"], name: "Delay", values: [-1, 2, 2]),
+            frame: .init(x: .zero, y: .zero, width: .inches(6), height: .inches(4)))
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let chart = try #require(reopened.extendedCharts.first)
+        #expect(chart.rawLayoutId == "clusteredColumn")
+        #expect(chart.kind == .histogram)
+        #expect(reopened.outline().slides.first?.charts.first?.kind == "histogram")
+        let series = try #require(chart.firstSeriesElement)
+        let layout = try #require(series.firstChild(named: "cx:layoutPr"))
+        let bins = try #require(layout.firstChild(named: "cx:binning"))
+        #expect(bins[attribute: "intervalClosed"] == "r")
+        #expect(try reopened.serializedData() == saved)
+        bins.appendElement(XML.Element("cx:binCount", children: [.text("3")]))
+        try chart.replaceData(.init(categories: ["X", "Y"], name: "Trial", values: [0, 4]))
+        let edited = try Presentation(data: reopened.serializedData())
+        let result = try #require(edited.extendedCharts.first)
+        #expect(result.kind == .histogram)
+        #expect(result.series.first?.values == [0, 4])
+        #expect(result.firstSeriesElement?.firstChild(named: "cx:layoutPr")?.firstChild(named: "cx:binning")?
+            .firstChild(named: "cx:binCount")?.textContent == "3")
+        layout.removeChild(bins)
+        #expect(chart.kind == nil)
+        layout.appendElement(XML.Element("cx:aggregation"))
+        #expect(chart.kind == nil)
+        series.removeChild(layout)
+        series[attribute: "layoutId"] = "histogram"
+        #expect(chart.kind == .histogram)
+    }
+
     @Test func waterfallOwnsBothNativeStylesWithoutReplacingExistingParts() throws {
         let deck = try Presentation()
         let foreign = PackURI("/ppt/charts/STYLE1.xml")

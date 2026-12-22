@@ -8,7 +8,7 @@ extension RelType {
     public static let extendedChart = "http://schemas.microsoft.com/office/2014/relationships/chartEx"
 }
 
-/// Office 2016+ modern extended chart types (`cx:chartSpace` / `cx:series@layoutId`).
+/// Office 2016+ chart kinds. Histograms use the binned `clusteredColumn` layout.
 public enum ExtendedChartKind: String, Sendable, CaseIterable, Equatable {
     case waterfall
     case funnel
@@ -58,9 +58,14 @@ public final class ExtendedChart {
         firstSeriesElement?[attribute: "layoutId"]
     }
 
-    /// Strongly-typed extended chart kind, when `rawLayoutId` is one of the known Office 2016+ kinds.
+    /// The semantic chart kind, including histograms saved by earlier Rostrum versions.
     public var kind: ExtendedChartKind? {
-        rawLayoutId.flatMap(ExtendedChartKind.init(rawValue:))
+        guard let series = firstSeriesElement, let layout = series[attribute: "layoutId"] else { return nil }
+        if layout == "clusteredColumn",
+           series.firstChild(named: "cx:layoutPr")?.firstChild(named: "cx:binning") != nil {
+            return .histogram
+        }
+        return ExtendedChartKind(rawValue: layout)
     }
 
     private static func readRichText(_ rich: XML.Element) -> String {
@@ -555,8 +560,9 @@ public final class ExtendedChart {
 
         let plotArea = XML.Element("cx:plotArea")
         let region = XML.Element("cx:plotAreaRegion")
+        let layout = kind == .histogram ? "clusteredColumn" : kind.rawValue
         for (seriesIndex, series) in data.series.enumerated() {
-            let ser = XML.Element("cx:series", attributes: [("layoutId", kind.rawValue)])
+            let ser = XML.Element("cx:series", attributes: [("layoutId", layout)])
             let tx = XML.Element("cx:tx")
             let txData = XML.Element("cx:txData")
             txData.appendElement(XML.Element("cx:v", children: [.text(series.name)]))
@@ -573,7 +579,11 @@ public final class ExtendedChart {
             }
 
             ser.appendElement(XML.Element("cx:dataId", attributes: [("val", String(seriesIndex))]))
-            if kind == .waterfall, !subtotals.isEmpty {
+            if kind == .histogram {
+                ser.appendElement(XML.Element("cx:layoutPr", children: [
+                    .element(XML.Element("cx:binning", attributes: [("intervalClosed", "r")]))
+                ]))
+            } else if kind == .waterfall, !subtotals.isEmpty {
                 let layoutPr = XML.Element("cx:layoutPr")
                 let subs = XML.Element("cx:subtotals")
                 for idx in subtotals {

@@ -58,7 +58,7 @@ public struct OutlineTable: Sendable, Equatable {
 /// PowerPoint's plot structure.
 public struct OutlineChart: Sendable, Equatable {
     public let title: String?
-    /// The plot element name, e.g. `barChart`. `nil` when the chart XML has none.
+    /// The classic plot name or ChartEx kind, falling back to its raw layout ID.
     public let kind: String?
     /// Header row first. Cells are already rendered as text.
     public let grid: [[String]]
@@ -266,7 +266,7 @@ extension SlideOutline {
         for extChart in slide.extendedCharts where !extChart.series.isEmpty {
             let nextIndex = charts.count + 1
             charts.append(OutlineChart(title: extChart.title,
-                                       kind: extChart.rawLayoutId,
+                                       kind: extChart.kind?.rawValue ?? extChart.rawLayoutId,
                                        grid: SlideOutline.grid(of: extChart),
                                        filename: unique("chart-\(nextIndex).csv")))
         }
