@@ -2644,13 +2644,16 @@ struct SVGRenderer {
         let axis = valAxes.first
         let secondaryAxis = chart.isCombo ? valAxes.dropFirst().first : nil
         let secondaryAxisID = secondaryAxis?.firstChild(named: "c:axId")?[attribute: "val"]
-        let categoryAxis = plotArea?.firstChild(named: "c:catAx") ?? plotArea?.firstChild(named: "c:dateAx")
+        let categoryAxes = (plotArea?.children(named: "c:catAx") ?? []) + (plotArea?.children(named: "c:dateAx") ?? [])
+        let categoryAxis = categoryAxes.first
         let horizontal = !chart.isCombo && ["barChart", "bar3DChart"].contains(kind) && plot?.firstChild(named: "c:barDir")?[attribute: "val"] == "bar"
+        let categorySlots = CategorySlots(categoryAxis, count: catCount, horizontal: horizontal)
 
         struct PlotEntry {
             let element: XML.Element
             let kind: String
             let seriesIndices: [Int]
+            let slots: CategorySlots
             let usesSecondaryAxis: Bool
             let extent: PlotExtent
         }
@@ -2660,9 +2663,18 @@ struct SVGRenderer {
             let pKind = plotEl.name.split(separator: ":").last.map(String.init) ?? kind
             let axIDs = plotEl.children(named: "c:axId").compactMap { $0[attribute: "val"] }
             let isSec = secondaryAxisID != nil && axIDs.contains(secondaryAxisID!)
+            let slots: CategorySlots
+            if categoryAxes.count > 1, let ownAxis = categoryAxes.first(where: {
+                guard let id = $0.firstChild(named: "c:axId")?[attribute: "val"] else { return false }
+                return axIDs.contains(id)
+            }) {
+                slots = CategorySlots(ownAxis, count: catCount, horizontal: horizontal)
+            } else {
+                slots = categorySlots
+            }
             let grp = plotEl.firstChild(named: "c:grouping")?[attribute: "val"] ?? (["barChart", "bar3DChart"].contains(pKind) ? "clustered" : "standard")
             let extent = PlotExtent(series: indices.map { series[$0] }, catCount: catCount, grouping: grp)
-            return PlotEntry(element: plotEl, kind: pKind, seriesIndices: indices, usesSecondaryAxis: isSec, extent: extent)
+            return PlotEntry(element: plotEl, kind: pKind, seriesIndices: indices, slots: slots, usesSecondaryAxis: isSec, extent: extent)
         }
         let primaryEntries = plotEntries.filter { !$0.usesSecondaryAxis }
         let secondaryEntries = plotEntries.filter { $0.usesSecondaryAxis }
@@ -2766,7 +2778,7 @@ struct SVGRenderer {
             let groupStyles = entry.seriesIndices.map { styles[$0] }
             if ["barChart", "bar3DChart"].contains(entry.kind) {
                 var seriesPts: [[(x: Double, y: Double, val: Double)]] = Array(repeating: [], count: groupSeries.count)
-                out += barBody(groupSeries, catCount: catCount, scale: plotScale, plot: entry.extent, horizontal: horizontal,
+                out += barBody(groupSeries, slots: entry.slots, scale: plotScale, plot: entry.extent, horizontal: horizontal,
                     gapWidth: entry.element.firstChild(named: "c:gapWidth")?.boundedInt("val", in: 0...500) ?? 150,
                     overlap: entry.element.firstChild(named: "c:overlap")?.boundedInt("val", in: -100...100),
                     plotX: area.x, plotY: area.y, plotW: area.width, plotH: area.height,
@@ -2787,7 +2799,7 @@ struct SVGRenderer {
             } else {
                 var decorations = ""
                 var seriesPts: [[(x: Double, y: Double, val: Double)]] = Array(repeating: [], count: groupSeries.count)
-                var body = lineBody(groupSeries, catCount: catCount, scale: plotScale,
+                var body = lineBody(groupSeries, slots: entry.slots, scale: plotScale,
                     blanks: blanks.forPlot(entry.kind, stacked: entry.extent.stacked), naAsBlank: naAsBlank,
                     filled: ["areaChart", "area3DChart", "surfaceChart", "surface3DChart"].contains(entry.kind),
                     plotX: area.x, plotY: area.y, plotW: area.width, plotH: area.height,
@@ -2810,8 +2822,9 @@ struct SVGRenderer {
         }
         let categoryPlacements = ChartLabelPlacement(bounds: content)
         for (index, text) in categoryTexts {
-            let center = horizontal ? area.y + area.height / Double(catCount) * (Double(catCount - index) - 0.5)
-                : area.x + area.width / Double(catCount) * (Double(index) + 0.5)
+            let position = Double(categorySlots[index]) + 0.5
+            let center = horizontal ? area.y + area.height / Double(catCount) * position
+                : area.x + area.width / Double(catCount) * position
             let desired = horizontal
                 ? ChartTextRect(x: area.x - leftOutside - gap - text.block.width, y: center - text.block.height / 2,
                                 width: text.block.width, height: text.block.height)
@@ -2827,6 +2840,21 @@ struct SVGRenderer {
     private static func finite(_ entry: ChartData.Series, _ index: Int) -> Double? {
         guard index < entry.values.count, let value = entry.values[index], value.isFinite else { return nil }
         return value
+    }
+
+    /// Only coordinates change: cache indices, point styles and gaps stay in
+    /// source order. Horizontal bars normally count from the bottom of the plot.
+    private struct CategorySlots {
+        let count: Int
+        private let reversed: Bool
+
+        init(_ axis: XML.Element?, count: Int, horizontal: Bool) {
+            self.count = count
+            let orientation = axis?.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation")
+            reversed = (orientation?[attribute: "val"] == "maxMin") != horizontal
+        }
+
+        subscript(index: Int) -> Int { reversed ? count - index - 1 : index }
     }
 
     /// Category × series values reduced to a plotting range, honouring the
@@ -2962,11 +2990,12 @@ struct SVGRenderer {
     /// `gapWidth` is the space between category clusters as a percentage of
     /// one bar's width, and `overlap` is how far each series slides over the
     /// previous one (100 for stacked groupings, where bars share one column).
-    private func barBody(_ series: [ChartData.Series], catCount: Int, scale: ValueScale, plot: PlotExtent,
+    private func barBody(_ series: [ChartData.Series], slots: CategorySlots, scale: ValueScale, plot: PlotExtent,
                          horizontal: Bool, gapWidth: Int = 150, overlap: Int? = nil,
                          plotX: Double, plotY: Double,
                          plotW: Double, plotH: Double, color: (Int, Int?) -> String,
                          label: (Int, Int, ChartBarRect) -> String) -> String {
+        let catCount = slots.count
         let along = horizontal ? plotH : plotW
         let slot = along / Double(catCount)
         let seriesStep = plot.stacked ? 0 : 1 - Double(overlap ?? 0) / 100
@@ -2980,7 +3009,7 @@ struct SVGRenderer {
         var negativeTops = [Double](repeating: 0, count: catCount)
 
         for index in 0..<catCount {
-            let bandStart = (horizontal ? plotY : plotX) + Double(horizontal ? catCount - index - 1 : index) * slot + inset
+            let bandStart = (horizontal ? plotY : plotX) + Double(slots[index]) * slot + inset
             // Normalize once per category; a finite input near Double.max must
             // not overflow the percent denominator or erase every segment.
             let largest = plot.percent ? (series.compactMap { Self.finite($0, index).map(abs) }.max() ?? 0) : 0
@@ -3082,11 +3111,12 @@ struct SVGRenderer {
         return out
     }
 
-    private func lineBody(_ series: [ChartData.Series], catCount: Int, scale: ValueScale,
+    private func lineBody(_ series: [ChartData.Series], slots: CategorySlots, scale: ValueScale,
                           blanks: ChartBlanks, naAsBlank: Bool, filled: Bool, plotX: Double, plotY: Double,
                           plotW: Double, plotH: Double, styles: [XML.Element], color: (Int) -> String,
                           decoration: (Int, Int, Double, Double, String) -> Void) -> String {
         // Points sit at category centers, matching where bars are drawn.
+        let catCount = slots.count
         let step = plotW / Double(catCount)
         var out = ""
         for (s, entry) in series.enumerated() {
@@ -3102,7 +3132,7 @@ struct SVGRenderer {
             out += chartLinePath(count: min(catCount, entry.values.count), blanks: blanks, skip: errors, line: line,
                 color: seriesColor, smooth: !filled && Self.chartFlag(styles[s].firstChild(named: "c:smooth")),
                 areaBase: filled ? plotY + plotH * (1 - scale.zeroFraction) : nil) { index in
-                let x = plotX + step * (Double(index) + 0.5)
+                let x = plotX + step * (Double(slots[index]) + 0.5)
                 guard let value = Self.finite(entry, index) else {
                     return blanks == .zero ? (x, plotY + plotH * (1 - scale.fraction(0))) : nil
                 }

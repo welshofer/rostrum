@@ -16,6 +16,11 @@ default to true when present without `val`. This is distinct from omitting
 the element, which keeps the existing chart or inherited setting. This rule
 does not apply to arbitrary extension elements.
 
+On classic Cartesian charts, `maxMin` on a category or date axis reverses
+the displayed slots for category labels and plotted data, not the source
+series, point overrides or CSV rows. Date categories remain equally spaced;
+continuous calendar scaling and exact axis crossings are not modeled.
+
 Classic Cartesian previews draw fixed and percentage error bars along the
 value axis, including plus-only, minus-only and capless forms. A percentage
 uses the absolute observation, including for negative values. Unsupported

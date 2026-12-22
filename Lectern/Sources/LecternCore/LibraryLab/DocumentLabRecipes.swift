@@ -14,6 +14,7 @@ enum DocumentLabRecipes {
                             "The line and pie examples hide the first legend key, not its data. Custom legend formatting is not reproduced.",
                             "The measured bars have minus-only error bars. Custom and statistical error amounts are omitted from previews.",
                             "Scatter includes a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
+                            "The area chart reverses category positions, not its workbook. Calendar spacing and axis crossings remain approximate.",
                             "Standard line and area previews break at blank samples. Stacked and 3D plots remain approximations."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Include gaps in category data"),
         .init(.chartEditing, title: "Chart editing", summary: "Edit single-plot and combo data, then exercise atomic refusals for combo, pie and XY series edits.",
@@ -208,6 +209,15 @@ enum DocumentLabRecipes {
             if kind == .line || kind == .pie {
                 try hideFirstLegendKey(firstChart(slide))
             }
+            if kind == .area {
+                let chart = try firstChart(slide)
+                let area = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")
+                guard let orientation = area?.firstChild(named: "c:catAx")?.firstChild(named: "c:scaling")?.firstChild(named: "c:orientation") else {
+                    throw RostrumError.packageInvalid("Missing area chart category orientation")
+                }
+                orientation[attribute: "val"] = "maxMin"
+                chart.part.markDirty()
+            }
         }
         let xy = try deck.slides.add()
         try LibraryLabSupport.text("Scatter · \(options.text)", on: xy)
@@ -266,6 +276,15 @@ enum DocumentLabRecipes {
                 let plot = try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?.firstChild(named: "c:\(plotType)")
                 let settingMatches = setting.map { plot?.firstChild(named: "c:\($0.name)")?[attribute: "val"] == $0.value } ?? true
                 checks.append(.init("\(kind) plot identity survives", chart.plotType == plotType && settingMatches, "Native plot type, stacking mode or radar style matches the requested kind."))
+                if kind == .area {
+                    let svg = try XML.parse(Data(reopened.renderSVG(slideAt: index).utf8))
+                    let categories = svg.children(named: "g").filter { $0[attribute: "data-rostrum-chart-role"] == "category" }
+                    let xs = categories.compactMap { $0[attribute: "data-rostrum-chart-bounds"]?.split(separator: " ").first.flatMap { Double($0) } }
+                    let first = categories.first?.children(named: "text").map(\.textContent).joined(separator: " ")
+                    checks.append(.init("Reversed category positions", xs.count == categories.count && xs.count >= 2 &&
+                        zip(xs, xs.dropFirst()).allSatisfy { $0 > $1 } && first == data.categories.first,
+                        "The area chart starts on the right; the reopened categories and values remain in source order."))
+                }
                 if kind == .barClustered {
                     let svg = try reopened.renderSVG(slideAt: index)
                     let value = data.series[0].values.compactMap { $0 }.first ?? 0

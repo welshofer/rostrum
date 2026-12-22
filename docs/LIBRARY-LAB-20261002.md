@@ -858,7 +858,8 @@ acceptance is pending; prior table review does not certify these new composition
 
 ## Chart and symbol preview regressions — October 18
 
-Chart gallery verifies literal-percent tick/value text, the compact `c:showVal`
+The area chart checks reversed category positions while the saved data stays
+in the original order. Chart gallery verifies literal-percent tick/value text, the compact `c:showVal`
 flag and authored chart font styling after save/reopen. Extraction and honest previews adds an ASCII-only
 licensed outline fixture plus an explicit registered checkmark fallback, retains
 the substitution diagnostic, and verifies that reopening preserves the text/font
