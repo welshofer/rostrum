@@ -254,7 +254,7 @@ final class SlideCopier {
 
     private func isOccupied(_ uri: PackURI) -> Bool {
         occupiedLowerURIs.contains(OPCPackage.asciiLowercased(uri.value))
-            || dest.hasEntryCaseInsensitive(uri)
+            || dest.isPartNameReserved(uri)
     }
 
     private func markOccupied(_ uri: PackURI) {
