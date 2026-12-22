@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Index clip numbers across audio and video insertions instead of rescanning
+  the package. Preserve existing relationship streams for clips and images.
 - `addTable` throws for nonpositive dimensions and grids whose empty cells
   alone exceed the package entry size limit, before changing the slide.
 - Keep percent escapes and numbers inside part names intact during slide
