@@ -491,6 +491,72 @@ import Testing
         #expect(try reopened.serializedData() == saved)
     }
 
+    @Test(arguments: [false, true])
+    func xyErrorBarsUseMatchingRawValuesAndIndependentScales(bubble: Bool) throws {
+        let deck = try Presentation()
+        let shapes = try deck.slides[0].shapes
+        let frame = Rect(x: .zero, y: .zero, width: .inches(8), height: .inches(4))
+        let options = ChartOptions(valueAxis: .init(min: 0, max: 100))
+        if bubble {
+            try shapes.addBubbleChart(.init(points: [
+                .init(x: -3, y: 20, size: 5), .init(x: 2, y: 80, size: -1), .init(x: 6, y: 60, size: 10)
+            ]), frame: frame, options: options)
+        } else {
+            try shapes.addScatterChart(.init(points: [(-3, 20), (2, 80), (6, 60)]), frame: frame, options: options)
+        }
+        let chart = try #require(deck.charts.first)
+        let series = try #require(chart.seriesElements.first)
+        if !bubble {
+            let cache = try #require(series.firstChild(named: "c:yVal")?.firstChild(named: "c:numRef")?.firstChild(named: "c:numCache"))
+            let gap = try #require(cache.children(named: "c:pt").first { $0[attribute: "idx"] == "1" })
+            cache.removeChild(gap)
+        }
+        let xAxis = try #require(descendants(chart.part.dom(), "c:valAx").first { $0.firstChild(named: "c:axPos")?[attribute: "val"] == "b" })
+        let scaling = try #require(xAxis.firstChild(named: "c:scaling"))
+        scaling.firstChild(named: "c:orientation")?[attribute: "val"] = "maxMin"
+        scaling.appendElement(XML.Element("c:max", attributes: [("val", "10")]))
+        scaling.appendElement(XML.Element("c:min", attributes: [("val", "-10")]))
+        let overlays = try XML.parse(Data("""
+        <overlays><c:trendline><c:trendlineType val="linear"/></c:trendline>
+        <c:errBars><c:errDir val="x"/><c:errBarType val="plus"/><c:errValType val="percentage"/><c:noEndCap/><c:val val="20"/></c:errBars>
+        <c:errBars><c:errDir val="y"/><c:errBarType val="minus"/><c:errValType val="fixedVal"/><c:val val="5"/></c:errBars>
+        </overlays>
+        """.utf8))
+        for node in overlays.childElements { series.insertChild(node, beforeAnyOf: ["c:xVal"]) }
+        chart.part.markDirty()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let result = try reopened.renderSVGReportingProblems(slideAt: 0)
+        #expect(!result.problems.fidelityIssues.contains { $0.message.contains("error bar") })
+        let svg = try XML.parse(Data(result.svg.utf8))
+        let area = try #require(svg.firstChild(named: "svg"))
+        let marks = descendants(svg, "circle")
+        let lines = area.children(named: "line")
+        let errors = lines.filter { $0[attribute: "data-rostrum-chart-role"] == "error-bar" }
+        try #require(marks.count == 2 && errors.count == 4)
+        #expect(lines.filter { $0[attribute: "data-rostrum-chart-role"] == "trendline" }.count == 1)
+        func number(_ element: XML.Element, _ key: String) throws -> Double {
+            try #require(element[attribute: key].flatMap(Double.init))
+        }
+        let width = try number(area, "width"), height = try number(area, "height")
+        for (i, magnitude) in [3.0, 6.0].enumerated() {
+            let x = try number(marks[i], "cx"), y = try number(marks[i], "cy")
+            let horizontal = errors[i], vertical = errors[i + 2]
+            #expect(try number(horizontal, "y1") == y && number(horizontal, "y2") == y)
+            #expect(try number(horizontal, "x1") == x)
+            #expect(try abs(x - number(horizontal, "x2") - width * magnitude * 0.2 / 20) <= 1)
+            #expect(try number(vertical, "x1") == x && number(vertical, "x2") == x)
+            #expect(try number(vertical, "y1") == y)
+            #expect(try abs(number(vertical, "y2") - y - height * 0.05) <= 1)
+        }
+        #expect(try reopened.serializedData() == saved)
+        let duplicate = try #require(series.firstChild(named: "c:errBars")?.deepCopy())
+        series.insertChild(duplicate, beforeAnyOf: ["c:xVal"])
+        let repeated = try deck.renderSVGReportingProblems(slideAt: 0)
+        #expect(repeated.svg == result.svg)
+        #expect(repeated.problems.fidelityIssues.contains { $0.impact == .omission && $0.message.contains("duplicate") })
+    }
+
     @Test func unsupportedErrorMagnitudesAreNotInventedOrAppliedToTrendlines() throws {
         let (deck, root) = try make(.line)
         let series = try #require(descendants(root, "c:ser").first)

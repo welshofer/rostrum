@@ -139,6 +139,16 @@ import Rostrum
         #expect(trends.count == 1)
         #expect(trend[attribute: "x1"] != trend[attribute: "x2"])
         #expect(trend[attribute: "y1"] != trend[attribute: "y2"])
+        let errorsXY = scatter.children(named: "svg").flatMap { $0.children(named: "line") }
+            .filter { $0[attribute: "data-rostrum-chart-role"] == "error-bar" }
+        let dots = scatter.children(named: "circle")
+        try #require(errorsXY.count == 6 && dots.count == 3)
+        for i in dots.indices {
+            #expect(errorsXY[i][attribute: "x2"] == dots[i][attribute: "cx"])
+            #expect(errorsXY[i][attribute: "y2"] == dots[i][attribute: "cy"])
+            #expect(errorsXY[i + 3][attribute: "x1"] == dots[i][attribute: "cx"])
+            #expect(errorsXY[i + 3][attribute: "y1"] == dots[i][attribute: "cy"])
+        }
         #expect(reopened.charts[10].xySeries.first?.points.last?.size == 15)
         #expect(reopened.charts[10].bubbleSizeMode == .width)
         #expect(reopened.charts[9].bubbleSizeMode == nil)

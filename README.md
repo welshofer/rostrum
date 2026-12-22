@@ -75,7 +75,8 @@ remains a snapshot of that release.
 - **Chart previews:** reversed category and value axes keep labels aligned with data.
   `BubbleChartData.sizeMode` supports `.width` as well as the default `.area`.
   Linear trendlines follow the observed range; fixed and
-  percentage errors keep their selected ends and caps.
+  percentage errors keep their selected ends and caps, including separate
+  X and Y error bars on scatter and bubble charts.
   [Unsupported calculations](docs/CHART-PREVIEW-FIDELITY.md) are reported
   instead of drawn with guessed values.
 

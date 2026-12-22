@@ -15,7 +15,7 @@ enum DocumentLabRecipes {
                             "PowerPoint bins the histogram. The preview shows sample magnitudes and the CSV keeps the original observations.",
                             "The line and pie examples hide the first legend key, not its data. Custom legend formatting is not reproduced.",
                             "The measured bars have minus-only error bars. Custom and statistical error amounts are omitted from previews.",
-                            "Scatter includes a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
+                            "Scatter includes X and Y errors and a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
                             "The area chart reverses category positions, not its workbook. Calendar spacing and axis crossings remain approximate.",
                             "The combo line uses a reversed secondary scale: larger values plot lower. Axis crossings are approximate.",
                             "The gallery writes whole-number chart sizes for PowerPoint. Percent-suffixed sizes are a preview-only import check.",
@@ -234,6 +234,16 @@ enum DocumentLabRecipes {
             .element(XML.Element("c:trendlineType", attributes: [("val", "linear")]))
         ])
         try insertOverlay(trend, on: xy, plot: "c:scatterChart", before: "c:xVal")
+        func minusErrors(_ direction: String, _ mode: String, _ amount: String) -> XML.Element {
+            XML.Element("c:errBars", children: [
+                .element(XML.Element("c:errDir", attributes: [("val", direction)])),
+                .element(XML.Element("c:errBarType", attributes: [("val", "minus")])),
+                .element(XML.Element("c:errValType", attributes: [("val", mode)])),
+                .element(XML.Element("c:val", attributes: [("val", amount)]))
+            ])
+        }
+        try insertOverlay(minusErrors("x", "fixedVal", "0.25"), on: xy, plot: "c:scatterChart", before: "c:xVal")
+        try insertOverlay(minusErrors("y", "percentage", "10"), on: xy, plot: "c:scatterChart", before: "c:xVal")
         let bubbles = try deck.slides.add()
         try LibraryLabSupport.text("Bubble width · \(options.text)", on: bubbles)
         let bubblePoints = points.map { BubbleChartData.Point(x: $0.x, y: $0.y, size: $0.x * 5) }
@@ -263,13 +273,7 @@ enum DocumentLabRecipes {
                 dataLabels: .init(showValue: true, numberFormat: "0\"M\"", position: "outEnd"),
                 valueAxis: .init(numberFormat: "0\"M\"", title: "Expenditure"), categoryAxisTitle: "Funding categories",
                 text: .init(font: "Arial", color: color(options), sizePt: 14)))
-        let errors = XML.Element("c:errBars", children: [
-            .element(XML.Element("c:errDir", attributes: [("val", "y")])),
-            .element(XML.Element("c:errBarType", attributes: [("val", "minus")])),
-            .element(XML.Element("c:errValType", attributes: [("val", "fixedVal")])),
-            .element(XML.Element("c:val", attributes: [("val", "3")]))
-        ])
-        try insertOverlay(errors, on: measured, plot: "c:barChart", before: "c:cat")
+        try insertOverlay(minusErrors("y", "fixedVal", "3"), on: measured, plot: "c:barChart", before: "c:cat")
         let waterfall = try deck.slides.add()
         try LibraryLabSupport.text("Waterfall · \(options.text)", on: waterfall)
         let bridge = ChartData(categories: ["Start", "Added", "Removed", "Total"], name: "Units", values: [30, 12, -5, 37])
@@ -383,6 +387,15 @@ enum DocumentLabRecipes {
             checks.append(.init("Linear trendline survives", trendType?[attribute: "val"] == "linear" &&
                 scatterSVG.contains("data-rostrum-chart-role=\"trendline\""),
                 "The saved scatter series retains a native linear trendline and its preview stroke."))
+            let directions = scatterPlot?.firstChild(named: "c:ser")?.children(named: "c:errBars")
+                .compactMap { $0.firstChild(named: "c:errDir")?[attribute: "val"] }
+            let scatterErrors = try XML.parse(Data(scatterSVG.utf8)).children(named: "svg")
+                .flatMap { $0.children(named: "line") }.filter { $0[attribute: "data-rostrum-chart-role"] == "error-bar" }
+            let horizontal = scatterErrors.filter { $0[attribute: "y1"] == $0[attribute: "y2"] }
+            let vertical = scatterErrors.filter { $0[attribute: "x1"] == $0[attribute: "x2"] }
+            checks.append(.init("Independent scatter errors", directions == ["x", "y"] &&
+                horizontal.count == points.count && vertical.count == points.count,
+                "Each saved observation has a quarter-unit X error and a 10% Y error."))
             let bubble = try firstChart(reopened.slides[kinds.count + 1])
             let bubbleSVG = try XML.parse(Data(reopened.renderSVG(slideAt: kinds.count + 1).utf8))
             let radii = bubbleSVG.children(named: "svg").flatMap { $0.children(named: "circle") }
