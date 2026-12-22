@@ -45,6 +45,8 @@ Measurements are reused within one chart operation, with at most 2,048 cached
 strings and 256 KiB of retained text. Each new operation observes current fonts,
 content and measurement policy. Labels are bounded to 1,024 grapheme clusters;
 data-label placement is bounded to 512 labels and uses a fixed spatial grid.
+After the first additional eligible label, the preview reports the limit and
+stops formatting labels. All remaining visible series are still plotted.
 The existing 32-series/512-category preview limits remain explicit. A text block
 that cannot fit is omitted with a finding; source strings are never ellipsized
 or rewritten. Ordinary wrapping normalizes inter-word spaces in the preview.
