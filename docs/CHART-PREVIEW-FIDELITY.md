@@ -80,6 +80,10 @@ limits. An omitted outlier or a clipped plot cannot flatten a sibling's bars.
 Actual truncation produces a separate omission diagnostic;
 full chart reads, edits and exports are not subject to the preview limits.
 
+Office 2016+ ChartEx previews read only the first series and at most 512
+value and category positions, preserving sparse indices and data-ID mappings.
+The preview limit does not shorten `ExtendedChart.series` or `.categories`.
+
 For standard 2D lines and scatter charts, `<c:dispBlanksAs val="gap"/>` (the Office
 default) breaks the stroke at missing samples, including smooth curves. `span`
 connects the available points; `zero` routes the line through zero for a missing

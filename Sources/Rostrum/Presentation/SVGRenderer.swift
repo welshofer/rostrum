@@ -2129,11 +2129,12 @@ struct SVGRenderer {
                                      x: Int, y: Int, w: Int, h: Int) -> String? {
         guard w > 0, h > 0 else { return nil }
         let frame = GraphicFrame(element: gf, part: owner, package: package)
+        let pointLimit = 512
         guard let extChart = frame.extendedChart,
-              let firstSeries = extChart.series.first,
+              let firstSeries = extChart.readSeries(seriesLimit: 1, pointLimit: pointLimit).first,
               !firstSeries.values.isEmpty else { return nil }
-        let values = firstSeries.values.prefix(512).map { $0 ?? 0 }
-        let categories = extChart.categories
+        let values = firstSeries.values.map { $0 ?? 0 }
+        let categories = extChart.readCategories(limit: values.count)
         let count = values.count
         guard count > 0 else { return nil }
         let measure = ChartTextMeasurer(fonts: fonts) { code, impact, message in

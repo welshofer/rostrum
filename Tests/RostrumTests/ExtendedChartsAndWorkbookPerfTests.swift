@@ -86,6 +86,39 @@ import Testing
         #expect(deck.extendedCharts.first?.subtotalIndices == [0, 2])
     }
 
+    @Test func boundedChartExReadsKeepMappedSparseSlotsAndFullData() throws {
+        let deck = try Presentation()
+        let data = ChartData(categories: ["A", "B", "C"], series: [
+            .init(name: "First", values: [10, 20, 30]), .init(name: "Other", values: [1, nil, 3])
+        ])
+        try deck.slides[0].shapes.addExtendedChart(.funnel, data: data, frame: frame)
+        let chart = try #require(deck.extendedCharts.first)
+        chart.seriesElements[0].firstChild(named: "cx:dataId")?[attribute: "val"] = "1"
+        let mapped = chart.dataElements[1]
+        let level = try #require(mapped.firstChild(named: "cx:numDim")?.firstChild(named: "cx:lvl"))
+        level[attribute: "ptCount"] = nil
+        level.children.insert(.element(try XML.parse(Data("<cx:pt idx=\"99999\">7</cx:pt>".utf8))), at: 0)
+        level.appendElement(try XML.parse(Data("<cx:pt idx=\"0\">99</cx:pt>".utf8)))
+        let strings = try #require(mapped.firstChild(named: "cx:strDim")?.firstChild(named: "cx:lvl"))
+        strings[attribute: "ptCount"] = "100000"
+        strings.appendElement(try XML.parse(Data("<cx:pt idx=\"1\">Mapped</cx:pt>".utf8)))
+        chart.part.markDirty()
+        let saved = try deck.serializedData()
+        let reopened = try Presentation(data: saved)
+        let copy = try #require(reopened.extendedCharts.first)
+        let prefix = copy.readSeries(seriesLimit: 1, pointLimit: 3)
+        #expect(prefix.map(\.values) == [[99, nil, 3]])
+        #expect(copy.readCategories(limit: 2) == ["A", "Mapped"])
+        let full = copy.series
+        try #require(full.count == 2 && full.first?.values.count == 100000)
+        #expect(full[0].values[99999] == 7)
+        #expect(copy.categories.count == 100000)
+        #expect(try reopened.renderSVG(slideAt: 0).contains("data-rostrum-chart=\"extended\""))
+        #expect(try reopened.serializedData() == saved)
+        level[attribute: "ptCount"] = "100001"
+        #expect(chart.readSeries(seriesLimit: 1, pointLimit: 3).first?.values.isEmpty == true)
+    }
+
     @Test func extendedChartSeriesReadsRichTextNames() throws {
         let deck = try Presentation()
         let data = ChartData(categories: ["A", "B"], values: [1, 2])
