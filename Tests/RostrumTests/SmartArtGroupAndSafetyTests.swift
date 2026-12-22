@@ -4,6 +4,30 @@ import Testing
 
 @Suite("SmartArt group placement, non-negative extents, recursive reading, and external-rel safety")
 struct SmartArtGroupAndSafetyTests {
+    @Test(arguments: [false, true])
+    func invalidAuthoringIsAtomicAndTheLastSupportedLevelSurvives(includeDrawing: Bool) throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let frame = Rect(x: .zero, y: .zero, width: .inches(6), height: .inches(4))
+        var root = SmartArt.Node("Leaf")
+        for index in 1..<64 { root = SmartArt.Node("Level \(index)", children: [root]) }
+        let before = try deck.serializedData()
+        #expect(throws: RostrumError.self) {
+            try slide.shapes.addSmartArt(items: [], frame: frame, includeDrawing: includeDrawing)
+        }
+        #expect(throws: RostrumError.self) {
+            try slide.shapes.addSmartArt(nodes: [], frame: frame, includeDrawing: includeDrawing)
+        }
+        #expect(throws: RostrumError.self) {
+            try slide.shapes.addSmartArt(nodes: [.init("First"), .init("Too deep", children: [root])],
+                                         frame: frame, includeDrawing: includeDrawing)
+        }
+        #expect(try deck.serializedData() == before)
+        try slide.shapes.addSmartArt(nodes: [root], frame: frame, includeDrawing: includeDrawing)
+        let reopened = try Presentation(data: deck.serializedData())
+        #expect(try reopened.slides[0].smartArtTrees == [[root]])
+    }
+
     @Test func addSmartArtHonorsGroupContainerExtLstOrderAndClampsNegativeExtents() throws {
         let deck = try Presentation()
         let slide = try deck.slides[0]

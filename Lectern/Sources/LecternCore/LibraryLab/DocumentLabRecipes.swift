@@ -35,6 +35,7 @@ enum DocumentLabRecipes {
         .init(.smartArt, title: "SmartArt gallery", summary: "Create Basic Block List, Process, Cycle and experimental Pyramid diagrams, then extract their labels.",
               operations: ["addSmartArt", "Slide.smartArtTexts"],
               limitations: ["The local preview does not run PowerPoint’s SmartArt layout engine. Open the PPTX in PowerPoint to see the native diagram; extracted labels are verified here.",
+                            "SmartArt needs at least one item or root. Hierarchies deeper than 64 levels are rejected before writing.",
                              "Pyramid is experimental: its current native layout renders as a block grid in PowerPoint. The saved layout identity and labels are verified; a pyramid-shaped PowerPoint rendering is not promised."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Reverse node order"),
         .init(.notes, title: "Rich speaker notes", summary: "Format, duplicate, import and independently edit speaker notes.",
@@ -538,7 +539,10 @@ enum DocumentLabRecipes {
                 : "Preview: labels verified; PowerPoint runs the diagram layout."
             try LibraryLabSupport.text(note, on: slide, frame: LibraryLabSupport.frame(0.6, 6, 12, 0.7))
         }
-        return LibraryLabDraft(deck: deck, extraFiles: ["smartart-labels.txt": Data(labels.joined(separator: "\n").utf8)], verify: { reopened in
+        let empty = try refusal("Empty SmartArt leaves the gallery intact", deck: deck) {
+            try deck.slides[0].shapes.addSmartArt(items: [], frame: LibraryLabSupport.frame())
+        }
+        return LibraryLabDraft(deck: deck, checks: [empty], extraFiles: ["smartart-labels.txt": Data(labels.joined(separator: "\n").utf8)], verify: { reopened in
             var checks = [LibraryLabCheck("Every public SmartArt layout authored", reopened.slides.count == layouts.count,
                                           "Basic Block List, Process, Cycle and experimental Pyramid each have a native diagram.")]
             for (index, expected) in layouts.enumerated() {
