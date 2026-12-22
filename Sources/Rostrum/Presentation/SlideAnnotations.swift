@@ -58,36 +58,11 @@ extension Slides {
         "application/vnd.openxmlformats-officedocument.presentationml.handoutMaster+xml",
     ]
 
-    private static func isASCIIHexDigit(_ byte: UInt8) -> Bool {
-        (byte >= 0x30 && byte <= 0x39)
-            || (byte >= 0x41 && byte <= 0x46)
-            || (byte >= 0x61 && byte <= 0x66)
-    }
-
     private static func freshCloneURI(like source: PackURI, reserve: (PackURI) -> Bool) -> PackURI {
-        let dir = source.baseURI == "/" ? "" : source.baseURI
-        let name = source.filename
-        let ext = source.ext
-        var base = name
-        if !ext.isEmpty { base = String(name.dropLast(ext.count + 1)) }
-        let bytes = Array(base.utf8)
-        var end = bytes.count
-        while end > 0, bytes[end - 1] >= 0x30, bytes[end - 1] <= 0x39 {
-            end -= 1
-        }
-        // Never split inside a %HH percent-escape sequence (e.g. Book%201 -> Book%20, Book%a5 -> Book%a5).
-        if end >= 1, bytes[end - 1] == 0x25,
-           end + 1 < bytes.count, isASCIIHexDigit(bytes[end]), isASCIIHexDigit(bytes[end + 1]) {
-            end += 2
-        } else if end >= 2, bytes[end - 2] == 0x25,
-                  isASCIIHexDigit(bytes[end - 1]), end < bytes.count, isASCIIHexDigit(bytes[end]) {
-            end += 1
-        }
-        let prefix = String(decoding: bytes[..<end], as: UTF8.self)
-        let extPart = ext.isEmpty ? "" : ".\(ext)"
+        let (stem, suffix) = source.numberedName
         var n = 1
         while true {
-            let candidate = PackURI("\(dir)/\(prefix)\(n)\(extPart)")
+            let candidate = PackURI("\(stem)\(n)\(suffix)")
             if reserve(candidate) { return candidate }
             n += 1
         }

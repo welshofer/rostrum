@@ -92,6 +92,26 @@ public struct PackURI: Hashable, Sendable, CustomStringConvertible {
         return comps.isEmpty ? "/" : "/" + comps.joined(separator: "/")
     }
 
+    /// Split a copied part around its trailing decimal counter. A numeric
+    /// suffix can start inside a `%HH` escape: `Book%201` has counter `1`.
+    var numberedName: (stem: String, suffix: String) {
+        let dir = baseURI
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
+        let bytes = Array(filename.dropLast(suffix.count).utf8)
+        var end = bytes.count
+        while end > 0, (0x30...0x39).contains(bytes[end - 1]) {
+            end -= 1
+        }
+        if end >= 1, bytes[end - 1] == 0x25, end + 1 < bytes.count {
+            end += 2
+        } else if end >= 2, bytes[end - 2] == 0x25, end < bytes.count,
+                  (0x41...0x46).contains(bytes[end - 1]) || (0x61...0x66).contains(bytes[end - 1]) {
+            end += 1
+        }
+        let prefix = String(decoding: bytes[..<end], as: UTF8.self)
+        return ((dir == "/" ? "/" : dir + "/") + prefix, suffix)
+    }
+
     /// The URI of this part's relationships part:
     /// "/ppt/slides/slide1.xml" → "/ppt/slides/_rels/slide1.xml.rels".
     /// For the package root, use `PackURI.packageRels`.

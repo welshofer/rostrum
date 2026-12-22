@@ -265,18 +265,11 @@ final class SlideCopier {
     /// source's `<prefix><N>.<ext>` shape while upholding ECMA-376 Part 2 M1.12
     /// case-insensitive uniqueness against both parts and untyped entries.
     private func freshName(like source: PackURI) -> PackURI {
-        let dir = source.baseURI == "/" ? "" : source.baseURI
-        let name = source.filename
-        // Split "slide12.xml" → prefix "slide", ext "xml".
-        let ext = source.ext
-        var base = name
-        if !ext.isEmpty { base = String(name.dropLast(ext.count + 1)) }
-        let prefix = String(base.prefix { !$0.isNumber })
-        let extPart = ext.isEmpty ? "" : ".\(ext)"
-        let stemKey = OPCPackage.asciiLowercased("\(dir)/\(prefix)\0\(extPart)")
+        let (stem, suffix) = source.numberedName
+        let stemKey = OPCPackage.asciiLowercased("\(stem)\0\(suffix)")
         var n = nextNumberByStem[stemKey] ?? 1
         while true {
-            let candidate = PackURI("\(dir)/\(prefix)\(n)\(extPart)")
+            let candidate = PackURI("\(stem)\(n)\(suffix)")
             if !isOccupied(candidate) {
                 nextNumberByStem[stemKey] = n + 1
                 markOccupied(candidate)
