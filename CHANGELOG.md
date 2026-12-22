@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Keep percent escapes and numbers inside part names intact during slide
+  import, replacing only the trailing counter when allocating a copy.
 - Reuse the package name index when duplicating slides. New slides, copies
   and imports skip slots reserved by orphan relationship streams.
 - Keep imported media and workbook types intact when extension defaults conflict.

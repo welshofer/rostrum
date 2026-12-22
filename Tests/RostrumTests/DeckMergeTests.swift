@@ -64,6 +64,32 @@ import Testing
         #expect(chart.rels.relationship(withId: "rId1")?.type == RelType.package)
     }
 
+    @Test(arguments: ["Book%20", "Book%C3%A5", "Q3-Results%20", "Plan2.v3-"])
+    func importAndDuplicatePreserveEncodedWorkbookStems(_ stem: String) throws {
+        let source = try makeSource()
+        let chart = try #require(source.slides[1].charts.first)
+        let original = try #require(chart.workbookPart)
+        let link = try #require(chart.part.rels.first(ofType: RelType.package))
+        func book(_ number: Int) -> PackURI { PackURI("/ppt/embeddings/\(stem)\(number).xlsx") }
+        source.package.addPart(uri: book(1), contentType: original.contentType, blob: original.blob)
+        chart.part.rels.remove(rId: link.rId)
+        chart.part.rels.add(rId: link.rId, type: link.type, target: chart.part.uri.relativeReference(to: book(1)))
+        let dest = try Presentation()
+        let reserved = Data([42])
+        dest.package.addPart(uri: book(1), contentType: "application/octet-stream", blob: reserved)
+        try dest.slides.import(from: source, at: 1)
+        try dest.slides.duplicate(at: 1)
+        let bytes = try dest.serializedData()
+        let copy = try Presentation(data: bytes)
+        #expect(copy.charts.compactMap { $0.workbookPart?.uri } == [book(2), book(3)])
+        #expect(try copy.package.part(at: book(1)).blob == reserved)
+        for item in copy.charts {
+            #expect(item.workbookPart?.blob == original.blob)
+            #expect(item.series.map(\.values) == chart.series.map(\.values))
+        }
+        #expect(try copy.serializedData() == bytes)
+    }
+
     @Test func importAllDedupesSharedMaster() throws {
         let source = try makeSource()   // both slides share one master
         let dest = try Presentation()
