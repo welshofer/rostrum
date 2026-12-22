@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Give newly authored Office ChartEx charts their own style and color parts
+  so PowerPoint can open the waterfall example without requesting repair.
 - Bound Office ChartEx preview allocations before decoding sparse values and
   avoid a second full read just to check for series.
 - Preview percentage spellings of bar gaps, overlaps, bubble scales and

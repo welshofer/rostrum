@@ -672,6 +672,50 @@ public extension Presentation {
     }
 }
 
+/// PowerPoint requires both parts even for an otherwise unstyled ChartEx.
+/// Share immutable bytes, not parts: each chart owns its editable styles.
+private enum ExtendedChartStyle {
+    static let styleRel = "http://schemas.microsoft.com/office/2011/relationships/chartStyle"
+    static let colorsRel = "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle"
+    private static let namespaces: [(name: String, value: String)] = [
+        ("xmlns:cs", "http://schemas.microsoft.com/office/drawing/2012/chartStyle"),
+        ("xmlns:a", "http://schemas.openxmlformats.org/drawingml/2006/main")
+    ]
+
+    static let style: Data = {
+        let root = XML.Element("cs:chartStyle", attributes: namespaces + [("id", "201")])
+        // MS-ODRAWXML CT_ChartStyle is an ordered sequence, not a sparse map.
+        for name in [
+            "cs:axisTitle", "cs:categoryAxis", "cs:chartArea", "cs:dataLabel", "cs:dataLabelCallout",
+            "cs:dataPoint", "cs:dataPoint3D", "cs:dataPointLine", "cs:dataPointMarker", "cs:dataPointWireframe",
+            "cs:dataTable", "cs:downBar", "cs:dropLine", "cs:errorBar", "cs:floor", "cs:gridlineMajor",
+            "cs:gridlineMinor", "cs:hiLoLine", "cs:leaderLine", "cs:legend", "cs:plotArea", "cs:plotArea3D",
+            "cs:seriesAxis", "cs:seriesLine", "cs:title", "cs:trendline", "cs:trendlineLabel", "cs:upBar",
+            "cs:valueAxis", "cs:wall"
+        ] {
+            let entry = XML.Element(name)
+            let filled = ["cs:dataPoint", "cs:dataPoint3D", "cs:dataPointMarker"].contains(name)
+            entry.appendElement(XML.Element("cs:lnRef", attributes: [("idx", "0")]))
+            entry.appendElement(XML.Element("cs:fillRef", attributes: [("idx", filled ? "1" : "0")],
+                children: [.element(XML.Element("cs:styleClr", attributes: [("val", "auto")]))]))
+            entry.appendElement(XML.Element("cs:effectRef", attributes: [("idx", "0")]))
+            entry.appendElement(XML.Element("cs:fontRef", attributes: [("idx", "minor")],
+                children: [.element(XML.Element("a:schemeClr", attributes: [("val", "tx1")]))]))
+            root.appendElement(entry)
+        }
+        return XML.document(root)
+    }()
+
+    static let colors: Data = {
+        let root = XML.Element("cs:colorStyle", attributes: namespaces + [("meth", "cycle"), ("id", "10")])
+        for index in 1...6 {
+            root.appendElement(XML.Element("a:schemeClr", attributes: [("val", "accent\(index)")]))
+        }
+        root.appendElement(XML.Element("cs:variation"))
+        return XML.document(root)
+    }()
+}
+
 extension ShapeCollection {
     /// Add an Office 2016+ extended chart (`waterfall`, `funnel`, `treemap`, `sunburst`, `histogram`, `boxWhisker`).
     @discardableResult
@@ -694,12 +738,21 @@ extension ShapeCollection {
             throw RostrumError.packageInvalid("this shape collection has no package attached")
         }
 
+        let orphanStreams = Set(package.orphanRelationshipStreams.map { OPCPackage.asciiLowercased($0.name) })
+        func occupied(_ uri: PackURI) -> Bool {
+            package.hasEntryCaseInsensitive(uri) || orphanStreams.contains(OPCPackage.asciiLowercased(uri.relsURI.memberName))
+        }
         var n = 1
-        while package.parts[PackURI("/ppt/charts/chartEx\(n).xml")] != nil { n += 1 }
+        while occupied(PackURI("/ppt/charts/chartEx\(n).xml")) { n += 1 }
         let chartURI = PackURI("/ppt/charts/chartEx\(n).xml")
         var wbIndex = n
-        while package.parts[PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")] != nil { wbIndex += 1 }
+        while occupied(PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")) { wbIndex += 1 }
         let workbookURI = PackURI("/ppt/embeddings/Microsoft_Excel_Sheet\(wbIndex).xlsx")
+        var styleIndex = n
+        while occupied(PackURI("/ppt/charts/style\(styleIndex).xml")) ||
+              occupied(PackURI("/ppt/charts/colors\(styleIndex).xml")) { styleIndex += 1 }
+        let styleURI = PackURI("/ppt/charts/style\(styleIndex).xml")
+        let colorsURI = PackURI("/ppt/charts/colors\(styleIndex).xml")
 
         let chartBytes = ExtendedChart.makeChartSpaceXML(
             kind: kind, data: data, colors: colors, title: title, subtotals: subtotals)
@@ -717,6 +770,10 @@ extension ShapeCollection {
         chartPart.rels.add(
             type: RelType.package,
             target: chartURI.relativeReference(to: workbookURI))
+        package.addPart(uri: styleURI, contentType: "application/vnd.ms-office.chartstyle+xml", blob: ExtendedChartStyle.style)
+        package.addPart(uri: colorsURI, contentType: "application/vnd.ms-office.chartcolorstyle+xml", blob: ExtendedChartStyle.colors)
+        chartPart.rels.add(type: ExtendedChartStyle.styleRel, target: chartURI.relativeReference(to: styleURI))
+        chartPart.rels.add(type: ExtendedChartStyle.colorsRel, target: chartURI.relativeReference(to: colorsURI))
 
         let rId = part.rels.add(
             type: RelType.extendedChart,

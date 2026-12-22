@@ -8,9 +8,10 @@ enum DocumentLabRecipes {
               operations: ["slides.add", "slides.duplicate", "slides.move", "slides.remove", "slides.indexedSnapshot", "forEachSlidePreview", "showDate", "showSlideNumbers", "footer", "addSource"],
               limitations: ["A snapshot keeps slide positions, including failures, but does not copy slide contents. Read a new snapshot after reordering."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Move the copy to the end"),
-        .init(.charts, title: "Chart gallery", summary: "Native category, XY and combo charts with editable workbooks.",
-              operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
+        .init(.charts, title: "Chart gallery", summary: "Native category, XY, combo and waterfall charts with editable workbooks.",
+              operations: ["addChart", "addScatterChart", "addBubbleChart", "addComboChart", "addExtendedChart", "ExtendedChart.series", "ExtendedChart.workbookPart", "Chart.series", "Chart.xySeries", "Chart.workbookPart"],
               limitations: ["Preview support varies by chart kind; the saved file retains native charts and embedded workbooks.",
+                            "The waterfall uses Office 2016+ ChartEx. Its preview approximates the first series, not native style or pixel layout.",
                             "The line and pie examples hide the first legend key, not its data. Custom legend formatting is not reproduced.",
                             "The measured bars have minus-only error bars. Custom and statistical error amounts are omitted from previews.",
                             "Scatter includes a linear trendline. Nonlinear fits, fixed intercepts and forecast extensions are not drawn.",
@@ -263,6 +264,11 @@ enum DocumentLabRecipes {
             .element(XML.Element("c:val", attributes: [("val", "3")]))
         ])
         try insertOverlay(errors, on: measured, plot: "c:barChart", before: "c:cat")
+        let waterfall = try deck.slides.add()
+        try LibraryLabSupport.text("Waterfall · \(options.text)", on: waterfall)
+        let bridge = ChartData(categories: ["Start", "Added", "Removed", "Total"], name: "Units", values: [30, 12, -5, 37])
+        try waterfall.shapes.addExtendedChart(.waterfall, data: bridge, frame: LibraryLabSupport.frame(),
+                                               title: "Change in units", subtotals: [3])
         return LibraryLabDraft(deck: deck, verify: { reopened in
             let all = reopened.charts
             var checks = [LibraryLabCheck("Complete chart gallery", all.count == kinds.count + 4, "Nine category kinds, scatter, bubble, combo, and measured long categories.")]
@@ -390,6 +396,16 @@ enum DocumentLabRecipes {
                 "Long labels wrap at measured widths without ellipsizing the original content."))
             checks.append(.init("Measured axis titles preview", longPreview.contains(">Expenditure</text>") && longPreview.contains(">Funding categories</text>"),
                 "Both axis titles receive reserved space in the saved/reopened preview."))
+            let index = kinds.count + 4
+            guard let savedBridge = try reopened.slides[index].extendedCharts.first else {
+                throw RostrumError.packageInvalid("Missing gallery waterfall")
+            }
+            let bridgePreview = try reopened.renderSVG(slideAt: index)
+            checks.append(.init("Editable waterfall survives", savedBridge.kind == .waterfall &&
+                savedBridge.categories == bridge.categories && savedBridge.series.first?.values == bridge.series.first?.values &&
+                savedBridge.subtotalIndices == [3] && savedBridge.workbookPart?.blob.isEmpty == false &&
+                bridgePreview.contains("data-rostrum-chart-kind=\"waterfall\""),
+                "The reopened ChartEx retains all changes, the final total, its workbook and a plotted preview."))
             let xml = try firstChart(reopened.slides[0]).part.dom().serialized()
             checks.append(.init("Chart appearance survives", xml.contains("Units") && xml.contains("Samples") && xml.contains("showVal") && xml.contains(color(options).hex), "Axis titles, labels and selected series color survive."))
             return checks
