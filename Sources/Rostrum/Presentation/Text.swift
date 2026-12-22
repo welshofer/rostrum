@@ -459,7 +459,9 @@ public final class Paragraph {
     ///
     /// A field's text is the value PowerPoint cached when the file was last
     /// saved; nothing here recomputes it.
-    public var plainText: String {
+    public var plainText: String { Self.plainText(in: p) }
+
+    static func plainText(in p: XML.Element) -> String {
         var out = ""
         for child in p.childElements {
             switch child.name {

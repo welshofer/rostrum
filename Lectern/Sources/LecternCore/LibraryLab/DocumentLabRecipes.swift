@@ -33,8 +33,9 @@ enum DocumentLabRecipes {
                             "Existing caches remain authoritative. Native PowerPoint slide-view and export acceptance are pending."],
               inputs: [.text, .sampleSize, .alternative], alternativeLabel: "Repair an XY scatter chart"),
         .init(.smartArt, title: "SmartArt gallery", summary: "Create Basic Block List, Process, Cycle and experimental Pyramid diagrams, then extract their labels.",
-              operations: ["addSmartArt", "Slide.smartArtTexts"],
+              operations: ["addSmartArt", "Slide.smartArtTexts", "Slide.smartArtTrees"],
               limitations: ["The local preview does not run PowerPoint’s SmartArt layout engine. Open the PPTX in PowerPoint to see the native diagram; extracted labels are verified here.",
+                            "Native line breaks survive in extracted labels. Markdown uses spaces to keep each diagram item on one line.",
                             "SmartArt needs at least one item or root. Hierarchies deeper than 64 levels are rejected before writing.",
                              "Pyramid is experimental: its current native layout renders as a block grid in PowerPoint. The saved layout identity and labels are verified; a pyramid-shaped PowerPoint rendering is not promised."],
               inputs: [.text, .accent, .sampleSize, .alternative], alternativeLabel: "Reverse node order"),
@@ -542,7 +543,25 @@ enum DocumentLabRecipes {
         let empty = try refusal("Empty SmartArt leaves the gallery intact", deck: deck) {
             try deck.slides[0].shapes.addSmartArt(items: [], frame: LibraryLabSupport.frame())
         }
-        return LibraryLabDraft(deck: deck, checks: [empty], extraFiles: ["smartart-labels.txt": Data(labels.joined(separator: "\n").utf8)], verify: { reopened in
+        let sample = try Presentation()
+        try sample.slides[0].shapes.addSmartArt(items: ["Q3", "Review"], frame: LibraryLabSupport.frame())
+        let data = try sample.slides[0].part.related(by: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData", in: sample.package)
+        guard let paragraph = try data.dom().firstChild(named: "dgm:ptLst")?.children(named: "dgm:pt")
+            .first(where: { $0[attribute: "type"] == nil })?.firstChild(named: "dgm:t")?.firstChild(named: "a:p") else {
+            throw RostrumError.packageInvalid("Missing diagram label paragraph")
+        }
+        paragraph.appendElement(XML.Element("a:br"))
+        paragraph.appendElement(XML.Element("a:r", children: [.element(XML.Element("a:t", children: [.text("results")]))]))
+        data.markDirty()
+        let rich = try sample.serializedData()
+        let restored = try Presentation(data: rich)
+        let first = try restored.slides[0]
+        let expectedLabels = ["Q3\nresults", "Review"]
+        let lineBreak = LibraryLabCheck("Native diagram line break", first.smartArtTexts == [expectedLabels] &&
+            first.smartArtTrees.first?.map(\.text) == expectedLabels && restored.outline().markdown(title: "Report").contains("Q3 results"),
+            "The companion diagram keeps the break in both label views and separates the words in Markdown.")
+        return LibraryLabDraft(deck: deck, checks: [empty, lineBreak],
+            extraFiles: ["smartart-labels.txt": Data(labels.joined(separator: "\n").utf8), "smartart-break.pptx": rich], verify: { reopened in
             var checks = [LibraryLabCheck("Every public SmartArt layout authored", reopened.slides.count == layouts.count,
                                           "Basic Block List, Process, Cycle and experimental Pyramid each have a native diagram.")]
             for (index, expected) in layouts.enumerated() {

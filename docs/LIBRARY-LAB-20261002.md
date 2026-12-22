@@ -80,7 +80,7 @@ visible in Lectern and in its JSON report.
 | Chart gallery | Every category kind, XY/scatter, bubbles, combo/secondary axis, native workbooks, line continuity across blanks, a waterfall and a histogram with original sample export | Document |
 | Chart editing | Replace/add/remove series; preserve hidden keys with reordered IDs in **Edit a line chart**; multi-group combo replacement; explicit invalid-operation refusals | Document |
 | Missing chart caches | Explicit category/XY repair; exact saved values/gaps, unchanged workbook/unrelated parts, atomic refusal, repeated no-op and production inspector/export; native PowerPoint acceptance pending | [Chart cache repair](../Lectern/Sources/LecternCore/LibraryLab/ChartCacheRepairRecipe.swift) |
-| SmartArt | Block list, process, cycle, experimental pyramid; layout URNs, extracted labels and atomic refusal of an empty diagram | Document |
+| SmartArt | Block list, process, cycle, experimental pyramid; layout URNs, atomic refusal of an empty diagram and a `smartart-break.pptx` companion checking flat labels, tree labels and Markdown | Document |
 | Rich speaker notes | Format, append, duplicate, import, independently edit and render notes pages | Document |
 | Comments and anchors | Modern and legacy comments, replies, status, text/shape anchors, positions, editing and deletion | Document |
 | Sections | Membership through slide changes; rename, reorder and remove; compare saved and reopened section IDs, names and positions | Document |
