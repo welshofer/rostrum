@@ -263,11 +263,11 @@ extension SlideOutline {
                                        grid: SlideOutline.grid(of: chart),
                                        filename: unique("chart-\(index + 1).csv")))
         }
-        for extChart in slide.extendedCharts where !extChart.series.isEmpty {
+        for extChart in slide.extendedCharts where extChart.firstSeriesElement != nil {
             let nextIndex = charts.count + 1
             charts.append(OutlineChart(title: extChart.title,
                                        kind: extChart.kind?.rawValue ?? extChart.rawLayoutId,
-                                       grid: SlideOutline.grid(of: extChart),
+                                       grid: SlideOutline.categoryGrid(categories: extChart.categories, series: extChart.series),
                                        filename: unique("chart-\(nextIndex).csv")))
         }
 
@@ -422,23 +422,10 @@ extension SlideOutline {
             return rows
         }
 
-        let categories = chart.categories
-        let series = chart.series
-        var rows = [["Category"] + series.map(\.name)]
-        let depth = max(categories.count, series.map(\.values.count).max() ?? 0)
-        for index in 0..<depth {
-            var row = [index < categories.count ? categories[index] : ""]
-            for entry in series {
-                row.append(index < entry.values.count ? number(entry.values[index]) : "")
-            }
-            rows.append(row)
-        }
-        return rows
+        return categoryGrid(categories: chart.categories, series: chart.series)
     }
 
-    static func grid(of chart: ExtendedChart) -> [[String]] {
-        let categories = chart.categories
-        let series = chart.series
+    private static func categoryGrid(categories: [String], series: [ChartData.Series]) -> [[String]] {
         var rows = [["Category"] + series.map(\.name)]
         let depth = max(categories.count, series.map(\.values.count).max() ?? 0)
         for index in 0..<depth {

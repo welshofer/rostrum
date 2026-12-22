@@ -303,6 +303,37 @@ import Rostrum
         #expect(inspection.layoutCount == summedMasterLayouts)
     }
 
+    @Test func raggedClassicAndExtendedChartsRetainTheirPartialData() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let data = ChartData(categories: ["A", "B", "C"], name: "Net", values: [5, 9, 7])
+        let frame = Rect(x: .zero, y: .zero, width: .inches(4), height: .inches(2))
+        try slide.shapes.addChart(.line, data: data, frame: frame)
+        try slide.shapes.addExtendedChart(.waterfall, data: data, frame: frame)
+        let classic = try #require(slide.charts.first)
+        let modern = try #require(slide.extendedCharts.first)
+        let count = try #require(classic.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?
+            .firstChild(named: "c:lineChart")?.firstChild(named: "c:ser")?.firstChild(named: "c:val")?
+            .firstChild(named: "c:numRef")?.firstChild(named: "c:numCache")?.firstChild(named: "c:ptCount"))
+        let level = try #require(modern.part.dom().firstChild(named: "cx:chartData")?.firstChild(named: "cx:data")?
+            .firstChild(named: "cx:numDim")?.firstChild(named: "cx:lvl"))
+        count[attribute: "val"] = "2"
+        level[attribute: "ptCount"] = "2"
+        classic.part.markDirty()
+        modern.part.markDirty()
+        let saved = try deck.serializedData()
+        let inspected = try withDeckFile(saved) { try DeckInspector.inspect(deckAt: $0, renderPreviews: false) }
+        #expect(inspected.charts.map(\.index) == [0, 1])
+        for chart in inspected.charts {
+            #expect(!chart.canReplaceData)
+            #expect(chart.categories == ["A", "B", "C"])
+            #expect(chart.series.first?.values == [5, 9])
+        }
+        let grids = try Presentation(data: saved).outline().slides[0].charts.map(\.grid)
+        let expected = [["Category", "Net"], ["A", "5"], ["B", "9"], ["C", ""]]
+        #expect(grids == [expected, expected])
+    }
+
     @Test func inspectsExtendedChartsAndReportsReplacementProblems() throws {
         let deck = try Presentation()
         let slide = try deck.slides[0]

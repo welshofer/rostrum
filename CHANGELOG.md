@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Reuse decoded category and series data during Lectern inspection and avoid
+  reading ChartEx values twice for outline and CSV export.
 - Write native binned `clusteredColumn` histograms and recognize them on
   readback. Preserve older `histogram` tokens and the raw samples in CSV.
 - Give newly authored Office ChartEx charts their own style and color parts

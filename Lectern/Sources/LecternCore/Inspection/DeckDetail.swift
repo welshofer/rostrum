@@ -225,6 +225,8 @@ enum DeckDetailExtractor {
             let slideCharts = slide.charts
             let slideExtendedCharts = slide.extendedCharts
             let indices = Array(chartIndex..<(chartIndex + slideCharts.count + slideExtendedCharts.count))
+            // Preflight already decoded the aligned data. Keep the tolerant
+            // reads for ragged charts that cannot form a ChartData value.
             for chart in slideCharts {
                 let data = chart.data
                 let problem = data.flatMap { chart.replacementProblem(for: $0) }
@@ -233,8 +235,8 @@ enum DeckDetailExtractor {
                     slideIndex: index,
                     title: chart.title ?? "Chart \(chartIndex + 1)",
                     plotTypes: chart.plotTypes,
-                    categories: chart.categories,
-                    series: chart.series.enumerated().map { seriesIndex, series in
+                    categories: data?.categories ?? chart.categories,
+                    series: (data?.series ?? chart.series).enumerated().map { seriesIndex, series in
                         ChartSeriesInspection(index: seriesIndex,
                                               name: series.name,
                                               values: series.values)
@@ -253,8 +255,8 @@ enum DeckDetailExtractor {
                     slideIndex: index,
                     title: extChart.title ?? "Chart \(chartIndex + 1)",
                     plotTypes: [plotType],
-                    categories: extChart.categories,
-                    series: extChart.series.enumerated().map { seriesIndex, series in
+                    categories: data?.categories ?? extChart.categories,
+                    series: (data?.series ?? extChart.series).enumerated().map { seriesIndex, series in
                         ChartSeriesInspection(index: seriesIndex,
                                               name: series.name,
                                               values: series.values)
