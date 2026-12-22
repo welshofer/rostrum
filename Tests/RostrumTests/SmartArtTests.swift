@@ -3,6 +3,33 @@ import Testing
 @testable import Rostrum
 
 @Suite struct SmartArtTests {
+    @Test func richDiagramLabelsPreserveRunBoundariesAndCachedFields() throws {
+        let deck = try Presentation()
+        try deck.slides[0].shapes.addSmartArt(items: ["Plan", "Control"],
+            frame: Rect(x: .zero, y: .zero, width: .inches(6), height: .inches(4)))
+        let part = try deck.package.part(at: PackURI("/ppt/diagrams/data1.xml"))
+        let root = try part.dom()
+        let point = try #require(root.firstChild(named: "dgm:ptLst")?.children(named: "dgm:pt")
+            .first { $0[attribute: "type"] == nil })
+        let body = try #require(point.firstChild(named: "dgm:t"))
+        body.children = try XML.parse(Data("""
+        <dgm:t><a:bodyPr/><a:p><a:r><a:t>Q</a:t></a:r><a:r><a:t>3</a:t></a:r><a:br/>
+          <a:fld id="{971BFA8D-5D1E-4586-A6AA-49B4732DBEA1}"><a:t>results</a:t></a:fld></a:p>
+          <a:p/><a:p><a:r><a:t>Final</a:t></a:r><a:extLst><a:ext>Ignored</a:ext></a:extLst></a:p></dgm:t>
+        """.utf8)).children
+        part.markDirty()
+        let bytes = try deck.serializedData()
+        let reopened = try Presentation(data: bytes)
+        let expected = ["Q3\nresults\n\nFinal", "Control"]
+        let slide = try reopened.slides[0]
+        #expect(slide.smartArtTexts == [expected])
+        #expect(slide.smartArtTrees.first?.map(\.text) == expected)
+        #expect(reopened.outline().slides.first?.diagrams == [expected])
+        #expect(try reopened.serializedData() == bytes)
+        root.removeChildren(named: "dgm:cxnLst")
+        #expect(try deck.slides[0].smartArtTrees.first?.map(\.text) == expected)
+    }
+
     @Test func quadrupletPartsRelsAndFrame() throws {
         let deck = try Presentation()
         try deck.slides[0].shapes.addSmartArt(

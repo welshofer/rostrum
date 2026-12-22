@@ -619,6 +619,14 @@ extension Slide {
         return type == "node" || type == "asst"
     }
 
+    private static func smartArtLabel(_ point: XML.Element) -> String {
+        guard let body = point.firstChild(named: "dgm:t") else { return "" }
+        let paragraphs = body.children(named: "a:p")
+        guard !paragraphs.isEmpty else { return body.textContent }
+        let lines = paragraphs.map { Paragraph.plainText(in: $0) }
+        return lines.allSatisfy(\.isEmpty) ? "" : lines.joined(separator: "\n")
+    }
+
     private func smartArtDataModels() -> [XML.Element] {
         guard let spTree = Slide.existingSpTree(of: part) else { return [] }
         var models: [XML.Element] = []
@@ -646,13 +654,13 @@ extension Slide {
 
     /// Text extraction from every SmartArt diagram on this slide (one array
     /// of item strings per diagram, in document order) — including diagrams
-    /// authored by PowerPoint. python-pptx returns nothing for these.
+    /// authored by PowerPoint. Line breaks and paragraphs are separated by LF.
     public var smartArtTexts: [[String]] {
         smartArtDataModels().map { model in
             (model.firstChild(named: "dgm:ptLst")?.children(named: "dgm:pt") ?? [])
                 .filter(Self.isContentPoint)
                 .compactMap { pt -> String? in
-                    let text = pt.firstChild(named: "dgm:t")?.textContent ?? ""
+                    let text = Self.smartArtLabel(pt)
                     return text.isEmpty ? nil : text
                 }
         }
@@ -669,7 +677,7 @@ extension Slide {
                 guard let id = pt[attribute: "modelId"] else { continue }
                 if pt[attribute: "type"] == "doc" { docID = id }
                 else if Self.isContentPoint(pt) {
-                    textByID[id] = pt.firstChild(named: "dgm:t")?.textContent ?? ""
+                    textByID[id] = Self.smartArtLabel(pt)
                 }
             }
             var childrenByParent: [String: [(ord: Int, dest: String)]] = [:]
@@ -695,7 +703,7 @@ extension Slide {
                 return buildNodes(from: docID)
             } else {
                 return pts.filter(Self.isContentPoint).compactMap { pt -> SmartArt.Node? in
-                    let t = pt.firstChild(named: "dgm:t")?.textContent ?? ""
+                    let t = Self.smartArtLabel(pt)
                     return t.isEmpty ? nil : SmartArt.Node(t)
                 }
             }
