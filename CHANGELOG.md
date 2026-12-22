@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Write native binned `clusteredColumn` histograms and recognize them on
+  readback. Preserve older `histogram` tokens and the raw samples in CSV.
 - Give newly authored Office ChartEx charts their own style and color parts
   so PowerPoint can open the waterfall example without requesting repair.
 - Bound Office ChartEx preview allocations before decoding sparse values and
