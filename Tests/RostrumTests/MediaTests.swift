@@ -114,6 +114,21 @@ import Testing
         #expect(mediaParts.count == 1, "an identical clip must not be stored twice")
     }
 
+    @Test func equalClipBytesWithDifferentTypesDoNotRetypeTheFirstClip() throws {
+        let deck = try Presentation()
+        let shapes = try deck.slides[0].shapes
+        let audio = MediaFormat(fileExtension: "mp4", contentType: "audio/mp4", isAudio: true)
+        try shapes.addMedia(clip, format: .mp4, frame: frame)
+        try shapes.addMedia(clip, format: audio, frame: frame)
+        try shapes.addMedia(clip, format: audio, frame: frame)
+        let reopened = try Presentation(data: deck.serializedData())
+        let parts = try reopened.slides[0].shapes.all.compactMap { ($0 as? Picture)?.mediaPart }
+        try #require(parts.map(\.contentType) == ["video/mp4", "audio/mp4", "audio/mp4"])
+        #expect(parts[0].uri != parts[1].uri)
+        #expect(parts[1] === parts[2])
+        #expect(reopened.package.contentTypes.defaults["mp4"] == "video/mp4")
+    }
+
     @Test func clipsGetTimingNodesSoTheyHavePlayControls() throws {
         // Without a p:timing node naming the shape, PowerPoint renders the
         // clip as a still picture with no controls at all.

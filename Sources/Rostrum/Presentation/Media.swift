@@ -113,11 +113,9 @@ public extension ShapeCollection {
         // The media part. Numbering spans every media clip regardless of
         // extension — PowerPoint numbers them sequentially, and a per-extension
         // counter would produce a confusing media1.mp4 next to a media1.mov.
-        // Content type rides on an extension Default, the way PowerPoint
-        // writes media.
         // Reuse an identical clip already in the package, the way image parts
         // dedup — embedding the same video twice should not double the file.
-        let existing = package.matchingMedia(for: data)?.uri
+        let existing = package.matchingMedia(for: data, contentType: format.contentType)?.uri
         let mediaURI: PackURI
         if let existing {
             mediaURI = existing
@@ -147,13 +145,9 @@ public extension ShapeCollection {
                 }
                 candidate += 1
             }
-            package.addPart(uri: mediaURI, contentType: format.contentType, blob: data)
-            // A Default covers it; an Override would be redundant and is not
-            // what PowerPoint writes.
-            package.contentTypes.removeOverride(partName: mediaURI)
+            let media = package.addPart(uri: mediaURI, contentType: format.contentType, blob: data)
+            package.registerContentType(for: media, preferredDefault: format.contentType)
         }
-        package.contentTypes.setDefault(extension: format.fileExtension,
-                                        contentType: format.contentType)
 
         let target = part.uri.relativeReference(to: mediaURI)
         let linkRelType = format.isAudio ? RelType.audio : RelType.video

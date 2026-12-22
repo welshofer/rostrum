@@ -42,10 +42,10 @@ final class SlideCopier {
     /// Per-stem high-water hint avoiding O(N^2) freshName re-scans across multi-slide merges.
     private var nextNumberByStem: [String: Int] = [:]
 
-    /// Extensions whose content type rides an extension-level Default (never an
-    /// Override). XML parts are NOT here — slides/layouts/masters/charts/themes
-    /// carry specific content types and need per-part Overrides.
-    private static let defaultExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "xlsx", "fntdata"]
+    private static let preferredDefaults = [
+        "png": ContentType.png, "jpg": ContentType.jpeg, "jpeg": ContentType.jpeg,
+        "gif": ContentType.gif, "xlsx": ContentType.xlsx, "fntdata": "application/x-fontdata"
+    ]
 
     init(source: OPCPackage, dest: OPCPackage, destPresentation: Part,
          allowedSlides: Set<PackURI> = []) {
@@ -286,24 +286,6 @@ final class SlideCopier {
         }
     }
 
-    private func registerContentType(_ uri: PackURI, _ contentType: String) {
-        // addPart already set an Override; extension-Default-covered parts use
-        // the Default instead (and images/xlsx/fntdata must not carry Overrides).
-        if Self.defaultExtensions.contains(uri.ext) {
-            dest.contentTypes.removeOverride(partName: uri)
-            switch uri.ext {
-            case "png": dest.contentTypes.setDefault(extension: "png", contentType: ContentType.png)
-            case "jpg", "jpeg": dest.contentTypes.setDefault(extension: uri.ext, contentType: ContentType.jpeg)
-            case "gif": dest.contentTypes.setDefault(extension: "gif", contentType: ContentType.gif)
-            case "xlsx": dest.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
-            case "fntdata": dest.contentTypes.setDefault(extension: "fntdata", contentType: "application/x-fontdata")
-            default: break
-            }
-        } else {
-            dest.contentTypes.setOverride(partName: uri, contentType: contentType)
-        }
-    }
-
     private func prepareAuthors(legacy: Bool) throws {
         authorGraphDepth += 1
         defer { authorGraphDepth -= 1 }
@@ -393,8 +375,10 @@ final class SlideCopier {
     /// target has been validated. Installing the staged parts cannot throw.
     func commit() {
         for part in stagedParts.values.sorted(by: { $0.uri.value < $1.uri.value }) {
-            dest.installStagedPart(part)
-            registerContentType(part.uri, part.contentType)
+            let installed = dest.installStagedPart(part)
+            if let preferred = Self.preferredDefaults[installed.uri.ext] {
+                dest.registerContentType(for: installed, preferredDefault: preferred)
+            }
         }
         tableStyleImport?.commit()
         embeddedFontImport?.commit()

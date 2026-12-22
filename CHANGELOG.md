@@ -6,6 +6,8 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Keep imported media and workbook types intact when extension defaults conflict.
+  Do not reuse identical media bytes under an incompatible content type.
 - Preserve undeclared workbooks, existing content types and orphan relationship
   streams when adding charts and SmartArt to an existing presentation.
 - Keep SmartArt paragraph and manual line breaks in flat and hierarchical

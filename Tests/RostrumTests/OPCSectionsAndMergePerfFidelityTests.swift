@@ -56,6 +56,26 @@ import Testing
         let outZip = try ZipReader(data: saved)
         let lowerEntries = outZip.entryNames.map { $0.lowercased() }
         #expect(Set(lowerEntries).count == lowerEntries.count, "M1.12 case collision in merged ZIP entries")
+        let roundTrip = try Presentation(data: saved)
+        #expect(roundTrip.package.contentTypes.declaredContentType(for: PackURI("/ppt/media/Image1.PNG")) == nil)
+        #expect(try roundTrip.package.part(at: PackURI("/ppt/media/image2.png")).contentType == ContentType.png)
+    }
+
+    @Test func importedMediaDoesNotAdoptTypeFromFilenameOrUnrelatedEqualBytes() throws {
+        let source = try Presentation()
+        let image = try source.slides[0].shapes.addPicture(tinyPNG,
+            frame: Rect(x: .zero, y: .zero, width: .inches(1), height: .inches(1)))
+        let dest = try Presentation()
+        let other = PackURI("/ppt/media/opaque.png")
+        dest.package.addPart(uri: other, contentType: "application/octet-stream", blob: tinyPNG)
+        dest.package.contentTypes.setDefault(extension: "png", contentType: "application/octet-stream")
+        dest.package.contentTypes.removeOverride(partName: other)
+        try dest.slides.import(from: source, at: 0)
+        let reopened = try Presentation(data: dest.serializedData())
+        let imported = try #require(reopened.slides[1].shapes.all.compactMap { $0 as? Picture }.first?.imagePart)
+        #expect(try reopened.package.part(at: other).contentType == "application/octet-stream")
+        #expect(imported.uri != other && imported.contentType == image.imagePart?.contentType)
+        #expect(imported.blob == tinyPNG)
     }
 
     @Test func opcPackageRemovePartPromotesCaseCollidingURIsCorrectly() throws {

@@ -317,12 +317,7 @@ public final class Slides: Sequence {
         for stagedPart in annotations.parts {
             let installed = package.installStagedPart(stagedPart)
             if installed.uri.ext == "xlsx" {
-                if installed.contentType == ContentType.xlsx, package.contentTypes.defaults["xlsx"] == nil {
-                    package.contentTypes.setDefault(extension: "xlsx", contentType: ContentType.xlsx)
-                }
-                if package.contentTypes.defaults["xlsx"] == installed.contentType {
-                    package.contentTypes.removeOverride(partName: installed.uri)
-                }
+                package.registerContentType(for: installed, preferredDefault: ContentType.xlsx)
             }
         }
         annotations.legacyAuthors?.commit()
