@@ -84,8 +84,9 @@ CI builds with Swift 6.0 and 6.1 on Linux on every push, runs the Rostrum,
 RostrumLayout and LecternCore tests on 6.1, and runs the README examples on both
 toolchains. The 6.1 work is split into parallel `library`, `optimized` and
 `lectern` jobs; `Linux (Swift 6.1)` is their combined result and the name that
-the ruleset on `main` requires. The macOS 26 pull-request gate runs the package
-tests and builds the Lectern macOS and iOS simulator apps. See
+the ruleset on `main` requires. The macOS 26 pull-request gate runs two parallel
+jobs: `tests` for the package tests, and `builds` for the optimized check, the
+worked example and the Lectern macOS and iOS simulator apps. See
 [the workflow](.github/workflows/ci.yml) for the exact commands. The local
 `verify.sh` gate also runs app-hosted tests, alongside both app builds, the
 package suites and README examples.
@@ -110,7 +111,7 @@ Keychain items remain readable across builds. Simulator builds use
 
 Hosted tests run in the distinct `LecternTestHost` app through `LecternTests`.
 `Lectern/scripts/test-app.sh --build-only` compiles that host and its tests without
-launching them; the existing macOS CI job uses this to catch native test compile
+launching them; the macOS `builds` job in CI uses this to catch native test compile
 errors. `--test-without-building` runs an already-built host in the selected
 configuration without regenerating the project. The native preview comparison
 uses this with its own products directory and checks binary/resource identity

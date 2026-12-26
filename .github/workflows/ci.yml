@@ -14,7 +14,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Linux checks run on every push; the macOS job below covers pull requests.
+# Linux checks run on every push; the macOS jobs below cover pull requests.
 # `scripts/verify.sh` also runs local app-hosted tests.
 # Native PowerPoint verification remains a separate local step for relevant
 # package/rendering changes — see CONTRIBUTING.md.
@@ -145,12 +145,17 @@ jobs:
           swift run ReadmeSnippets "$RUNNER_TEMP"
 
   # Linux does not compile the Darwin XML bridge, CoreText/CoreGraphics
-  # rendering, or SwiftUI app targets. Check these on pull requests.
+  # rendering, or SwiftUI app targets. Check these on pull requests, in two jobs
+  # of about equal length. Ask the owner before adding another macOS job.
   macos:
-    name: macOS (PR gate)
+    name: macOS ${{ matrix.check }}
     if: github.event_name == 'pull_request'
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [tests, builds]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
@@ -169,37 +174,47 @@ jobs:
         run: swift --version
       - name: Test LecternCore (CoreText/CoreGraphics half included)
         run: python3 scripts/ci-test.py swift test --package-path Lectern
+        if: matrix.check == 'tests'
       - name: Test Rostrum (Darwin XML branch)
         run: python3 scripts/ci-test.py swift test
+        if: matrix.check == 'tests'
       - name: Check native text/table pack (portable checks only)
         run: |
           swift build --product native-fidelity
           swift build --package-path Lectern --product InspectionRegression
           ROSTRUM_LECTERN_INSPECTION_BINARY="$PWD/Lectern/.build/debug/InspectionRegression" \
             PYTHONDONTWRITEBYTECODE=1 python3 Tools/native-fidelity/test_pack.py
-      - name: Check optimized text preparation
-        run: python3 scripts/ci-test.py swift test -c release
-        env:
-          ROSTRUM_RELEASE_CHECKS: "1"
+        if: matrix.check == 'tests'
       - name: Check portable fidelity references
         run: bash scripts/check-fidelity.sh
+        if: matrix.check == 'tests'
       - name: Retain fidelity evidence
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.check == 'tests'
         with:
           name: fidelity-macos
           path: .build/fidelity-checks/
           include-hidden-files: true
+      # Nearly all of this step is compiling, so it sits with the other builds.
+      - name: Check optimized text preparation
+        run: python3 scripts/ci-test.py swift test -c release
+        env:
+          ROSTRUM_RELEASE_CHECKS: "1"
+        if: matrix.check == 'builds'
       - name: Build and validate the Horseshoe Curve worked example
         run: swift run --package-path Examples/HorseshoeCurve/Builder HorseshoeDeck
+        if: matrix.check == 'builds'
       - name: Build the Lectern app (compiled by nothing else)
         run: |
           brew install xcodegen
           Lectern/scripts/build.sh
+        if: matrix.check == 'builds'
       - name: Build the Lectern iOS simulator app
         run: Lectern/scripts/build-ios.sh
+        if: matrix.check == 'builds'
       - name: Compile the isolated native test host (no test execution)
         run: Lectern/scripts/test-app.sh --build-only
+        if: matrix.check == 'builds'
 
 
   published-release-smoke:
