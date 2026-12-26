@@ -150,16 +150,31 @@ out += "    /// Parent element tag → child tag → the tags that must follow t
 out += "    /// in schema order. Insert a new child immediately before the first\n"
 out += "    /// successor already present (else append). Only children with declared\n"
 out += "    /// successors appear. Successor order is semantic — do not sort.\n"
-out += "    public static let childSuccessors: [String: [String: [String]]] = [\n"
+out += "    public static let childSuccessors: [String: [String: [String]]] = {\n"
+out += "        var table: [String: [String: [String]]] = [:]\n"
+out += "        for row in childSuccessorRows.utf8.split(separator: UInt8(ascii: \"\\n\")) {\n"
+out += "            let tags = row.split(separator: UInt8(ascii: \" \")).map { String(Substring($0)) }\n"
+out += "            table[tags[0], default: [:]][tags[1]] = Array(tags[2...])\n"
+out += "        }\n"
+out += "        return table\n"
+out += "    }()\n"
+out += "\n"
+out += "    /// One row per child: parent, child, then its successors in order. Text, not\n"
+out += "    /// a dictionary literal: Swift 6.3 spends several minutes optimizing that\n"
+out += "    /// literal in every Release build that includes this package.\n"
+out += "    private static let childSuccessorRows = \"\"\"\n"
 for parent in childSuccessors.keys.sorted() {
-    out += "        \(quoted(parent)): [\n"
     let children = childSuccessors[parent]!
     for child in children.keys.sorted() {
-        out += "            \(quoted(child)): \(stringArray(children[child]!)),\n"
+        let row = [parent, child] + children[child]!
+        // Rows are split on spaces and sit unescaped in a string literal.
+        for tag in row where tag.isEmpty || !tag.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == ":") }) {
+            die("tag \(quoted(tag)) cannot be written as a childSuccessors row")
+        }
+        out += "        \(row.joined(separator: " "))\n"
     }
-    out += "        ],\n"
 }
-out += "    ]\n"
+out += "        \"\"\"\n"
 
 out += "\n"
 out += "    /// Element tag → XML attribute name → default value in XML lexical form.\n"

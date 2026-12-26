@@ -6,6 +6,9 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Compile Release builds much faster with Swift 6.3, which spent most of the
+  build optimizing one schema table. The table is now stored as text and read on
+  first use; the public API and saved files are unchanged.
 - Preview independent X and Y error bars on scatter and bubble charts and
   preserve linear trendlines alongside them.
 - Author, read and preview width-scaled bubbles without altering the data.

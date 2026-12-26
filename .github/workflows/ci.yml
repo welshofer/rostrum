@@ -14,13 +14,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Linux checks run on every push; the macOS job below covers pull requests.
+# Linux checks run on every push; the macOS jobs below cover pull requests.
 # `scripts/verify.sh` also runs local app-hosted tests.
 # Native PowerPoint verification remains a separate local step for relevant
 # package/rendering changes — see CONTRIBUTING.md.
 jobs:
-  linux:
-    name: Linux (Swift ${{ matrix.swift }})
+  # The Swift 6.1 checks run side by side, so a push waits for the slowest one
+  # rather than for all of them in turn. "Linux (Swift 6.1)" reports the result.
+  linux-checks:
+    name: Linux ${{ matrix.check }}
     # A branch in this repo is already covered by its `push` event; without
     # this the `pull_request` event runs everything a second time on every
     # PR push. Forks still need it — this workflow never sees their pushes.
@@ -28,12 +30,13 @@ jobs:
       github.event_name == 'push'
       || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        swift: ["6.0", "6.1"]
+        check: [library, optimized, lectern]
     container:
-      image: swift:${{ matrix.swift }}
+      image: swift:6.1
     steps:
       - uses: actions/checkout@v7
       # Oracle tests shell out to these; the pure-Swift suite passes without them.
@@ -53,35 +56,36 @@ jobs:
         run: swift --version
       - name: Build
         run: swift build -v
+        if: matrix.check == 'library'
       - name: Test
         run: python3 scripts/ci-test.py swift test
-        # The Swift 6.0 toolchain's bundled swift-testing can't compile some
-        # `#require` expressions on optional-chained values, so the full suite
-        # runs on 6.1+. The Build step above still proves the library itself
-        # compiles on Swift 6.0.
-        if: matrix.swift != '6.0'
+        if: matrix.check == 'library'
       - name: Check portable fidelity references
         run: bash scripts/check-fidelity.sh
-        if: matrix.swift != '6.0'
+        if: matrix.check == 'library'
       - name: Check native text/table pack (portable checks only)
         run: |
+          swift build --product native-fidelity
           swift build --package-path Lectern --product InspectionRegression
           ROSTRUM_LECTERN_INSPECTION_BINARY="$PWD/Lectern/.build/debug/InspectionRegression" \
             PYTHONDONTWRITEBYTECODE=1 python3 Tools/native-fidelity/test_pack.py
-        if: matrix.swift != '6.0'
+        if: matrix.check == 'lectern'
+      # Package.swift lists what this mode builds, and why it is so little.
       - name: Check optimized text preparation
-        run: python3 scripts/ci-test.py swift test -c release --filter 'PreparedRichTextTests|TextShaperTests|NativeGlyphPlacementTests|ParagraphJustificationTests|TabLayoutTests|TableLayoutEngineTests|TemplateTablePaginationTests|TableColumnSizingTests|TableCellPreparationTests|TableHorizontalSpanTests|TableVerticalSpanTests|TableVerticalPaginationTests|TableRepeatedHeaderTests|RotatedTableLayoutTests|PanelLayoutTests|AdvancedTableIRTests|MeasuredPaginatorTests|MeasuredChartLayoutTests|ChartPreviewFidelityTests|PreviewSymbolTests'
-        if: matrix.swift != '6.0'
+        run: python3 scripts/ci-test.py swift test -c release
+        env:
+          ROSTRUM_RELEASE_CHECKS: "1"
+        if: matrix.check == 'optimized'
       - name: Retain fidelity evidence
         uses: actions/upload-artifact@v4
-        if: always() && matrix.swift != '6.0'
+        if: always() && matrix.check == 'library'
         with:
-          name: fidelity-linux-${{ matrix.swift }}
+          name: fidelity-linux-6.1
           path: .build/fidelity-checks/
           include-hidden-files: true
       - name: Test LecternCore (sample app core)
         run: python3 scripts/ci-test.py swift test --package-path Lectern
-        if: matrix.swift != '6.0'
+        if: matrix.check == 'lectern'
       # Was on the macOS job. It builds and runs library code, so it belongs
       # anywhere the library builds — and losing it would let the README's
       # snippets rot silently.
@@ -89,13 +93,69 @@ jobs:
         run: |
           python3 scripts/readme-snippets.py
           swift run ReadmeSnippets "$RUNNER_TEMP"
+        if: matrix.check == 'library'
+
+  # The ruleset on main requires checks named "Linux (Swift 6.0)" and "Linux
+  # (Swift 6.1)", so change these names only together with that rule. The
+  # one-entry matrices are deliberate: pull requests from this repo skip both
+  # jobs, and a skipped matrix job keeps its name unexpanded, so the skip can
+  # never be mistaken for the required check passing.
+  linux-result:
+    name: Linux (Swift ${{ matrix.swift }})
+    needs: linux-checks
+    if: >-
+      !cancelled()
+      && (github.event_name == 'push'
+      || github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        swift: ["6.1"]
+    steps:
+      - name: Require every Swift 6.1 check
+        run: test "${{ needs.linux-checks.result }}" = success
+
+  # The Swift 6.0 toolchain's bundled swift-testing can't compile some
+  # `#require` expressions on optional-chained values, so the test suites run on
+  # 6.1. This still proves the package itself compiles on Swift 6.0.
+  linux-oldest-swift:
+    name: Linux (Swift ${{ matrix.swift }})
+    if: >-
+      github.event_name == 'push'
+      || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        swift: ["6.0"]
+    container:
+      image: swift:${{ matrix.swift }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Python for the README check
+        run: apt-get update && apt-get install -y --no-install-recommends python3
+      - name: Swift version
+        run: swift --version
+      - name: Build
+        run: swift build -v
+      - name: Run README snippets (docs can't rot)
+        run: |
+          python3 scripts/readme-snippets.py
+          swift run ReadmeSnippets "$RUNNER_TEMP"
 
   # Linux does not compile the Darwin XML bridge, CoreText/CoreGraphics
-  # rendering, or SwiftUI app targets. Check these on pull requests.
+  # rendering, or SwiftUI app targets. Check these on pull requests, in two jobs
+  # of about equal length. Ask the owner before adding another macOS job.
   macos:
-    name: macOS (PR gate)
+    name: macOS ${{ matrix.check }}
     if: github.event_name == 'pull_request'
     runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [tests, builds]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
@@ -112,45 +172,56 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p test_ci_test.py
       - name: Swift version
         run: swift --version
-      - name: Check generated layouts on Apple text measurement
-        run: python3 scripts/ci-test.py swift test --package-path Lectern --filter 'GeneratedLayoutTests|PanelPaginationTests|PanelTemplateScaleTests|AuthoredFurnitureTests'
       - name: Test LecternCore (CoreText/CoreGraphics half included)
         run: python3 scripts/ci-test.py swift test --package-path Lectern
+        if: matrix.check == 'tests'
       - name: Test Rostrum (Darwin XML branch)
         run: python3 scripts/ci-test.py swift test
+        if: matrix.check == 'tests'
       - name: Check native text/table pack (portable checks only)
         run: |
           swift build --product native-fidelity
           swift build --package-path Lectern --product InspectionRegression
           ROSTRUM_LECTERN_INSPECTION_BINARY="$PWD/Lectern/.build/debug/InspectionRegression" \
             PYTHONDONTWRITEBYTECODE=1 python3 Tools/native-fidelity/test_pack.py
-      - name: Check optimized text preparation
-        run: python3 scripts/ci-test.py swift test -c release --filter 'PreparedRichTextTests|TextShaperTests|NativeGlyphPlacementTests|ParagraphJustificationTests|TabLayoutTests|TableLayoutEngineTests|TemplateTablePaginationTests|TableColumnSizingTests|TableCellPreparationTests|TableHorizontalSpanTests|TableVerticalSpanTests|TableVerticalPaginationTests|TableRepeatedHeaderTests|RotatedTableLayoutTests|PanelLayoutTests|AdvancedTableIRTests|MeasuredPaginatorTests|MeasuredChartLayoutTests|ChartPreviewFidelityTests|PreviewSymbolTests'
+        if: matrix.check == 'tests'
       - name: Check portable fidelity references
         run: bash scripts/check-fidelity.sh
+        if: matrix.check == 'tests'
       - name: Retain fidelity evidence
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.check == 'tests'
         with:
           name: fidelity-macos
           path: .build/fidelity-checks/
           include-hidden-files: true
+      # Nearly all of this step is compiling, so it sits with the other builds.
+      - name: Check optimized text preparation
+        run: python3 scripts/ci-test.py swift test -c release
+        env:
+          ROSTRUM_RELEASE_CHECKS: "1"
+        if: matrix.check == 'builds'
       - name: Build and validate the Horseshoe Curve worked example
         run: swift run --package-path Examples/HorseshoeCurve/Builder HorseshoeDeck
+        if: matrix.check == 'builds'
       - name: Build the Lectern app (compiled by nothing else)
         run: |
           brew install xcodegen
           Lectern/scripts/build.sh
+        if: matrix.check == 'builds'
       - name: Build the Lectern iOS simulator app
         run: Lectern/scripts/build-ios.sh
+        if: matrix.check == 'builds'
       - name: Compile the isolated native test host (no test execution)
         run: Lectern/scripts/test-app.sh --build-only
+        if: matrix.check == 'builds'
 
 
   published-release-smoke:
     name: Published 1.0 consumer
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     container:
       image: swift:6.1
     steps:
