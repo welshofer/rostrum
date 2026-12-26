@@ -82,10 +82,19 @@ Run the helper's offline checks with `python3 -m unittest discover -s scripts/te
 
 CI builds with Swift 6.0 and 6.1 on Linux on every push, runs the Rostrum,
 RostrumLayout and LecternCore tests on 6.1, and runs the README examples on both
-toolchains. The macOS 26 pull-request gate runs the package tests and builds
-the Lectern macOS and iOS simulator apps. See [the workflow](.github/workflows/ci.yml)
-for the exact commands. The local `verify.sh` gate also runs app-hosted tests,
-alongside both app builds, the package suites and README examples.
+toolchains. The 6.1 work is split into parallel `library`, `optimized` and
+`lectern` jobs; `Linux (Swift 6.1)` is their combined result and the name that
+the ruleset on `main` requires. The macOS 26 pull-request gate runs the package
+tests and builds the Lectern macOS and iOS simulator apps. See
+[the workflow](.github/workflows/ci.yml) for the exact commands. The local
+`verify.sh` gate also runs app-hosted tests, alongside both app builds, the
+package suites and README examples.
+
+The optimized check is `ROSTRUM_RELEASE_CHECKS=1 swift test -c release`. That
+mode compiles only the libraries and the suites listed at the end of
+`Package.swift`, because optimizing every test file takes minutes. Add a suite
+there when optimization could change its result.
+
 Linux 6.1, macOS and the local gate run `bash scripts/check-fidelity.sh` after
 the root tests: semantic checks, 14 exact image probes and 36 comparisons with
 hash-pinned PowerPoint image exports. Each run keeps fresh evidence under
