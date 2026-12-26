@@ -20,6 +20,18 @@ struct GeneratedSchemaTests {
         ])
     }
 
+    @Test func successorRowsParseIntoKnownTags() {
+        // The table is read from text rows, so a stray or split token would
+        // otherwise only show up as a child inserted in the wrong place.
+        let known = Set(OOXMLSchema.elementTags)
+        for (parent, children) in OOXMLSchema.childSuccessors {
+            for (child, successors) in children {
+                #expect(!successors.isEmpty, "\(parent) \(child)")
+                #expect(known.isSuperset(of: [parent, child] + successors), "\(parent) \(child)")
+            }
+        }
+    }
+
     // MARK: - requiredAttributes
 
     @Test func offRequiresXAndY() {
@@ -57,6 +69,7 @@ struct GeneratedSchemaTests {
     @Test func tableSizeFloors() {
         // Actual counts at generation time: 56 / 36 / 44.
         #expect(OOXMLSchema.childSuccessors.count >= 56)
+        #expect(OOXMLSchema.childSuccessors.values.reduce(0) { $0 + $1.count } >= 230)
         #expect(OOXMLSchema.attributeDefaults.count >= 36)
         #expect(OOXMLSchema.requiredAttributes.count >= 44)
     }
