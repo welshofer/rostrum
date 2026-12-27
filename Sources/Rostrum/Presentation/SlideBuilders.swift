@@ -97,15 +97,21 @@ public extension Presentation {
         try slide.setBackground(.solid(bg))
         let onBg = s.textColor(on: bg)
         let grid = deckGrid(s)
-        if let number {
-            try slide.addText(String(format: "%02d", number),
-                              in: grid.cell(column: 0, row: 3, columnSpan: 4, rowSpan: 2),
-                              role: .display, style: s, color: onBg)
-        }
         // Keep the section title/subtitle in the left half so a right-hand image
         // panel (added by the renderer) never overlaps the text; fit the title so
         // a long one stays ≤2 lines and clears the subtitle below.
         let titleBand = grid.cell(column: 0, row: 4, columnSpan: 6, rowSpan: 3)
+        if let number {
+            // Above the title's band, which the title fills from the bottom.
+            let text = String(format: "%02d", number), top = grid.content.minY
+            let band = Rect(x: titleBand.x, y: top, width: titleBand.width, height: titleBand.minY - .points(6) - top)
+            // A line takes up to 1.6 times its size, depending on the font, and a digit up to 0.8.
+            let numberStyle = s.with(.display) {
+                $0.lineHeight = 1
+                $0.sizePt = Swift.min($0.sizePt, band.height.points / 1.6, band.width.points / 0.8 / Double(text.count))
+            }
+            try slide.addText(text, in: band, role: .display, style: numberStyle, color: onBg, anchor: .bottom)
+        }
         let fitted = fitSize([title], font: s.type(.title).font,
                              candidates: [s.type(.title).sizePt, 34, 30].filter { $0 <= s.type(.title).sizePt },
                              maxLines: 2, lineWidth: titleBand.width,

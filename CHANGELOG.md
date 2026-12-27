@@ -13,6 +13,7 @@ the conformance documentation separately describes rendering limitations.
   PowerPoint's outline, slide navigator and accessibility check, and for screen readers.
   They were untitled there. `AuthoredLayoutEngine.finish` and `publishLayout` take the text
   that names such a slide as `title:`.
+- `sectionSlide(number:)` puts the number above the title instead of over it.
 - A headline of ordinary length no longer fails a Lectern deck when the design's font is
   not installed, as on an iPhone or a Mac without Office. In 121 of the 150 designs a title
   of about 90 characters did, because its two lines were counted as three.

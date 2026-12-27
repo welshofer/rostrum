@@ -49,6 +49,26 @@ import Testing
         }
     }
 
+    /// The number has the space above the title's band to itself, however large
+    /// the design sets it, and the title and the subtitle are as without one.
+    @Test(arguments: [(18.0, 1.4), (72, 0.5), (88, 1), (240, 1.2), (960, 1)])
+    func aSectionNumberStandsAboveItsTitle(display: Double, lineHeight: Double) throws {
+        let deck = try Presentation()
+        let style = deck.style.with(.display) { $0.sizePt = display; $0.lineHeight = lineHeight }
+        func section(_ number: Int?) throws -> [Shape] { try deck.sectionSlide("The Quarter", subtitle: "What changed", number: number, style: style).shapes.all }
+        let shapes = try section(7), plain = try section(nil)
+        #expect(shapes.map { $0.textFrame?.text } == ["07", "The Quarter", "What changed"])
+        for (numbered, unnumbered) in zip(shapes.dropFirst(), plain) {
+            #expect(numbered.frame == unnumbered.frame)
+            #expect(numbered.element.firstChild(named: "p:txBody")?.serialized() == unnumbered.element.firstChild(named: "p:txBody")?.serialized())
+        }
+        let layout = RichTextLayout(textBody: try #require(shapes[0].element.firstChild(named: "p:txBody")), width: shapes[0].frame.width.points,
+                                    height: shapes[0].frame.height.points, fonts: deck.fonts, theme: deck.theme)
+        let line = try #require(layout.lines.first)
+        #expect(layout.fits && line.baseline <= shapes[0].frame.height.points && (line.spans.first?.run.fontSize ?? 0) >= min(display, 80))
+        #expect(shapes[0].frame.minY.points >= 0 && shapes[0].frame.maxY.points <= shapes[1].frame.minY.points - 6)
+    }
+
     /// An accent too pale for its canvas is deepened, not replaced. Badges,
     /// levels and numbers used to turn plain black in most designs.
     @Test(arguments: [("FFFFFF", "1A1A1A"), ("101418", "F5F5F5"), ("F9F6EE", "44382D")])
