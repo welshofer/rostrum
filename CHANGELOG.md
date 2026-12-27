@@ -9,6 +9,11 @@ the conformance documentation separately describes rendering limitations.
 - Add `replaceText` to `Presentation`, `Slide`, `TextFrame` and `Paragraph`. It fills
   in placeholders and renames things across a deck, including phrases PowerPoint has
   split into several runs, and keeps the formatting.
+- Section, closing, quote, statement and big-number slides in Lectern decks have a title in
+  PowerPoint's outline, slide navigator and accessibility check, and for screen readers.
+  They were untitled there. `AuthoredLayoutEngine.finish` and `publishLayout` take the text
+  that names such a slide as `title:`.
+- `sectionSlide(number:)` puts the number above the title instead of over it.
 - A headline of ordinary length no longer fails a Lectern deck when the design's font is
   not installed, as on an iPhone or a Mac without Office. In 121 of the 150 designs a title
   of about 90 characters did, because its two lines were counted as three.

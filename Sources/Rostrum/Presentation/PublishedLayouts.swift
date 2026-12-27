@@ -51,6 +51,17 @@ public extension Presentation {
     /// while opening or saving an existing document.
     @discardableResult
     func publishLayout(of slide: Slide, named name: String) throws -> SlideLayout {
+        try publishLayout(of: slide, named: name, title: nil)
+    }
+
+    /// Publish a layout, and name a slide that has no title.
+    ///
+    /// - Parameter title: the text that names the slide, such as its quote. It
+    ///   becomes the title in PowerPoint's outline and slide navigator and for
+    ///   screen readers. Formatting it leaves open stays that of the master's
+    ///   body text. A slide that has a title keeps it.
+    @discardableResult
+    func publishLayout(of slide: Slide, named name: String, title: Shape?) throws -> SlideLayout {
         guard slide.package === package, let master = slide.master else {
             throw RostrumError.packageInvalid("The slide must belong to this deck and have a master.")
         }
@@ -108,6 +119,8 @@ public extension Presentation {
         }
         var index = 1
         var assignedTitle = false
+        func isTitlePlaceholder(_ shape: Shape) -> Bool { ["title", "ctrTitle"].contains(shape.placeholder?.type ?? "") }
+        let namesake = slide.shapes.all.contains(where: isTitlePlaceholder) ? nil : title?.element
         for shape in slide.shapes.all {
             if [.picture, .chart, .table, .diagram].contains(shape.kind) {
                 // Native objects remain on the slide, with an empty insertion
@@ -135,8 +148,7 @@ public extension Presentation {
                   !tx.children(named: "a:p").isEmpty,
                   shape.textFrame?.text.isEmpty == false,
                   tx.children(named: "a:p").allSatisfy({ $0.children(named: "a:fld").isEmpty }) else { continue }
-            let wantsTitle = ["title", "ctrTitle"].contains(shape.placeholder?.type ?? "")
-            let isTitle = wantsTitle && !assignedTitle
+            let isTitle = (isTitlePlaceholder(shape) || shape.element === namesake) && !assignedTitle
             let slot: Int
             if isTitle {
                 assignedTitle = true
@@ -204,6 +216,15 @@ public extension Presentation {
                 return copy.serialized()
             }
             let uniform = runs.allSatisfy { comparable($0.firstChild(named: "a:rPr")) == comparable(firstProperties) }
+            // What the text that names the slide leaves open, such as a regular
+            // weight, it had from body text. Titles have their own in the master.
+            let styles = shape.element === namesake ? masterDOM.firstChild(named: "p:txStyles") : nil
+            if shape.element === namesake {
+                let properties = prototypeText.getOrAddChild("a:bodyPr", beforeAnyOf: ["a:lstStyle", "a:p"])
+                if let body = Slide.existingSpTree(of: master.part)?.childElements.first(where: { Placeholders.phElement(of: $0)?[attribute: "type"] == "body" })?
+                    .firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr") { properties.adopt(body, except: hasRelationship) }
+                if properties[attribute: "anchor"] == nil { properties[attribute: "anchor"] = "t" }
+            }
             let list = prototypeText.getOrAddChild("a:lstStyle", beforeAnyOf: ["a:p"])
             list.children.removeAll { node in
                 if case .element(let child) = node { return hasRelationship(child) }
@@ -232,6 +253,13 @@ public extension Presentation {
                     }
                     p.removeChildren(named: "a:defRPr")
                     p.insertChild(defaults, beforeAnyOf: ["a:extLst"])
+                }
+                if shape.element === namesake {
+                    if let body = styles?.firstChild(named: "p:bodyStyle")?.firstChild(named: p.name) { p.adopt(body, except: hasRelationship) }
+                    let titles = styles?.firstChild(named: "p:titleStyle")?.firstChild(named: p.name)?.firstChild(named: "a:defRPr")
+                    let defaults = p.getOrAddChild("a:defRPr", beforeAnyOf: ["a:extLst"])
+                    for (name, plain) in [("b", "0"), ("i", "0"), ("u", "none"), ("strike", "noStrike"), ("cap", "none"), ("spc", "0"), ("baseline", "0")]
+                        where defaults[attribute: name] == nil && titles?[attribute: name] != nil { defaults[attribute: name] = plain }
                 }
                 list.removeChildren(named: p.name)
                 list.insertChild(p, beforeAnyOf: ["a:extLst"])
@@ -280,4 +308,27 @@ public extension Presentation {
 
 private extension XML.Element {
     func wrapped(in name: String) -> XML.Element { XML.Element(name, children: [.element(self)]) }
+
+    /// Take over what another text style says and this one leaves open, except
+    /// for `skipped` children. A group lists children that exclude each other,
+    /// and the groups are in schema order, first the paragraph's, then the run's.
+    func adopt(_ other: XML.Element, except skipped: (XML.Element) -> Bool) {
+        let groups: [[String]] = [
+            ["a:lnSpc"], ["a:spcBef"], ["a:spcAft"], ["a:buClrTx", "a:buClr"], ["a:buSzTx", "a:buSzPct", "a:buSzPts"], ["a:buFontTx", "a:buFont"],
+            ["a:buNone", "a:buAutoNum", "a:buChar", "a:buBlip"], ["a:tabLst"], ["a:defRPr"],
+            ["a:ln"], Fill.choiceNames, ["a:effectLst", "a:effectDag"], ["a:highlight"], ["a:uLnTx", "a:uLn"], ["a:uFillTx", "a:uFill"],
+            ["a:latin"], ["a:ea"], ["a:cs"], ["a:sym"], ["a:hlinkClick"], ["a:hlinkMouseOver"], ["a:rtl"], ["a:extLst"],
+        ]
+        for attribute in other.attributes where self[attribute: attribute.name] == nil {
+            self[attribute: attribute.name] = attribute.value
+        }
+        for (index, group) in groups.enumerated() {
+            guard let child = other.childElements.first(where: { group.contains($0.name) }), !skipped(child) else { continue }
+            if let own = childElements.first(where: { group.contains($0.name) }) {
+                if own.name == "a:defRPr" { own.adopt(child, except: skipped) }
+            } else {
+                insertChild(child.deepCopy(), beforeAnyOf: groups[(index + 1)...].flatMap { $0 })
+            }
+        }
+    }
 }
