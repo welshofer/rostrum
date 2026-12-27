@@ -21,6 +21,12 @@ final class AppState {
     /// this keeps the original alongside it.
     private(set) var lastFailure: LecternError?
 
+    /// What the failure screen is reporting. A deck that would not open and a
+    /// deck that could not be written need different next steps, and only the
+    /// second one should ever offer to generate again.
+    enum FailureSource { case generation, inspection }
+    private(set) var failureSource: FailureSource = .generation
+
     /// The app has two errands, and the first screen is where you say which.
     ///
     /// `inspected` carries no payload: the inspection is held beside it rather
@@ -791,6 +797,8 @@ final class AppState {
 
     func generate() {
         guard phase != .generating, !templateLoading && !templateSelection.isLoading, !groundingLoading else { return }
+        lastFailure = nil
+        failureSource = .generation
         guard !isTestSession else { phase = .failed(Self.testSessionAdvice); return }
         guard !keyStorageUnavailable else {
             lastFailure = .keyUnreadable
@@ -1006,6 +1014,8 @@ final class AppState {
         let run = inspectionRuns.begin()
         inspectTask?.cancel()
         inspection = nil
+        lastFailure = nil
+        failureSource = .inspection
         clearExportReport()
         inspectStage = "Opening the deck"
         inspectDone = 0

@@ -905,12 +905,19 @@ struct FailedView: View {
                 // most common — a rate limit — cost the user their place for no
                 // reason.
                 HStack(spacing: 12) {
-                    recovery
-                    if let snapshot = app.recoveryURL {
-                        Button("Recover Saved Content…") { showingRecovery = true }
-                            .sheet(isPresented: $showingRecovery) {
-                                RecoveryView(snapshotURL: snapshot, sourceURL: nil)
-                            }
+                    if app.failureSource == .inspection {
+                        // Generating again, or recovering the last generated
+                        // deck, has nothing to do with a file that won't open.
+                        Button("Choose Another Deck…") { app.chooseDeckToInspect() }
+                            .buttonStyle(.glassProminent).controlSize(.large)
+                    } else {
+                        recovery
+                        if let snapshot = app.recoveryURL {
+                            Button("Recover Saved Content…") { showingRecovery = true }
+                                .sheet(isPresented: $showingRecovery) {
+                                    RecoveryView(snapshotURL: snapshot, sourceURL: nil)
+                                }
+                        }
                     }
                     // "Start over" rather than "back to compose": a failure now
                     // arrives from opening a deck as well as from writing one, and
