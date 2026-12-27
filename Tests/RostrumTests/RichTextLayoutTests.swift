@@ -3,6 +3,66 @@ import Testing
 @testable import Rostrum
 
 @Suite struct RichTextLayoutTests {
+    /// No Western font has these characters, and a viewer takes another font for
+    /// them, where each fills a square. Measured at half of that, a line ran off
+    /// the slide in previews, and text that did not fit was accepted.
+    @Test(arguments: [true, false], ["売上は顧客の更新で伸び、新規の契約は地域ごとに差が出ました。", "收入来自客户续约，而新业务在每个地区都放缓了。", "매출은고객갱신에서나왔고신규계약은줄었습니다"])
+    func eastAsianLinesEndInsideTheirBox(registered: Bool, sentence: String) throws {
+        let deck = try Presentation()
+        if registered {
+            try deck.fonts.register(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("Fixtures/NativeGlyphPlacement/eligibility/fonts/DejaVuSans.ttf"))
+        }
+        let text = String(repeating: sentence, count: 4)
+        let body = try XML.parse(Data("""
+        <p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:r><a:rPr sz="2000"><a:latin typeface="DejaVu Sans"/></a:rPr><a:t>\(text)</a:t></a:r></a:p></p:txBody>
+        """.utf8))
+        let layout = RichTextLayout(textBody: body, width: 410, height: 1000, fonts: deck.fonts, theme: deck.theme)
+        let lines = layout.lines.map { $0.spans.map(\.run.text).joined() }
+        #expect(lines.joined() == text)
+        #expect(lines.allSatisfy { $0.count <= 20 } && lines.dropLast().allSatisfy { $0.count >= 18 }, "\(lines.map(\.count))")
+    }
+
+    /// Letters and punctuation fill a square, combining marks add nothing, and
+    /// symbols that Western or emoji fonts have too keep the width they had.
+    @Test func onlyEastAsianTextFillsSquares() throws {
+        func widths(_ text: String) -> Set<Int?> { Set(text.unicodeScalars.map { TextShaper.eastAsianWidth($0.value) }) }
+        #expect(widths("か゛漢，。「한글ᄀＡ￥𠮷㈱\u{3000}") == [1])
+        #expect(widths("\u{3099}\u{309A}\u{302A}\u{1161}\u{11A8}\u{E0100}") == [0])
+        #expect(widths("Aé—“€ ㊗㊙〰〽\u{303F}㉈䷀①★👍ｶ") == [nil])
+        let metrics = try FontMetrics(data: TestFont.standard())
+        #expect(TextMeasurer(metrics).width(of: "カ\u{309A}\u{1100}\u{1161}", pointSize: 20) == 40)
+        #expect(TextShaper(metrics).shape("カ\u{309A}辻\u{E0100}\u{1100}\u{1100}\u{1161}", pointSize: 20).width == 60)
+        #expect(TextShaper(metrics).shape("\u{1100}\u{119E}한글", pointSize: 20).width == 60)
+    }
+
+    /// Two runs can share a character. Its mark takes no space in a run of its
+    /// own either, and never moves to the next line without it.
+    @Test(arguments: [("カ", "\u{3099}", 20.0, ["カ\u{3099}"]), ("辻", "\u{E0100}A", 26, ["辻\u{E0100}", "A"]), ("日本", "\u{3099}語", 45, ["日本\u{3099}", "語"])])
+    func aMarkStaysWithItsCharacterAcrossRuns(first: String, second: String, width: Double, lines: [String]) throws {
+        let runs = [first, second].map { "<a:r><a:rPr sz=\"2000\" spc=\"100\"/><a:t>\($0)</a:t></a:r>" }.joined()
+        let body = try XML.parse(Data("<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\"/><a:p>\(runs)</a:p></p:txBody>".utf8))
+        let layout = RichTextLayout(textBody: body, width: width + 2, height: 1000)
+        #expect(layout.lines.map { $0.spans.map(\.run.text).joined().unicodeScalars.map(\.value) } == lines.map { $0.unicodeScalars.map(\.value) })
+        #expect(layout.lines[0].width == Double(first.count) * 21)
+    }
+
+    /// A title gets the room that its text takes as it is written. The first one
+    /// takes three lines where its characters would fill two, because a closing
+    /// mark cannot begin a line, and capitals make the second one longer.
+    @Test(arguments: [true, false], [(String(repeating: "日", count: 22) + "、" + String(repeating: "日", count: 21), 0, 3),
+                                     (String(repeating: "日", count: 16) + "Straßen", 0, 2), ("日本", Double.nan, 1), ("日本", -1e17, 1)])
+    func anEastAsianTitleGetsTheRoomItTakes(registered: Bool, title: (text: String, tracking: Double, lines: Int)) throws {
+        let deck = try Presentation()
+        if registered { try deck.fonts.register(TestFont.standard(), aliases: [deck.style.type(.title).font]) }
+        let style = deck.style.with(.title) { $0.trackingPt = title.tracking; $0.uppercase = true }
+        let shape = try #require(try deck.bulletSlide(title.text, ["一"], style: style).title)
+        let layout = RichTextLayout(textBody: try #require(shape.element.firstChild(named: "p:txBody")), width: shape.frame.width.points,
+                                    height: shape.frame.height.points, fonts: deck.fonts, theme: deck.theme)
+        #expect(layout.fits && layout.lines.count <= title.lines, "\(layout.lines.count) lines, \(layout.contentHeight) of \(shape.frame.height.points)")
+        if !registered { #expect(layout.lines.count == title.lines) }
+    }
+
     private func body(_ content: String, attributes: String = "", autofit: String = "") throws -> XML.Element {
         try XML.parse(Data("<p:txBody><a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" \(attributes)>\(autofit)</a:bodyPr>\(content)</p:txBody>".utf8))
     }
@@ -248,7 +308,7 @@ import Testing
         #expect(layout.diagnostics == [.unsupportedLayoutFeature("Unregistered font face: unspecified")])
         let run = try #require(xml.firstChild(named: "a:p")?.firstChild(named: "a:r"))
         try #require(run.firstChild(named: "a:t")).children = [.text("é 中 X")]
-        let changed = RichTextLayout(textBody: xml, width: 18, height: 200)
+        let changed = RichTextLayout(textBody: xml, width: 24, height: 200)
         #expect(changed.lines.map { $0.spans.map(\.run.text).joined() } == ["é ", "中 X"])
         let expectedHeight: Double = 2 * (10.0 * 4 / 3)
         #expect(changed.contentHeight == expectedHeight)

@@ -454,10 +454,17 @@ public struct RichTextLayout: Sendable {
                             var scalarOffset = 0
                             for character in segment {
                                 let value = String(character); scalarOffset += value.unicodeScalars.count
-                                atoms.append(Atom(text: value, styleIndex: styleIndex,
-                                    width: style.fontSize * (character == " " ? 0.25 : 0.42) + style.tracking,
+                                let ems = character.unicodeScalars.first.flatMap { TextShaper.eastAsianWidth($0.value) }
+                                var breakAfter = breaks.contains(scalarOffset)
+                                if ems == 0, let last = atoms.last, !last.hard, !last.tab {
+                                    // A mark that begins a run stays with the character before it.
+                                    breakAfter = breakAfter || last.breakAfter
+                                    atoms[atoms.count - 1].breakAfter = false
+                                }
+                                atoms.append(Atom(text: value, styleIndex: styleIndex, width: ems == 0 ? 0
+                                        : style.fontSize * (character == " " ? 0.25 : ems.map(Double.init) ?? 0.42) + style.tracking,
                                     ascent: ascent, height: lineHeight, drawingML: vertical.drawingML,
-                                    source: source, breakAfter: breaks.contains(scalarOffset)))
+                                    source: source, breakAfter: breakAfter))
                             }
                         }
                         segment = ""

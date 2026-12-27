@@ -502,10 +502,12 @@ public struct FontMetrics: Sendable {
 
     // MARK: - Measurement
 
-    /// The advance width of one character in font units. Unmapped characters
-    /// measure as `.notdef` (glyph 0), which is what a renderer would draw.
+    /// The advance width of one character in font units. A character the font
+    /// lacks measures as `.notdef` (glyph 0), except that an East Asian one is as
+    /// wide as in the font a viewer takes instead: a full square.
     public func advance(of scalar: Unicode.Scalar) -> Int {
         let glyph = characterMap.glyph(for: Int(scalar.value))
+        if glyph == 0, let ems = TextShaper.eastAsianWidth(scalar.value) { return ems * unitsPerEm }
         guard advances.indices.contains(glyph) else { return advances.first ?? 0 }
         return advances[glyph]
     }

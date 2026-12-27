@@ -206,7 +206,7 @@ public struct TextShaper: Sendable {
         glyphs.reserveCapacity(initialGlyphCount)
         var compositionInput: [ArabicTextShaper.Glyph] = []
         for cluster in clusters {
-            for scalar in cluster.scalars {
+            for (index, scalar) in cluster.scalars.enumerated() {
                 if [0xA, 0xD, 0x200B].contains(scalar.value) {
                     if !combining.isEmpty {
                         compositionInput.append(.init(id: 0, range: cluster.range, scalar: 10, origins: [compositionInput.count]))
@@ -218,8 +218,12 @@ public struct TextShaper: Sendable {
                 if !combining.isEmpty {
                     compositionInput.append(.init(id: glyph, range: cluster.range, scalar: scalar.value, origins: [compositionInput.count]))
                 }
-                glyphs.append(ShapedGlyph(glyphID: glyph, scalarRange: cluster.range,
-                    advance: Double(metrics.advance(ofGlyph: glyph)) * scale,
+                var advance = glyph == 0 ? metrics.advance(of: scalar) : metrics.advance(ofGlyph: glyph)
+                // A Hangul syllable has one square, however many letters lead it.
+                if glyph == 0, index + 1 < cluster.scalars.count, Self.eastAsianWidth(scalar.value) == 1,
+                   Self.eastAsianWidth(cluster.scalars[index + 1].value) == 1,
+                   metrics.glyphID(for: cluster.scalars[index + 1]) == 0 { advance = 0 }
+                glyphs.append(ShapedGlyph(glyphID: glyph, scalarRange: cluster.range, advance: Double(advance) * scale,
                     xOffset: 0, yOffset: 0, bidiLevel: cluster.level))
             }
         }
@@ -461,6 +465,19 @@ public struct TextShaper: Sendable {
     private static func isCJK(_ v: UInt32) -> Bool {
         (0x3040...0x30FF).contains(v) || (0x3400...0x4DBF).contains(v)
             || (0x4E00...0x9FFF).contains(v) || (0x20000...0x3134F).contains(v)
+    }
+    /// The width, in ems, of an East Asian character that a viewer has to take
+    /// from another font. Kana, Chinese characters, Hangul, their punctuation and
+    /// full-width forms fill a square. What combines with the character before it
+    /// takes no space. Nil for all others, symbols and emoji among them.
+    static func eastAsianWidth(_ v: UInt32) -> Int? {
+        switch v {
+        case 0x1160...0x11FF, 0x302A...0x302F, 0x3099, 0x309A, 0xD7B0...0xD7FF, 0xE0100...0xE01EF: return 0
+        case 0x3030, 0x303D, 0x303F, 0x3248...0x324F, 0x3297, 0x3299, 0x4DC0...0x4DFF: return nil
+        case 0x1100...0x115F, 0x2E80...0xA4CF, 0xA960...0xA97C, 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE4F,
+             0xFF01...0xFF60, 0xFFE0...0xFFE6, 0x1B000...0x1B16F, 0x20000...0x3FFFD: return 1
+        default: return nil
+        }
     }
     private static func isCommon(_ v: UInt32) -> Bool {
         v < 0x41 || (0x5B...0x60).contains(v) || (0x7B...0xBF).contains(v)

@@ -42,8 +42,7 @@ import Testing
     @Test(arguments: [0, 1, 2])
     func cjkAndCapitalizedCombiningTextKeepTheirWrapBoundaries(mode: Int) throws {
         let cjk = try layout("中文（测试）文本", mode: mode)
-        #expect(cjk.lines.map { $0.spans.map(\.run.text).joined() }
-            == (mode == 2 ? ["中文（测试）文本"] : ["中文（测试）", "文本"]))
+        #expect(cjk.lines.map { $0.spans.map(\.run.text).joined() } == ["中文", "（测", "试）文", "本"])
         let caps = try layout("cafe\u{301} ß \u{344} x", mode: mode, caps: true)
         #expect(caps.lines.map { $0.spans.map(\.run.text).joined() }
             == (mode == 2 ? ["CAFE\u{301} SS \u{344} ", "X"] : ["CAFE\u{301} ", "SS \u{344} X"]))
