@@ -9,6 +9,14 @@ the conformance documentation separately describes rendering limitations.
 - Add `replaceText` to `Presentation`, `Slide`, `TextFrame` and `Paragraph`. It fills
   in placeholders and renames things across a deck, including phrases PowerPoint has
   split into several runs, and keeps the formatting.
+- Text without spaces continues on the next slide. A paragraph of Japanese or Chinese, or
+  a web address, that was too long for one slide used to fail the whole Lectern deck.
+- Process badges, pyramid levels, timeline markers and metric numbers keep the design's
+  accents. One that is too pale for its background is deepened just enough to read, as
+  chart series already were. In 135 of Lectern's 150 designs some of them fell back to
+  black, white or plain text color.
+- Line heights that a `design.md` gives in pixels, points or percent are read against the
+  type size. `line 48px` used to mean forty-eight lines of space.
 - Removing or replacing a link also removes its old address from the saved file, where
   it used to stay readable. `Run.setHyperlink(nil)` removes the link from a run.
 - `notesText` reads the current copy of speaker notes that a file stores twice for

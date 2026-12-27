@@ -38,10 +38,17 @@ enum AuthoredPagination {
                 let right = original.body?.right ?? Column(heading: "", bullets: [])
                 // Keep each column's heading attached to its content; the IR
                 // does not assert a row-by-row correspondence between columns.
-                struct Pair { var left: String?; var right: String? }
+                struct Piece { var bullet: Int; var text: String }
+                struct Pair { var left: Piece?; var right: Piece? }
+                /// Pieces of one bullet that share a page are one bullet again.
+                func bullets(_ pieces: [Piece]) -> [String] {
+                    pieces.reduce(into: [Piece]()) { joined, piece in
+                        if joined.last?.bullet == piece.bullet { joined[joined.count - 1].text += piece.text } else { joined.append(piece) }
+                    }.map(\.text)
+                }
                 func candidate(_ pairs: [Pair], continuation: Bool = false) -> IRSlide {
                     var page = base
-                    let lhs = pairs.compactMap(\.left), rhs = pairs.compactMap(\.right)
+                    let lhs = bullets(pairs.compactMap(\.left)), rhs = bullets(pairs.compactMap(\.right))
                     if continuation, lhs.isEmpty != rhs.isEmpty {
                         // The other column has finished. Keep the active heading
                         // with its words and release the unused half of the slide.
@@ -55,14 +62,14 @@ enum AuthoredPagination {
                     }
                     return page
                 }
-                let lhs = lines + left.bullets
-                let rhs = right.bullets
-                let leftPieces = try lhs.flatMap { value in
-                    try MeasuredPaginator.text(value) { try fits(candidate([Pair(left: $0)]), false) }
+                func pieces(_ column: [String], _ pair: (Piece) -> Pair) throws -> [Piece] {
+                    try column.enumerated().flatMap { index, text in
+                        try MeasuredPaginator.text(text) { try fits(candidate([pair(Piece(bullet: index, text: $0))]), false) }
+                            .map { Piece(bullet: index, text: $0) }
+                    }
                 }
-                let rightPieces = try rhs.flatMap { value in
-                    try MeasuredPaginator.text(value) { try fits(candidate([Pair(right: $0)]), false) }
-                }
+                let leftPieces = try pieces(lines + left.bullets) { Pair(left: $0) }
+                let rightPieces = try pieces(right.bullets) { Pair(right: $0) }
                 let pairs = (0..<max(leftPieces.count, rightPieces.count)).map {
                     Pair(left: $0 < leftPieces.count ? leftPieces[$0] : nil,
                          right: $0 < rightPieces.count ? rightPieces[$0] : nil)

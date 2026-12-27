@@ -70,7 +70,8 @@ public struct Design: Sendable, Equatable {
         public var sizePt: Double?
         /// Numeric font weight (`weight 500` → 500).
         public var weight: Int?
-        /// Unitless line-height multiple (`line 1.05` → 1.05).
+        /// Unitless line-height multiple (`line 1.05` → 1.05; `line 48px` beside
+        /// `size 40px` → 1.2).
         public var lineHeight: Double?
         /// Letter spacing / tracking in points (`tracking -2px` → -1.5).
         public var trackingPt: Double?
@@ -328,7 +329,8 @@ public struct Design: Sendable, Equatable {
     }
 
     /// Split a leading signed decimal from a trailing unit: `-2px` → (-2, "px"),
-    /// `16` → (16, ""). Returns nil when there is no leading number.
+    /// `16` → (16, ""). A note may follow the unit: `40pt (desktop)`. Returns nil
+    /// when there is no leading number.
     static func parseLength(_ text: String) -> (value: Double, unit: String)? {
         let s = Substring(text.trimmingCharacters(in: .whitespaces))
         var i = s.startIndex
@@ -339,8 +341,8 @@ public struct Design: Sendable, Equatable {
             i = s.index(after: i)
         }
         guard sawDigit, let value = Double(s[..<i]) else { return nil }
-        let unit = s[i...].trimmingCharacters(in: .whitespaces).lowercased()
-        return (value, unit)
+        let unit = s[i...].trimmingCharacters(in: .whitespaces).lowercased().prefix { $0.isLetter || $0 == "%" }
+        return (value, String(unit))
     }
 
     /// Parse a CSS length (`16px`, `12pt`, `1in`, bare `16`) to EMU. A bare or
@@ -369,7 +371,7 @@ public struct Design: Sendable, Equatable {
     /// are read as `keyword value`; the family reuses `extractFamily`. Missing
     /// facets stay nil, so a bare `Avenir Next` yields only `family`.
     static func parseTypeToken(_ spec: String) -> TypeToken {
-        var token = TypeToken()
+        var token = TypeToken(), line: String?
         let family = extractFamily(spec)
         if !family.isEmpty { token.family = family }
         for segment in spec.split(separator: ",") {
@@ -382,14 +384,30 @@ public struct Design: Sendable, Equatable {
             case "weight", "wght", "wt":
                 token.weight = Int(value.prefix { $0.isNumber })
             case "line", "line-height", "leading", "lh":
-                token.lineHeight = Double(value.prefix { $0.isNumber || $0 == "." })
+                line = value
             case "tracking", "letter-spacing", "letterspacing", "track":
                 token.trackingPt = parseLengthPoints(value)
             default:
                 break   // "family …" (already handled) or an unknown facet.
             }
         }
+        // Last, because the size it may be measured against can follow it.
+        token.lineHeight = line.flatMap { parseLineHeight($0, sizePt: token.sizePt) }
         return token
+    }
+
+    /// A line height as a multiple of the type size: `1.05`, `105%`, or a length
+    /// such as `48px` beside `size 40px` (1.2). A length without a size says
+    /// nothing a slide can use, because text here is set larger than on a page.
+    static func parseLineHeight(_ text: String, sizePt: Double?) -> Double? {
+        guard let (value, unit) = parseLength(text), value > 0 else { return nil }
+        switch unit {
+        case "%": return value / 100
+        case "px", "pt":
+            guard let sizePt, sizePt > 0, let height = parseLengthPoints(text) else { return nil }
+            return height / sizePt
+        default: return value
+        }
     }
 
     /// Every 6-digit hex color token on a line (bare swatch lists).

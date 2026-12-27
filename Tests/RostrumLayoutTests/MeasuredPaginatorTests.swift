@@ -15,6 +15,25 @@ import Testing
         #expect(parts.joined() == input)
         #expect(parts.allSatisfy { $0.count <= 14 })
     }
+    /// An address or a paragraph of Japanese has no space to break at.
+    @Test(arguments: [String(repeating: "この文章には空白がありません。", count: 9), "See https://example.com/" + String(repeating: "segment/", count: 12) + " for the rest",
+                      String(repeating: "👩🏽‍💻é", count: 20), String(repeating: "—", count: 45)])
+    func aWordLongerThanAPageContinuesAtTheNextCharacter(text: String) throws {
+        let parts = try MeasuredPaginator.text(text) { $0.count <= 14 }
+        #expect(parts.joined() == text && parts.allSatisfy { !$0.isEmpty && $0.count <= 14 })
+        #expect(parts.count <= text.count / 12 + 3, "\(parts)")
+        #expect(!text.hasPrefix("こ") || parts.allSatisfy { $0.first != "。" }, "\(parts)")
+    }
+    @Test func closingMarksStayBehindTheirWord() throws {
+        #expect(try MeasuredPaginator.text("進捗（「完了。」）です") { $0.count <= 8 } == ["進捗（「完", "了。」）です"])
+    }
+    @Test func aVeryLongWordIsNotMeasuredAgainForEveryPage() throws {
+        let text = String(repeating: "漢", count: 20_000)
+        var measured = 0
+        let parts = try MeasuredPaginator.text(text) { measured += $0.count; return $0.count <= 100 }
+        #expect(parts.count == 200 && parts.joined() == text)
+        #expect(measured < 40 * text.count, "\(measured) characters measured")
+    }
     @Test func oversizedSingleItemFailsWithoutTruncation() {
         #expect(throws: LayoutError.self) {
             try MeasuredPaginator.pages(["oversized"]) { _ in false }
