@@ -139,7 +139,7 @@ public actor DeckRenderer {
         try presentation.validateTemplateBindings()
         let issues = try presentation.validate().map(\.description)
         try Task.checkCancellation()
-        let url = try save(presentation, title: saved.deck.meta.title + " revised", in: directory)
+        let url = try Self.save(presentation, title: saved.deck.meta.title + " revised", in: directory)
         let previews = DeckPreviews.savedDeck(at: url, failureContext: presentation)
         return DeckResult(recoveryURL: snapshotURL, url: url, slideCount: presentation.slides.count,
             warnings: warnings, schemaIssues: issues, unmeasuredFonts: missingFonts.missing, previewWarnings: previews.warnings,
@@ -449,7 +449,7 @@ public actor DeckRenderer {
             // leaves no file behind at all.
             try Task.checkCancellation()
             let url = try PipelineTrace.measure("generation.save") {
-                try save(presentation, title: deck.meta.title, in: directory)
+                try Self.save(presentation, title: deck.meta.title, in: directory)
             }
             // Previews are the tail cost and pure convenience; the deck is
             // already saved, so a cancel here skips them rather than undoing it.
@@ -1089,7 +1089,7 @@ public actor DeckRenderer {
     // MARK: - Output path
 
     /// Save under the deck's title, numbered when a deck already has that name.
-    private func save(_ presentation: Presentation, title: String, in directory: URL) throws -> URL {
+    private static func save(_ presentation: Presentation, title: String, in directory: URL) throws -> URL {
         let deck = try DeckStorage.prepareDeck(named: DeckLibrary.fileName(forTitle: title), in: directory) {
             try presentation.save(to: $0)
         }
