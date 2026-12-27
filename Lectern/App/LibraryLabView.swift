@@ -209,7 +209,7 @@ struct LibraryLabView: View {
     private var savedResults: some View {
         VStack(alignment: .leading, spacing: 10) {
             let slides = savedRecipes.reduce(0) { $0 + (model.results[$1.id]?.slideCount ?? 0) }
-            Label("\(savedRecipes.count) PowerPoint files saved · \(slides) slides", systemImage: "folder.fill")
+            Label("\(savedRecipes.count.counted("PowerPoint file")) saved · \(slides.counted("slide"))", systemImage: "folder.fill")
                 .font(.headline)
                 .accessibilityIdentifier("libraryLab.savedSummary")
             Text("Each demo has its own PowerPoint file. Earlier runs are kept too.")
@@ -242,7 +242,7 @@ struct LibraryLabView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(recipe.title).font(.callout.bold())
-                                    Text("\(model.results[recipe.id]?.slideCount ?? 0) slides · " + url.lastPathComponent)
+                                    Text((model.results[recipe.id]?.slideCount ?? 0).counted("slide") + " · " + url.lastPathComponent)
                                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
                                 Spacer()
@@ -275,7 +275,7 @@ struct LibraryLabView: View {
                   systemImage: result.passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .font(.headline).foregroundStyle(result.passed ? .green : .orange)
                 .accessibilityIdentifier("libraryLab.result")
-            Text("\(result.slideCount) slides · \(result.elapsedSeconds, format: .number.precision(.fractionLength(2))) seconds to create, save, reopen, render and extract")
+            Text("\(result.slideCount.counted("slide")) · \(result.elapsedSeconds, format: .number.precision(.fractionLength(2))) seconds to create, save, reopen, render and extract")
                 .font(.caption).foregroundStyle(.secondary)
             if result.options != LibraryLab.effectiveOptions(model.options, for: recipe.id) {
                 Text("These results use the previous input settings. Run the demo again to apply your changes.")

@@ -63,7 +63,7 @@ struct RecoveryView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if busy { ProgressView("Composing saved content…") }
                     if let candidate {
-                        Text("\(candidate.slideCount) slides in the revised copy").font(.headline)
+                        Text("\(candidate.slideCount.counted("slide")) in the revised copy").font(.headline)
                         if !candidate.previewWarnings.isEmpty {
                             PreviewFindingsView(groups: candidate.previewFindingGroups)
                         }

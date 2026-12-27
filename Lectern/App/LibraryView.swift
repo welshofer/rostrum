@@ -562,7 +562,7 @@ struct DeckCardView: View {
     private var accessibilityText: String {
         var parts = [deck.name,
                      "modified \(deck.modified.formatted(date: .abbreviated, time: .omitted))"]
-        if let card { parts.append("\(card.slideCount) slides") }
+        if let card { parts.append(card.slideCount.counted("slide")) }
         return parts.joined(separator: ", ")
     }
 

@@ -152,7 +152,7 @@ struct DeckListView: View {
     private func detail(for row: DeckListRow) -> String {
         var parts = [row.modified.formatted(date: .abbreviated, time: .omitted),
                      row.byteCount.formattedBytes]
-        if row.slideCount > 0 { parts.append("\(row.slideCount) slides") }
+        if row.slideCount > 0 { parts.append(row.slideCount.counted("slide")) }
         return parts.joined(separator: " · ")
     }
 
@@ -172,6 +172,9 @@ struct DeckListView: View {
 }
 
 extension Int {
+    /// `1 slide`, `2 slides`.
+    func counted(_ noun: String) -> String { "\(self) \(noun)\(self == 1 ? "" : "s")" }
+
     var formattedBytes: String {
         ByteCountFormatter.string(fromByteCount: Int64(self), countStyle: .file)
     }
