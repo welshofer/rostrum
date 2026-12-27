@@ -65,7 +65,8 @@ ROSTRUM_LECTERN_INSPECTION_BINARY="$PWD/Lectern/.build/debug/InspectionRegressio
   PYTHONDONTWRITEBYTECODE=1 python3 Tools/native-fidelity/test_pack.py
 
 step "Optimized text preparation"
-swift test -c release --filter 'PreparedRichTextTests|TextShaperTests|NativeGlyphPlacementTests|ParagraphJustificationTests|TabLayoutTests|TableLayoutEngineTests|TemplateTablePaginationTests|TableColumnSizingTests|TableCellPreparationTests|TableHorizontalSpanTests|TableVerticalSpanTests|TableVerticalPaginationTests|TableRepeatedHeaderTests|RotatedTableLayoutTests|PanelLayoutTests|AdvancedTableIRTests|MeasuredPaginatorTests|MeasuredChartLayoutTests|ChartPreviewFidelityTests|PreviewSymbolTests'
+# Package.swift lists what this mode builds, and why it is so little.
+ROSTRUM_RELEASE_CHECKS=1 swift test -c release
 
 step "Portable fidelity references"
 bash scripts/check-fidelity.sh

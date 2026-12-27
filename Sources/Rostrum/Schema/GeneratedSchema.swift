@@ -13,350 +13,250 @@ public enum OOXMLSchema {
     /// in schema order. Insert a new child immediately before the first
     /// successor already present (else append). Only children with declared
     /// successors appear. Successor order is semantic — do not sort.
-    public static let childSuccessors: [String: [String: [String]]] = [
-        "a:blipFill": [
-            "a:blip": ["a:srcRect", "a:tile", "a:stretch"],
-            "a:srcRect": ["a:tile", "a:stretch"],
-        ],
-        "a:bodyPr": [
-            "a:noAutofit": ["a:scene3d", "a:sp3d", "a:flatTx", "a:extLst"],
-            "a:normAutofit": ["a:scene3d", "a:sp3d", "a:flatTx", "a:extLst"],
-            "a:spAutoFit": ["a:scene3d", "a:sp3d", "a:flatTx", "a:extLst"],
-        ],
-        "a:defRPr": [
-            "a:blipFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:gradFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:grpFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:hlinkClick": ["a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:latin": ["a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:noFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:pattFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:solidFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-        ],
-        "a:endParaRPr": [
-            "a:blipFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:gradFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:grpFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:hlinkClick": ["a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:latin": ["a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:noFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:pattFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:solidFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-        ],
-        "a:fld": [
-            "a:rPr": ["a:pPr", "a:t"],
-        ],
-        "a:gradFill": [
-            "a:gsLst": ["a:lin", "a:path", "a:tileRect"],
-            "a:lin": ["a:path", "a:tileRect"],
-            "a:path": ["a:tileRect"],
-        ],
-        "a:ln": [
-            "a:custDash": ["a:round", "a:bevel", "a:miter", "a:headEnd", "a:tailEnd", "a:extLst"],
-            "a:gradFill": ["a:prstDash", "a:custDash", "a:round", "a:bevel", "a:miter", "a:headEnd", "a:tailEnd", "a:extLst"],
-            "a:noFill": ["a:prstDash", "a:custDash", "a:round", "a:bevel", "a:miter", "a:headEnd", "a:tailEnd", "a:extLst"],
-            "a:pattFill": ["a:prstDash", "a:custDash", "a:round", "a:bevel", "a:miter", "a:headEnd", "a:tailEnd", "a:extLst"],
-            "a:prstDash": ["a:custDash", "a:round", "a:bevel", "a:miter", "a:headEnd", "a:tailEnd", "a:extLst"],
-            "a:solidFill": ["a:prstDash", "a:custDash", "a:round", "a:bevel", "a:miter", "a:headEnd", "a:tailEnd", "a:extLst"],
-        ],
-        "a:p": [
-            "a:br": ["a:endParaRPr"],
-            "a:pPr": ["a:r", "a:br", "a:fld", "a:endParaRPr"],
-            "a:r": ["a:endParaRPr"],
-        ],
-        "a:pPr": [
-            "a:defRPr": ["a:extLst"],
-            "a:lnSpc": ["a:spcBef", "a:spcAft", "a:buClrTx", "a:buClr", "a:buSzTx", "a:buSzPct", "a:buSzPts", "a:buFontTx", "a:buFont", "a:buNone", "a:buAutoNum", "a:buChar", "a:buBlip", "a:tabLst", "a:defRPr", "a:extLst"],
-            "a:spcAft": ["a:buClrTx", "a:buClr", "a:buSzTx", "a:buSzPct", "a:buSzPts", "a:buFontTx", "a:buFont", "a:buNone", "a:buAutoNum", "a:buChar", "a:buBlip", "a:tabLst", "a:defRPr", "a:extLst"],
-            "a:spcBef": ["a:spcAft", "a:buClrTx", "a:buClr", "a:buSzTx", "a:buSzPct", "a:buSzPts", "a:buFontTx", "a:buFont", "a:buNone", "a:buAutoNum", "a:buChar", "a:buBlip", "a:tabLst", "a:defRPr", "a:extLst"],
-        ],
-        "a:pattFill": [
-            "a:fgClr": ["a:bgClr"],
-        ],
-        "a:r": [
-            "a:rPr": ["a:t"],
-        ],
-        "a:rPr": [
-            "a:blipFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:gradFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:grpFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:hlinkClick": ["a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:latin": ["a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:noFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:pattFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-            "a:solidFill": ["a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"],
-        ],
-        "a:tbl": [
-            "a:tblPr": ["a:tblGrid", "a:tr"],
-        ],
-        "a:tc": [
-            "a:tcPr": ["a:extLst"],
-            "a:txBody": ["a:tcPr", "a:extLst"],
-        ],
-        "a:tcPr": [
-            "a:blipFill": ["a:headers", "a:extLst"],
-            "a:gradFill": ["a:headers", "a:extLst"],
-            "a:grpFill": ["a:headers", "a:extLst"],
-            "a:noFill": ["a:headers", "a:extLst"],
-            "a:pattFill": ["a:headers", "a:extLst"],
-            "a:solidFill": ["a:headers", "a:extLst"],
-        ],
-        "a:tr": [
-            "a:tc": ["a:extLst"],
-        ],
-        "a:xfrm": [
-            "a:chOff": ["a:chExt"],
-            "a:ext": ["a:chOff", "a:chExt"],
-            "a:off": ["a:ext", "a:chOff", "a:chExt"],
-        ],
-        "c:area3DChart": [
-            "c:grouping": ["c:varyColors", "c:ser", "c:dLbls", "c:dropLines", "c:gapDepth", "c:axId"],
-        ],
-        "c:areaChart": [
-            "c:dLbls": ["c:dropLines", "c:axId", "c:extLst"],
-            "c:grouping": ["c:varyColors", "c:ser", "c:dLbls", "c:dropLines", "c:axId", "c:extLst"],
-            "c:ser": ["c:dLbls", "c:dropLines", "c:axId", "c:extLst"],
-            "c:varyColors": ["c:ser", "c:dLbls", "c:dropLines", "c:axId", "c:extLst"],
-        ],
-        "c:barChart": [
-            "c:dLbls": ["c:gapWidth", "c:overlap", "c:serLines", "c:axId", "c:extLst"],
-            "c:gapWidth": ["c:overlap", "c:serLines", "c:axId", "c:extLst"],
-            "c:grouping": ["c:varyColors", "c:ser", "c:dLbls", "c:gapWidth", "c:overlap", "c:serLines", "c:axId", "c:extLst"],
-            "c:overlap": ["c:serLines", "c:axId", "c:extLst"],
-            "c:ser": ["c:dLbls", "c:gapWidth", "c:overlap", "c:serLines", "c:axId", "c:extLst"],
-            "c:varyColors": ["c:ser", "c:dLbls", "c:gapWidth", "c:overlap", "c:serLines", "c:axId", "c:extLst"],
-        ],
-        "c:bubbleChart": [
-            "c:bubble3D": ["c:bubbleScale", "c:showNegBubbles", "c:sizeRepresents", "c:axId", "c:extLst"],
-            "c:bubbleScale": ["c:showNegBubbles", "c:sizeRepresents", "c:axId", "c:extLst"],
-            "c:dLbls": ["c:axId", "c:bubble3D", "c:bubbleScale", "c:showNegBubbles", "c:sizeRepresents", "c:axId", "c:extLst"],
-            "c:ser": ["c:dLbls", "c:axId", "c:bubble3D", "c:bubbleScale", "c:showNegBubbles", "c:sizeRepresents", "c:axId", "c:extLst"],
-        ],
-        "c:catAx": [
-            "c:crosses": ["c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:crossesAt": ["c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:delete": ["c:axPos", "c:majorGridlines", "c:minorGridlines", "c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:lblOffset": ["c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:majorGridlines": ["c:minorGridlines", "c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:majorTickMark": ["c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:minorGridlines": ["c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:minorTickMark": ["c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:numFmt": ["c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:spPr": ["c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:tickLblPos": ["c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:title": ["c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-            "c:txPr": ["c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblAlgn", "c:lblOffset", "c:tickLblSkip", "c:tickMarkSkip", "c:noMultiLvlLbl", "c:extLst"],
-        ],
-        "c:chart": [
-            "c:autoTitleDeleted": ["c:pivotFmts", "c:view3D", "c:floor", "c:sideWall", "c:backWall", "c:plotArea", "c:legend", "c:plotVisOnly", "c:dispBlanksAs", "c:showDLblsOverMax", "c:extLst"],
-            "c:legend": ["c:plotVisOnly", "c:dispBlanksAs", "c:showDLblsOverMax", "c:extLst"],
-            "c:title": ["c:autoTitleDeleted", "c:pivotFmts", "c:view3D", "c:floor", "c:sideWall", "c:backWall", "c:plotArea", "c:legend", "c:plotVisOnly", "c:dispBlanksAs", "c:showDLblsOverMax", "c:extLst"],
-        ],
-        "c:chartSpace": [
-            "c:date1904": ["c:lang", "c:roundedCorners", "c:style", "c:clrMapOvr", "c:pivotSource", "c:protection", "c:chart", "c:spPr", "c:txPr", "c:externalData", "c:printSettings", "c:userShapes", "c:extLst"],
-            "c:externalData": ["c:printSettings", "c:userShapes", "c:extLst"],
-            "c:style": ["c:clrMapOvr", "c:pivotSource", "c:protection", "c:chart", "c:spPr", "c:txPr", "c:externalData", "c:printSettings", "c:userShapes", "c:extLst"],
-            "c:txPr": ["c:externalData", "c:printSettings", "c:userShapes", "c:extLst"],
-        ],
-        "c:dLbl": [
-            "c:dLblPos": ["c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:extLst"],
-            "c:spPr": ["c:txPr", "c:dLblPos", "c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:extLst"],
-            "c:tx": ["c:numFmt", "c:spPr", "c:txPr", "c:dLblPos", "c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:extLst"],
-            "c:txPr": ["c:dLblPos", "c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:extLst"],
-        ],
-        "c:dLbls": [
-            "c:dLbl": ["c:numFmt", "c:spPr", "c:txPr", "c:dLblPos", "c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:dLblPos": ["c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:numFmt": ["c:spPr", "c:txPr", "c:dLblPos", "c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:showCatName": ["c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:showLegendKey": ["c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:showPercent": ["c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:showSerName": ["c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:showVal": ["c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-            "c:txPr": ["c:dLblPos", "c:showLegendKey", "c:showVal", "c:showCatName", "c:showSerName", "c:showPercent", "c:showBubbleSize", "c:separator", "c:showLeaderLines", "c:leaderLines", "c:extLst"],
-        ],
-        "c:dPt": [
-            "c:marker": ["c:bubble3D", "c:explosion", "c:spPr", "c:pictureOptions", "c:extLst"],
-            "c:spPr": ["c:pictureOptions", "c:extLst"],
-        ],
-        "c:dateAx": [
-            "c:crosses": ["c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:crossesAt": ["c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:delete": ["c:axPos", "c:majorGridlines", "c:minorGridlines", "c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:lblOffset": ["c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:majorGridlines": ["c:minorGridlines", "c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:majorTickMark": ["c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:minorGridlines": ["c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:minorTickMark": ["c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:numFmt": ["c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:spPr": ["c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:tickLblPos": ["c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:title": ["c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-            "c:txPr": ["c:crossAx", "c:crosses", "c:crossesAt", "c:auto", "c:lblOffset", "c:baseTimeUnit", "c:majorUnit", "c:majorTimeUnit", "c:minorUnit", "c:minorTimeUnit", "c:extLst"],
-        ],
-        "c:doughnutChart": [
-            "c:dLbls": ["c:firstSliceAng", "c:holeSize", "c:extLst"],
-            "c:ser": ["c:dLbls", "c:firstSliceAng", "c:holeSize", "c:extLst"],
-            "c:varyColors": ["c:ser", "c:dLbls", "c:firstSliceAng", "c:holeSize", "c:extLst"],
-        ],
-        "c:layout": [
-            "c:manualLayout": ["c:extLst"],
-        ],
-        "c:legend": [
-            "c:layout": ["c:overlay", "c:spPr", "c:txPr", "c:extLst"],
-            "c:legendPos": ["c:legendEntry", "c:layout", "c:overlay", "c:spPr", "c:txPr", "c:extLst"],
-            "c:overlay": ["c:spPr", "c:txPr", "c:extLst"],
-            "c:txPr": ["c:extLst"],
-        ],
-        "c:lineChart": [
-            "c:dLbls": ["c:dropLines", "c:hiLowLines", "c:upDownBars", "c:marker", "c:smooth", "c:axId", "c:extLst"],
-            "c:grouping": ["c:varyColors", "c:ser", "c:dLbls", "c:dropLines", "c:hiLowLines", "c:upDownBars", "c:marker", "c:smooth", "c:axId", "c:extLst"],
-            "c:ser": ["c:dLbls", "c:dropLines", "c:hiLowLines", "c:upDownBars", "c:marker", "c:smooth", "c:axId", "c:extLst"],
-            "c:varyColors": ["c:ser", "c:dLbls", "c:dropLines", "c:hiLowLines", "c:upDownBars", "c:marker", "c:smooth", "c:axId", "c:extLst"],
-        ],
-        "c:manualLayout": [
-            "c:x": ["c:y", "c:w", "c:h", "c:extLst"],
-            "c:xMode": ["c:yMode", "c:wMode", "c:hMode", "c:x", "c:y", "c:w", "c:h", "c:extLst"],
-        ],
-        "c:marker": [
-            "c:size": ["c:spPr", "c:extLst"],
-            "c:spPr": ["c:extLst"],
-            "c:symbol": ["c:size", "c:spPr", "c:extLst"],
-        ],
-        "c:pieChart": [
-            "c:dLbls": ["c:firstSliceAng", "c:extLst"],
-            "c:ser": ["c:dLbls", "c:firstSliceAng", "c:extLst"],
-            "c:varyColors": ["c:ser", "c:dLbls", "c:firstSliceAng", "c:extLst"],
-        ],
-        "c:radarChart": [
-            "c:dLbls": ["c:axId", "c:extLst"],
-            "c:ser": ["c:dLbls", "c:axId", "c:extLst"],
-            "c:varyColors": ["c:ser", "c:dLbls", "c:axId", "c:extLst"],
-        ],
-        "c:scaling": [
-            "c:max": ["c:min", "c:extLst"],
-            "c:min": ["c:extLst"],
-            "c:orientation": ["c:max", "c:min", "c:extLst"],
-        ],
-        "c:scatterChart": [
-            "c:ser": ["c:dLbls", "c:axId", "c:extLst"],
-            "c:varyColors": ["c:ser", "c:dLbls", "c:axId", "c:extLst"],
-        ],
-        "c:ser": [
-            "c:bubbleSize": ["c:bubble3D", "c:extLst"],
-            "c:cat": ["c:val", "c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:dLbls": ["c:trendline", "c:errBars", "c:cat", "c:val", "c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:dPt": ["c:dLbls", "c:trendline", "c:errBars", "c:cat", "c:val", "c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:invertIfNegative": ["c:pictureOptions", "c:marker", "c:explosion", "c:dPt", "c:dLbls", "c:trendline", "c:errBars", "c:cat", "c:val", "c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:marker": ["c:explosion", "c:dPt", "c:dLbls", "c:trendline", "c:errBars", "c:cat", "c:val", "c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:smooth": ["c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:spPr": ["c:invertIfNegative", "c:pictureOptions", "c:marker", "c:explosion", "c:dPt", "c:dLbls", "c:trendline", "c:errBars", "c:cat", "c:val", "c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:tx": ["c:spPr", "c:invertIfNegative", "c:pictureOptions", "c:marker", "c:explosion", "c:dPt", "c:dLbls", "c:trendline", "c:errBars", "c:cat", "c:val", "c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:val": ["c:xVal", "c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:xVal": ["c:yVal", "c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-            "c:yVal": ["c:shape", "c:smooth", "c:bubbleSize", "c:bubble3D", "c:extLst"],
-        ],
-        "c:spPr": [
-            "a:blipFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:custGeom": ["a:prstGeom", "a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:effectLst": ["a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:gradFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:grpFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:ln": ["a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:noFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:pattFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:prstGeom": ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:solidFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:xfrm": ["a:custGeom", "a:prstGeom", "a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-        ],
-        "c:title": [
-            "c:spPr": ["c:txPr", "c:extLst"],
-            "c:tx": ["c:layout", "c:overlay", "c:spPr", "c:txPr", "c:extLst"],
-        ],
-        "c:valAx": [
-            "c:crossAx": ["c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:crosses": ["c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:crossesAt": ["c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:delete": ["c:axPos", "c:majorGridlines", "c:minorGridlines", "c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:majorGridlines": ["c:minorGridlines", "c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:majorTickMark": ["c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:majorUnit": ["c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:minorGridlines": ["c:title", "c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:minorTickMark": ["c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:minorUnit": ["c:dispUnits", "c:extLst"],
-            "c:numFmt": ["c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:spPr": ["c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:tickLblPos": ["c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:title": ["c:numFmt", "c:majorTickMark", "c:minorTickMark", "c:tickLblPos", "c:spPr", "c:txPr", "c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-            "c:txPr": ["c:crossAx", "c:crosses", "c:crossesAt", "c:crossBetween", "c:majorUnit", "c:minorUnit", "c:dispUnits", "c:extLst"],
-        ],
-        "p:bgPr": [
-            "a:blipFill": ["a:effectLst", "a:effectDag", "a:extLst"],
-            "a:gradFill": ["a:effectLst", "a:effectDag", "a:extLst"],
-            "a:grpFill": ["a:effectLst", "a:effectDag", "a:extLst"],
-            "a:noFill": ["a:effectLst", "a:effectDag", "a:extLst"],
-            "a:pattFill": ["a:effectLst", "a:effectDag", "a:extLst"],
-            "a:solidFill": ["a:effectLst", "a:effectDag", "a:extLst"],
-        ],
-        "p:blipFill": [
-            "a:blip": ["a:srcRect", "a:tile", "a:stretch"],
-            "a:srcRect": ["a:tile", "a:stretch"],
-        ],
-        "p:cNvCxnSpPr": [
-            "a:endCxn": ["a:extLst"],
-            "a:stCxn": ["a:endCxn", "a:extLst"],
-        ],
-        "p:cNvPr": [
-            "a:hlinkClick": ["a:hlinkHover", "a:extLst"],
-            "a:hlinkHover": ["a:extLst"],
-        ],
-        "p:cSld": [
-            "p:bg": ["p:spTree", "p:custDataLst", "p:controls", "p:extLst"],
-        ],
-        "p:grpSpPr": [
-            "a:effectLst": ["a:effectDag", "a:scene3d", "a:extLst"],
-            "a:xfrm": ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:effectLst", "a:effectDag", "a:scene3d", "a:extLst"],
-        ],
-        "p:nvPr": [
-            "p:ph": ["a:audioCd", "a:wavAudioFile", "a:audioFile", "a:videoFile", "a:quickTimeFile", "p:custDataLst", "p:extLst"],
-        ],
-        "p:presentation": [
-            "p:sldIdLst": ["p:sldSz", "p:notesSz"],
-            "p:sldMasterIdLst": ["p:notesMasterIdLst", "p:handoutMasterIdLst", "p:sldIdLst", "p:sldSz", "p:notesSz"],
-            "p:sldSz": ["p:notesSz"],
-        ],
-        "p:sld": [
-            "p:clrMapOvr": ["p:transition", "p:timing", "p:extLst"],
-            "p:timing": ["p:extLst"],
-        ],
-        "p:sldMaster": [
-            "p:sldLayoutIdLst": ["p:transition", "p:timing", "p:hf", "p:txStyles", "p:extLst"],
-        ],
-        "p:sp": [
-            "p:txBody": ["p:extLst"],
-        ],
-        "p:spPr": [
-            "a:blipFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:custGeom": ["a:prstGeom", "a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:effectLst": ["a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:gradFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:grpFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:ln": ["a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:noFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:pattFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:prstGeom": ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:solidFill": ["a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-            "a:xfrm": ["a:custGeom", "a:prstGeom", "a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill", "a:ln", "a:effectLst", "a:effectDag", "a:scene3d", "a:sp3d", "a:extLst"],
-        ],
-        "p:timing": [
-            "p:tnLst": ["p:bldLst", "p:extLst"],
-        ],
-        "p:xfrm": [
-            "a:chOff": ["a:chExt"],
-            "a:ext": ["a:chOff", "a:chExt"],
-            "a:off": ["a:ext", "a:chOff", "a:chExt"],
-        ],
-    ]
+    public static let childSuccessors: [String: [String: [String]]] = {
+        var table: [String: [String: [String]]] = [:]
+        for row in childSuccessorRows.utf8.split(separator: UInt8(ascii: "\n")) {
+            let tags = row.split(separator: UInt8(ascii: " ")).map { String(Substring($0)) }
+            table[tags[0], default: [:]][tags[1]] = Array(tags[2...])
+        }
+        return table
+    }()
+
+    /// One row per child: parent, child, then its successors in order. Text, not
+    /// a dictionary literal: Swift 6.3 spends several minutes optimizing that
+    /// literal in every Release build that includes this package.
+    private static let childSuccessorRows = """
+        a:blipFill a:blip a:srcRect a:tile a:stretch
+        a:blipFill a:srcRect a:tile a:stretch
+        a:bodyPr a:noAutofit a:scene3d a:sp3d a:flatTx a:extLst
+        a:bodyPr a:normAutofit a:scene3d a:sp3d a:flatTx a:extLst
+        a:bodyPr a:spAutoFit a:scene3d a:sp3d a:flatTx a:extLst
+        a:defRPr a:blipFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:defRPr a:gradFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:defRPr a:grpFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:defRPr a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:defRPr a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:defRPr a:noFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:defRPr a:pattFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:defRPr a:solidFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:blipFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:gradFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:grpFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:noFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:pattFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:endParaRPr a:solidFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:fld a:rPr a:pPr a:t
+        a:gradFill a:gsLst a:lin a:path a:tileRect
+        a:gradFill a:lin a:path a:tileRect
+        a:gradFill a:path a:tileRect
+        a:ln a:custDash a:round a:bevel a:miter a:headEnd a:tailEnd a:extLst
+        a:ln a:gradFill a:prstDash a:custDash a:round a:bevel a:miter a:headEnd a:tailEnd a:extLst
+        a:ln a:noFill a:prstDash a:custDash a:round a:bevel a:miter a:headEnd a:tailEnd a:extLst
+        a:ln a:pattFill a:prstDash a:custDash a:round a:bevel a:miter a:headEnd a:tailEnd a:extLst
+        a:ln a:prstDash a:custDash a:round a:bevel a:miter a:headEnd a:tailEnd a:extLst
+        a:ln a:solidFill a:prstDash a:custDash a:round a:bevel a:miter a:headEnd a:tailEnd a:extLst
+        a:p a:br a:endParaRPr
+        a:p a:pPr a:r a:br a:fld a:endParaRPr
+        a:p a:r a:endParaRPr
+        a:pPr a:defRPr a:extLst
+        a:pPr a:lnSpc a:spcBef a:spcAft a:buClrTx a:buClr a:buSzTx a:buSzPct a:buSzPts a:buFontTx a:buFont a:buNone a:buAutoNum a:buChar a:buBlip a:tabLst a:defRPr a:extLst
+        a:pPr a:spcAft a:buClrTx a:buClr a:buSzTx a:buSzPct a:buSzPts a:buFontTx a:buFont a:buNone a:buAutoNum a:buChar a:buBlip a:tabLst a:defRPr a:extLst
+        a:pPr a:spcBef a:spcAft a:buClrTx a:buClr a:buSzTx a:buSzPct a:buSzPts a:buFontTx a:buFont a:buNone a:buAutoNum a:buChar a:buBlip a:tabLst a:defRPr a:extLst
+        a:pattFill a:fgClr a:bgClr
+        a:r a:rPr a:t
+        a:rPr a:blipFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:rPr a:gradFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:rPr a:grpFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:rPr a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:rPr a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:rPr a:noFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:rPr a:pattFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:rPr a:solidFill a:effectLst a:effectDag a:highlight a:uLnTx a:uLn a:uFillTx a:uFill a:latin a:ea a:cs a:sym a:hlinkClick a:hlinkMouseOver a:rtl a:extLst
+        a:tbl a:tblPr a:tblGrid a:tr
+        a:tc a:tcPr a:extLst
+        a:tc a:txBody a:tcPr a:extLst
+        a:tcPr a:blipFill a:headers a:extLst
+        a:tcPr a:gradFill a:headers a:extLst
+        a:tcPr a:grpFill a:headers a:extLst
+        a:tcPr a:noFill a:headers a:extLst
+        a:tcPr a:pattFill a:headers a:extLst
+        a:tcPr a:solidFill a:headers a:extLst
+        a:tr a:tc a:extLst
+        a:xfrm a:chOff a:chExt
+        a:xfrm a:ext a:chOff a:chExt
+        a:xfrm a:off a:ext a:chOff a:chExt
+        c:area3DChart c:grouping c:varyColors c:ser c:dLbls c:dropLines c:gapDepth c:axId
+        c:areaChart c:dLbls c:dropLines c:axId c:extLst
+        c:areaChart c:grouping c:varyColors c:ser c:dLbls c:dropLines c:axId c:extLst
+        c:areaChart c:ser c:dLbls c:dropLines c:axId c:extLst
+        c:areaChart c:varyColors c:ser c:dLbls c:dropLines c:axId c:extLst
+        c:barChart c:dLbls c:gapWidth c:overlap c:serLines c:axId c:extLst
+        c:barChart c:gapWidth c:overlap c:serLines c:axId c:extLst
+        c:barChart c:grouping c:varyColors c:ser c:dLbls c:gapWidth c:overlap c:serLines c:axId c:extLst
+        c:barChart c:overlap c:serLines c:axId c:extLst
+        c:barChart c:ser c:dLbls c:gapWidth c:overlap c:serLines c:axId c:extLst
+        c:barChart c:varyColors c:ser c:dLbls c:gapWidth c:overlap c:serLines c:axId c:extLst
+        c:bubbleChart c:bubble3D c:bubbleScale c:showNegBubbles c:sizeRepresents c:axId c:extLst
+        c:bubbleChart c:bubbleScale c:showNegBubbles c:sizeRepresents c:axId c:extLst
+        c:bubbleChart c:dLbls c:axId c:bubble3D c:bubbleScale c:showNegBubbles c:sizeRepresents c:axId c:extLst
+        c:bubbleChart c:ser c:dLbls c:axId c:bubble3D c:bubbleScale c:showNegBubbles c:sizeRepresents c:axId c:extLst
+        c:catAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:delete c:axPos c:majorGridlines c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:majorGridlines c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:catAx c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblAlgn c:lblOffset c:tickLblSkip c:tickMarkSkip c:noMultiLvlLbl c:extLst
+        c:chart c:autoTitleDeleted c:pivotFmts c:view3D c:floor c:sideWall c:backWall c:plotArea c:legend c:plotVisOnly c:dispBlanksAs c:showDLblsOverMax c:extLst
+        c:chart c:legend c:plotVisOnly c:dispBlanksAs c:showDLblsOverMax c:extLst
+        c:chart c:title c:autoTitleDeleted c:pivotFmts c:view3D c:floor c:sideWall c:backWall c:plotArea c:legend c:plotVisOnly c:dispBlanksAs c:showDLblsOverMax c:extLst
+        c:chartSpace c:date1904 c:lang c:roundedCorners c:style c:clrMapOvr c:pivotSource c:protection c:chart c:spPr c:txPr c:externalData c:printSettings c:userShapes c:extLst
+        c:chartSpace c:externalData c:printSettings c:userShapes c:extLst
+        c:chartSpace c:style c:clrMapOvr c:pivotSource c:protection c:chart c:spPr c:txPr c:externalData c:printSettings c:userShapes c:extLst
+        c:chartSpace c:txPr c:externalData c:printSettings c:userShapes c:extLst
+        c:dLbl c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:extLst
+        c:dLbl c:spPr c:txPr c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:extLst
+        c:dLbl c:tx c:numFmt c:spPr c:txPr c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:extLst
+        c:dLbl c:txPr c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:extLst
+        c:dLbls c:dLbl c:numFmt c:spPr c:txPr c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:numFmt c:spPr c:txPr c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dLbls c:txPr c:dLblPos c:showLegendKey c:showVal c:showCatName c:showSerName c:showPercent c:showBubbleSize c:separator c:showLeaderLines c:leaderLines c:extLst
+        c:dPt c:marker c:bubble3D c:explosion c:spPr c:pictureOptions c:extLst
+        c:dPt c:spPr c:pictureOptions c:extLst
+        c:dateAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:delete c:axPos c:majorGridlines c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:majorGridlines c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:dateAx c:txPr c:crossAx c:crosses c:crossesAt c:auto c:lblOffset c:baseTimeUnit c:majorUnit c:majorTimeUnit c:minorUnit c:minorTimeUnit c:extLst
+        c:doughnutChart c:dLbls c:firstSliceAng c:holeSize c:extLst
+        c:doughnutChart c:ser c:dLbls c:firstSliceAng c:holeSize c:extLst
+        c:doughnutChart c:varyColors c:ser c:dLbls c:firstSliceAng c:holeSize c:extLst
+        c:layout c:manualLayout c:extLst
+        c:legend c:layout c:overlay c:spPr c:txPr c:extLst
+        c:legend c:legendPos c:legendEntry c:layout c:overlay c:spPr c:txPr c:extLst
+        c:legend c:overlay c:spPr c:txPr c:extLst
+        c:legend c:txPr c:extLst
+        c:lineChart c:dLbls c:dropLines c:hiLowLines c:upDownBars c:marker c:smooth c:axId c:extLst
+        c:lineChart c:grouping c:varyColors c:ser c:dLbls c:dropLines c:hiLowLines c:upDownBars c:marker c:smooth c:axId c:extLst
+        c:lineChart c:ser c:dLbls c:dropLines c:hiLowLines c:upDownBars c:marker c:smooth c:axId c:extLst
+        c:lineChart c:varyColors c:ser c:dLbls c:dropLines c:hiLowLines c:upDownBars c:marker c:smooth c:axId c:extLst
+        c:manualLayout c:x c:y c:w c:h c:extLst
+        c:manualLayout c:xMode c:yMode c:wMode c:hMode c:x c:y c:w c:h c:extLst
+        c:marker c:size c:spPr c:extLst
+        c:marker c:spPr c:extLst
+        c:marker c:symbol c:size c:spPr c:extLst
+        c:pieChart c:dLbls c:firstSliceAng c:extLst
+        c:pieChart c:ser c:dLbls c:firstSliceAng c:extLst
+        c:pieChart c:varyColors c:ser c:dLbls c:firstSliceAng c:extLst
+        c:radarChart c:dLbls c:axId c:extLst
+        c:radarChart c:ser c:dLbls c:axId c:extLst
+        c:radarChart c:varyColors c:ser c:dLbls c:axId c:extLst
+        c:scaling c:max c:min c:extLst
+        c:scaling c:min c:extLst
+        c:scaling c:orientation c:max c:min c:extLst
+        c:scatterChart c:ser c:dLbls c:axId c:extLst
+        c:scatterChart c:varyColors c:ser c:dLbls c:axId c:extLst
+        c:ser c:bubbleSize c:bubble3D c:extLst
+        c:ser c:cat c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:dLbls c:trendline c:errBars c:cat c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:dPt c:dLbls c:trendline c:errBars c:cat c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:invertIfNegative c:pictureOptions c:marker c:explosion c:dPt c:dLbls c:trendline c:errBars c:cat c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:marker c:explosion c:dPt c:dLbls c:trendline c:errBars c:cat c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:spPr c:invertIfNegative c:pictureOptions c:marker c:explosion c:dPt c:dLbls c:trendline c:errBars c:cat c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:tx c:spPr c:invertIfNegative c:pictureOptions c:marker c:explosion c:dPt c:dLbls c:trendline c:errBars c:cat c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:val c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:xVal c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:ser c:yVal c:shape c:smooth c:bubbleSize c:bubble3D c:extLst
+        c:spPr a:blipFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:custGeom a:prstGeom a:noFill a:solidFill a:gradFill a:blipFill a:pattFill a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:gradFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:noFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:pattFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:prstGeom a:noFill a:solidFill a:gradFill a:blipFill a:pattFill a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:solidFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:spPr a:xfrm a:custGeom a:prstGeom a:noFill a:solidFill a:gradFill a:blipFill a:pattFill a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        c:title c:spPr c:txPr c:extLst
+        c:title c:tx c:layout c:overlay c:spPr c:txPr c:extLst
+        c:valAx c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:delete c:axPos c:majorGridlines c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:majorGridlines c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:minorGridlines c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:minorUnit c:dispUnits c:extLst
+        c:valAx c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:title c:numFmt c:majorTickMark c:minorTickMark c:tickLblPos c:spPr c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        c:valAx c:txPr c:crossAx c:crosses c:crossesAt c:crossBetween c:majorUnit c:minorUnit c:dispUnits c:extLst
+        p:bgPr a:blipFill a:effectLst a:effectDag a:extLst
+        p:bgPr a:gradFill a:effectLst a:effectDag a:extLst
+        p:bgPr a:grpFill a:effectLst a:effectDag a:extLst
+        p:bgPr a:noFill a:effectLst a:effectDag a:extLst
+        p:bgPr a:pattFill a:effectLst a:effectDag a:extLst
+        p:bgPr a:solidFill a:effectLst a:effectDag a:extLst
+        p:blipFill a:blip a:srcRect a:tile a:stretch
+        p:blipFill a:srcRect a:tile a:stretch
+        p:cNvCxnSpPr a:endCxn a:extLst
+        p:cNvCxnSpPr a:stCxn a:endCxn a:extLst
+        p:cNvPr a:hlinkClick a:hlinkHover a:extLst
+        p:cNvPr a:hlinkHover a:extLst
+        p:cSld p:bg p:spTree p:custDataLst p:controls p:extLst
+        p:grpSpPr a:effectLst a:effectDag a:scene3d a:extLst
+        p:grpSpPr a:xfrm a:noFill a:solidFill a:gradFill a:blipFill a:pattFill a:grpFill a:effectLst a:effectDag a:scene3d a:extLst
+        p:nvPr p:ph a:audioCd a:wavAudioFile a:audioFile a:videoFile a:quickTimeFile p:custDataLst p:extLst
+        p:presentation p:sldIdLst p:sldSz p:notesSz
+        p:presentation p:sldMasterIdLst p:notesMasterIdLst p:handoutMasterIdLst p:sldIdLst p:sldSz p:notesSz
+        p:presentation p:sldSz p:notesSz
+        p:sld p:clrMapOvr p:transition p:timing p:extLst
+        p:sld p:timing p:extLst
+        p:sldMaster p:sldLayoutIdLst p:transition p:timing p:hf p:txStyles p:extLst
+        p:sp p:txBody p:extLst
+        p:spPr a:blipFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:custGeom a:prstGeom a:noFill a:solidFill a:gradFill a:blipFill a:pattFill a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:gradFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:noFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:pattFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:prstGeom a:noFill a:solidFill a:gradFill a:blipFill a:pattFill a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:solidFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:spPr a:xfrm a:custGeom a:prstGeom a:noFill a:solidFill a:gradFill a:blipFill a:pattFill a:grpFill a:ln a:effectLst a:effectDag a:scene3d a:sp3d a:extLst
+        p:timing p:tnLst p:bldLst p:extLst
+        p:xfrm a:chOff a:chExt
+        p:xfrm a:ext a:chOff a:chExt
+        p:xfrm a:off a:ext a:chOff a:chExt
+        """
 
     /// Element tag → XML attribute name → default value in XML lexical form.
     /// Reading an absent attribute yields the default; writing the default
