@@ -115,6 +115,24 @@ struct ContentView: View {
                       allowedContentTypes: Self.deckTypes) { result in
             importError = FileImportOutcome.handle(result) { app.inspect(deckAt: $0) }
         }
+        // Finder's Open With, a deck dropped on the Dock icon, the Files app.
+        .onOpenURL { url in
+            importError = app.open(url)
+            #if os(iOS)
+            if app.phase != .generating { showSettings = false }
+            #endif
+        }
+        #if os(macOS)
+        // The menu now shows the standard Command-O; Command-I came first and
+        // still works for anyone used to it.
+        .background {
+            Button("") { app.chooseDeckToInspect() }
+                .keyboardShortcut("i")
+                .disabled(app.phase == .generating || app.phase == .inspecting)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+        #endif
         .alert("Couldn't open that deck",
                isPresented: Binding(get: { importError != nil },
                                     set: { if !$0 { importError = nil } })) {

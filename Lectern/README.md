@@ -492,6 +492,11 @@ Keys and provider choice are wired end-to-end (§10 / invariant I1):
   backgrounds. Style and background/panel art direction remain shared.
 - Model capabilities were checked against the [OpenAI model catalog](https://developers.openai.com/api/docs/models)
   on December 26, 2026. Model availability still depends on the API project.
+- Lectern appears under Open With for `.pptx`, `.potx` and `.ppsx` files on macOS
+  and iOS without becoming the default app. An opened deck goes to the inspector, one
+  at a time; if a deck is being written, Lectern asks you to open it again afterwards.
+  A deck sent to an iPhone from Mail or AirDrop stays in Lectern's Inbox folder in
+  Files, because that may be the only copy.
 - `Storage/DeckLibrary.swift` and `App/AppState.swift` load, rename and delete
   saved deck files. This is a file-backed library, not a pending SwiftData store.
   A new deck's file name is its title; a second deck with that title gets a number.

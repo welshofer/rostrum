@@ -4,6 +4,21 @@ import LecternCore
 @testable import Lectern
 
 @MainActor @Suite struct RenderRecoveryStateTests {
+    /// Opening a deck or choosing another file leaves the first import behind.
+    @Test func aCancelledImportChangesNothing() async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let snapshot = RenderSnapshot(deck: DeckIR(meta: Meta(title: "Unwanted"), slides: [IRSlide(id: "one", layout: "bullets", title: "Saved")]))
+        let file = try snapshot.save(in: context.libraryDirectory.appendingPathComponent("Imported", isDirectory: true))
+        let importing = Task { try await context.app.importRenderSnapshot(file) }
+        importing.cancel()
+        await #expect(throws: CancellationError.self) { try await importing.value }
+        #expect(context.app.recoveryURL == nil)
+        let restarted = context.makeApp()
+        await restarted.start()
+        #expect(restarted.recoveryURL == nil)
+    }
+
     @Test func importedSnapshotIsCopiedAndSurvivesSourceRemoval() async throws {
         let context = try AppStateTestContext()
         defer { context.remove() }

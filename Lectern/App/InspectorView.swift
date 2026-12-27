@@ -17,6 +17,7 @@ struct InspectorView: View {
     @State private var notesPreviewRequest: NotesPagePreviewRequest?
     #if os(macOS)
     @State private var choosingExportDestination = false
+    @State private var exportPanel: NSOpenPanel?
     #else
     /// A folder-picker failure worth a word. macOS never reaches this — it uses
     /// an `NSOpenPanel` (see `chooseExportDestination`) — so the surface lives
@@ -56,6 +57,11 @@ struct InspectorView: View {
         .sheet(item: $notesPreviewRequest) { request in
             NotesPagePreviewView(request: request)
         }
+        #if os(macOS)
+        // A deck opened from Finder replaces this screen but not an AppKit
+        // panel, whose answer would then export the wrong deck.
+        .onDisappear { exportPanel?.cancel(nil) }
+        #endif
         // ⇧⌘E from the menu bar opens the same chooser as the button below.
         .onChange(of: app.exportRequests) {
             guard let inspection = app.inspection else { return }
@@ -415,9 +421,11 @@ struct InspectorView: View {
 
         let handle: (NSApplication.ModalResponse) -> Void = { response in
             choosingExportDestination = false
-            guard response == .OK, let url = panel.url else { return }
+            exportPanel = nil
+            guard response == .OK, let url = panel.url, app.inspection?.fileURL == inspection.fileURL else { return }
             app.exportInspected(into: url)
         }
+        exportPanel = panel
         // A sheet on the window it belongs to when there is one; the panel's
         // own modal session when there is not.
         if let window = NSApp.mainWindow ?? NSApp.keyWindow, window.attachedSheet == nil {

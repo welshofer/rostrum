@@ -33,6 +33,16 @@ import XCTest
         XCTAssertTrue(app.buttons["New Deck"].firstMatch.waitForNonExistence(timeout: 10))
     }
 
+    /// Files hands over a deck while Settings covers the sidebar.
+    func testADeckOpenedFromFilesComesToTheFront() throws {
+        let deck = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "hello", withExtension: "pptx", subdirectory: "Fixtures"))
+        openSidebar()
+        app.buttons["Settings"].firstMatch.tap()
+        assertVisible(app.buttons["Done"].firstMatch)
+        app.open(deck)
+        assertVisible(app.staticTexts["hello.pptx"].firstMatch)
+    }
+
     private func openSidebar() {
         app.navigationBars.buttons.firstMatch.tap()
         assertVisible(app.buttons["New Deck"].firstMatch)

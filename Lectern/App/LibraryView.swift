@@ -52,6 +52,7 @@ struct LibrarySidebar: View {
     @State private var recoveryTarget: RecoverySheetTarget?
     @State private var importingRecovery = false
     @State private var recoveryError: String?
+    @State private var recoveryImport: Task<Void, Never>?
     @Environment(AppState.self) private var app
     @Binding var section: LibrarySection
     /// False where the sidebar covers the library. The list ignores a tap on
@@ -152,9 +153,17 @@ struct LibrarySidebar: View {
         .sheet(item: $recoveryTarget) { target in
             RecoveryView(snapshotURL: target.snapshotURL, sourceURL: target.sourceURL)
         }
+        // The sidebar outlives the library it belongs to, so a deck opened from
+        // Finder or Files would otherwise appear behind these.
+        .onChange(of: app.phase) { _, phase in
+            guard phase != .home else { return }
+            recoveryImport?.cancel()
+            recoveryTarget = nil; importingRecovery = false; recoveryError = nil
+        }
         .fileImporter(isPresented: $importingRecovery, allowedContentTypes: [.json]) { result in
             recoveryError = FileImportOutcome.handle(result) { url in
-                Task {
+                recoveryImport?.cancel()
+                recoveryImport = Task {
                     do {
                         try await app.importRenderSnapshot(url)
                         if let snapshot = app.recoveryURL {
@@ -162,7 +171,7 @@ struct LibrarySidebar: View {
                                                                  sourceURL: app.recoverySourceURL)
                         }
                     } catch {
-                        recoveryError = AppState.describe(error)
+                        if !Task.isCancelled { recoveryError = AppState.describe(error) }
                     }
                 }
             }

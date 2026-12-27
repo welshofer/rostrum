@@ -167,6 +167,8 @@ final class AppState {
             let saved = try RenderSnapshot.load(url)
             return try saved.save(in: directory)
         }.value
+        // Someone who moved on, or chose another file, is not offered this one.
+        try Task.checkCancellation()
         recoveryURL = copied; recoverySourceURL = nil
         preferences.set(copied.path, forKey: "renderRecoverySnapshot")
         preferences.removeObject(forKey: "renderRecoverySource")
@@ -989,6 +991,26 @@ final class AppState {
     func chooseDeckToInspect() {
         guard phase != .generating else { return }
         isChoosingDeckToInspect = true
+    }
+
+    /// Inspect a deck another app handed over: Finder, the Dock or Files.
+    ///
+    /// - Returns: what to say when something was not opened. A generation is
+    ///   paid work in flight, so a deck opened meanwhile never replaces it. The
+    ///   wording holds for several files: each arrives as its own request, and
+    ///   only the last message is shown.
+    func open(_ url: URL) -> String? {
+        guard phase != .generating else {
+            return "Lectern is still writing a deck. Open files again when it finishes."
+        }
+        // Whatever is in front belongs to the screen this replaces. An answer
+        // to an open chooser would apply to the wrong deck.
+        isShowingLibrary = false
+        isChoosingDeckToInspect = false
+        isChoosingExportDestination = false
+        let replacesUnfinished = phase == .inspecting
+        inspect(deckAt: url)
+        return replacesUnfinished ? "Lectern inspects one deck at a time. It is now opening “\(url.lastPathComponent)”." : nil
     }
 
     /// Bumped by the Export Everything… menu command. The inspector answers each
