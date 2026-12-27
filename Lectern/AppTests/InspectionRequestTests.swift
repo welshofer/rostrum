@@ -117,6 +117,35 @@ import LecternCore
         }
     }
 
+    /// The failure screen offers Try Again from `lastFailure`, and Try Again
+    /// pays for a generation. A deck that won't open must not inherit it.
+    @MainActor
+    @Test func failedInspectionDoesNotInheritAGenerationFailure() async throws {
+        let fixture = try InspectionFixture()
+        defer { fixture.remove() }
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let noKey = CredentialStore(save: { _, _ in }, read: { _ in throw KeychainStore.ReadProblem.missing },
+                                    delete: { _ in }, presence: { _ in .missing })
+        let app = AppState(skipKeychain: false, defaults: context.defaults,
+            libraryDirectory: context.libraryDirectory, credentials: noKey,
+            legacyDirectory: context.libraryDirectory.appendingPathComponent("Legacy", isDirectory: true),
+            diagnosticsDirectory: context.libraryDirectory.appendingPathComponent("Diagnostics", isDirectory: true))
+        app.generate()
+        #expect(app.lastFailure == .noKey && app.failureSource == .generation)
+
+        let worker = ControlledInspection()
+        let task = app.inspect(deckAt: fixture.old.fileURL, inspecting: worker.run)
+        await worker.waitUntilStarted()
+        await worker.finish(with: outcome(fixture.old, fails: true))
+        await task.value
+        #expect(app.phase == .failed("Couldn't open that deck: The slide data was unreadable."))
+        #expect(app.lastFailure == nil && app.failureSource == .inspection)
+
+        app.generate()
+        #expect(app.lastFailure == .noKey && app.failureSource == .generation)
+    }
+
     @MainActor
     @Test(arguments: [false, true])
     func leavingInspectionInvalidatesItsRequest(create: Bool) async throws {

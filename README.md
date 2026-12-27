@@ -37,13 +37,13 @@ tables, templates and preview diagnostics. See [Layout engine](docs/LAYOUT-ENGIN
 for measurement and composition in depth, or the [documentation index](docs/README.md)
 for current capabilities and their verification records.
 
-## New on main
+## What's new
 
-The following enhancements are on `main` after **1.0.0**. Use a reviewed commit
-revision or the development branch to adopt them; the 1.0 demo download below
-remains a snapshot of that release.
+**1.2.0** is the latest release and includes everything under
+[Released since 1.0](#released-since-10). The first list below is on `main` but
+not in a release yet; adopt it from the development branch or a reviewed commit.
 
-### PowerPoint editing and previews
+### On main, not yet released
 
 - **Editable waterfalls and histograms:** `addExtendedChart` now includes the
   chart and color styles PowerPoint needs to open new waterfalls without repair.
@@ -72,7 +72,7 @@ remains a snapshot of that release.
   PowerPoint title placeholders. `sections.membershipSnapshot()` reads section
   IDs, names and slide positions in one pass without retaining live editing handles.
 
-### Layout and composition
+### Released since 1.0
 
 - **More generated layouts:** Lectern offers cards, three-column panels and numbered
   steps, backed by measured editable `PanelLayout` compositions. Generated tables
@@ -166,7 +166,7 @@ choose the products your target uses:
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/welshofer/rostrum", from: "1.0.0")
+.package(url: "https://github.com/welshofer/rostrum", from: "1.2.0")
 
 // In your target's dependencies:
 .product(name: "Rostrum", package: "rostrum"),
@@ -174,9 +174,9 @@ choose the products your target uses:
 ```
 
 The [complete package example](docs/GETTING-STARTED.md#install-with-swift-package-manager)
-is ready to copy. Version 1.0 includes both products. For the post-1.0 capabilities
-listed above and the multi-row header API below, track `main` or pin a reviewed
-commit containing the capability you need:
+is ready to copy. Version 1.2 includes all three products, measured tables,
+repeated multi-row headers, rotated cells and panel layouts. Only the items listed
+above as not yet released need `main` or a pinned commit:
 
 ```swift
 .package(url: "https://github.com/welshofer/rostrum",
@@ -452,7 +452,7 @@ samples and output-preservation checks alongside historical rendering results.
 
 | Guide | Contents |
 | --- | --- |
-| [Documentation index](docs/README.md) | Current capability map, guide navigation and post-1.0 evidence |
+| [Documentation index](docs/README.md) | Current capability map, guide navigation and evidence since 1.0 |
 | [Getting started](docs/GETTING-STARTED.md) | Package setup, save/reopen, editable tables, native templates and preview reports |
 | [Layout engine](docs/LAYOUT-ENGINE.md) | Rich-text geometry, measurement adapters, composition, pagination and table context |
 | [Cookbook](docs/COOKBOOK.md) | Focused document-editing and authoring recipes |

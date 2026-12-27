@@ -347,6 +347,7 @@ enum TemplateRendering {
                 let shape = try slide.shapes.addChart(kind,
                     data: ChartData(categories: chart.categories, series: chart.series.map { .init(name: $0.name, values: $0.values) }),
                     frame: objectFrame, options: options)
+                shape.altText = GraphicDescription.chart(kind, chart)
                 try slide.replacePlaceholder(index: slot.index, with: shape)
             }
 

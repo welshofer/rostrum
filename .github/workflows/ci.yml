@@ -218,7 +218,7 @@ jobs:
 
 
   published-release-smoke:
-    name: Published 1.0 consumer
+    name: Published release consumer
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -237,7 +237,8 @@ jobs:
           let package = Package(
               name: "RostrumReleaseConsumer",
               dependencies: [
-                  .package(url: "https://github.com/welshofer/rostrum", exact: "1.0.0")
+                  // The newest published 1.x, as the README tells people to install.
+                  .package(url: "https://github.com/welshofer/rostrum", from: "1.0.0")
               ],
               targets: [
                   .executableTarget(
@@ -261,6 +262,7 @@ jobs:
           print("Created \(deck.slides.count)-slide deck at \(output.path)")
           SWIFT
           swift run --package-path /tmp/rostrum-release-consumer ReleaseConsumer
+          swift package --package-path /tmp/rostrum-release-consumer show-dependencies
       - name: Download and verify the public demo archive
         run: |
           mkdir -p /tmp/rostrum-release-assets

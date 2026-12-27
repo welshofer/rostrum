@@ -762,7 +762,8 @@ public actor DeckRenderer {
                                            valueAxis: Self.labelledAxis)
                 }
                 options.text = ChartTextStyle(font: deck.style.bodyFont, color: deck.style.ink, sizePt: 16)
-                return try deck.chartSlide(title, kind, data, options: options)
+                return Self.describing(.chart, as: GraphicDescription.chart(kind, c),
+                                       on: try deck.chartSlide(title, kind, data, options: options))
             }
             // Falling back is right — a series whose length disagrees with the
             // categories makes a chart PowerPoint has to repair. Doing it in
@@ -795,7 +796,7 @@ public actor DeckRenderer {
                               noun: "bands", on: slide, into: &dropped)
             // Native Basic Block List SmartArt when opted in; styled shapes otherwise.
             return useSmartArt
-                ? try deck.smartArtSlide(title, kind: .blockList, items: items)
+                ? try Self.smartArt(.blockList, title, items, in: deck)
                 : try deck.bandsSlide(title, bands: items)
         case .diagram:
             if let d = body?.diagram, !d.items.isEmpty {
@@ -811,14 +812,14 @@ public actor DeckRenderer {
                                       cap: useSmartArt ? SlideCapacity.smartArt : SlideCapacity.process,
                                       noun: "cycle steps", on: slide, into: &dropped)
                     return useSmartArt
-                        ? try deck.smartArtSlide(title, kind: .cycle, items: d.items)
+                        ? try Self.smartArt(.cycle, title, d.items, in: deck)
                         : try deck.processSlide(title, steps: d.items)
                 default:
                     Self.noteOverflow(d.items.count,
                                       cap: useSmartArt ? SlideCapacity.smartArt : SlideCapacity.process,
                                       noun: "process steps", on: slide, into: &dropped)
                     return useSmartArt
-                        ? try deck.smartArtSlide(title, kind: .process, items: d.items)
+                        ? try Self.smartArt(.process, title, d.items, in: deck)
                         : try deck.processSlide(title, steps: d.items)
                 }
             }
@@ -858,6 +859,17 @@ public actor DeckRenderer {
             // a validated deck; render an empty bulleted slide defensively.
             return try deck.bulletSlide(title, [])
         }
+    }
+
+    private static func smartArt(_ layout: SmartArt.Layout, _ title: String, _ items: [String],
+                                 in deck: Presentation) throws -> Slide {
+        describing(.diagram, as: GraphicDescription.smartArt(layout, items),
+                   on: try deck.smartArtSlide(title, kind: layout, items: items))
+    }
+
+    private static func describing(_ kind: ShapeKind, as text: String, on slide: Slide) -> Slide {
+        slide.shapes.all.first { $0.kind == kind }?.altText = text
+        return slide
     }
 
     /// Flatten a bullet tree to strings, sub-bullets prefixed with an en dash.

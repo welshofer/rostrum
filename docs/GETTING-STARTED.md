@@ -1,9 +1,11 @@
 # Getting started with Rostrum
 
-Rostrum ships two Swift libraries in one package. Use `Rostrum` for PowerPoint
+Rostrum ships three Swift libraries in one package. Use `Rostrum` for PowerPoint
 files and their editable contents; add `RostrumLayout` for template selection,
-measured composition, authored-slide fitting and pagination. Both work on
-macOS, iOS and Linux without external Swift package dependencies.
+measured composition, authored-slide fitting and pagination. `LecternIR` holds
+the deck-plan format the Lectern app shares with other generators; most projects
+do not need it. All three work on macOS, iOS and Linux without external Swift
+package dependencies.
 
 ## Install with Swift Package Manager
 
@@ -18,7 +20,7 @@ let package = Package(
     name: "DeckExample",
     platforms: [.macOS(.v13), .iOS(.v16)],
     dependencies: [
-        .package(url: "https://github.com/welshofer/rostrum", from: "1.0.0")
+        .package(url: "https://github.com/welshofer/rostrum", from: "1.2.0")
     ],
     targets: [
         .executableTarget(
@@ -35,19 +37,19 @@ For an Xcode app, add the same repository under Package Dependencies and select
 the products your target imports. `RostrumLayout` depends on `Rostrum`; it is a
 separate import because document editing does not require composition.
 
-The manifest above selects the released API. The measured table APIs and other
-post-1.0 enhancements in this guide require current `main` or a reviewed revision.
-For a reproducible dependency containing those changes, replace the package line:
+The manifest above selects the latest release. This guide says where something is
+newer than that. To use it, or anything else the
+[changelog](../CHANGELOG.md#unreleased) lists as unreleased, follow development
+instead:
 
 ```swift
-.package(url: "https://github.com/welshofer/rostrum",
-         revision: "e6290707fc4d9f07ff0271ea56803bae89425072")
+.package(url: "https://github.com/welshofer/rostrum", branch: "main")
 ```
 
-Use `branch: "main"` to follow development instead. Update the dependency in
-Xcode or run `swift package update` when deliberately adopting a newer revision;
-keep the resulting `Package.resolved` with your application. See the
-[changelog](../CHANGELOG.md#unreleased) for changes since 1.0.0.
+Replace `branch:` with `revision:` and a reviewed commit for a reproducible build.
+Update the dependency in Xcode or run `swift package update` when deliberately
+adopting a newer version, and keep the resulting `Package.resolved` with your
+application.
 
 ## Create, save and reopen a deck
 
@@ -126,7 +128,7 @@ func writeTable(to outputURL: URL) throws {
 
 Rows and columns start evenly distributed within the frame. Width/height helpers
 update the table extent; setting a frame does not automatically fit or paginate
-its contents. On current `main`, `TableLayoutEngine.plan` measures an existing
+its contents. `TableLayoutEngine.plan` measures an existing
 table's resolved cell styles, padding and rich text without changing it. Review
 `plan.fits`, cell issues and shaping diagnostics before applying its widths and
 row heights. See [native table row planning](LAYOUT-ENGINE.md#native-table-row-planning).
@@ -140,8 +142,8 @@ Read the [cookbook](COOKBOOK.md) for individual editing operations and the
 
 For new plain-string tables in a template, pass `TemplateTableContent` with
 `.measured()` column sizing. The engine measures the whole grid, chooses widths
-and splits only between complete body rows. This function requires the
-post-1.0 revision above and a template with a usable object placeholder:
+and splits only between complete body rows. This function requires a template
+with a usable object placeholder:
 
 ```swift
 import Foundation
@@ -182,10 +184,11 @@ fixed. `plan.pages[i].bodyRows` identifies the original body-row range for notes
 or provenance. Composition rechecks live fonts and styles; if geometry changed,
 make a new plan. An oversized row fails instead of being clipped or split.
 
-`TemplateTableContent.merges` supports horizontal spans with empty covered cells.
-Vertical spans, rotated/vertical text, dynamic fields and native table autofit
-are outside this layout profile. The API does not paginate arbitrary imported
-rich-cell XML. See [table continuations](LAYOUT-ENGINE.md#table-continuations-in-templates)
+`TemplateTableContent.merges` supports rectangular merges with empty covered cells,
+`headerRowCount` repeats several header rows, and `textDirections` rotates labels
+by 90° or 270°. Rows joined by a vertical merge stay on one page. Dynamic fields
+and native table autofit are outside this layout profile. The API does not paginate
+arbitrary imported rich-cell XML. See [table continuations](LAYOUT-ENGINE.md#table-continuations-in-templates)
 and [column constraints](LAYOUT-ENGINE.md#measured-table-column-widths).
 
 ## Compose from a PowerPoint template
@@ -194,15 +197,15 @@ and [column constraints](LAYOUT-ENGINE.md#measured-table-column-widths).
 starter slides and their unused parts while retaining masters, layouts, themes,
 slide dimensions and linked template assets. This is an explicit authoring
 operation; ordinary `Presentation(contentsOf:)` preserves the original document.
-A starter slide must resolve to a unique part through an unambiguous
-relationship ID. Rostrum checks the full slide order before clearing its
-entries and presentation relationships in bulk.
-Starter custom shows and sections are removed. If the template was set to
-play a particular custom show or slide range, the new presentation plays all
-slides instead. Other slide-show settings are retained. Conflicting selections
-are rejected rather than choosing one.
-A template resource that points to a removed starter slide is rejected rather
-than left with a broken relationship.
+Starter custom shows and sections are removed. A template resource that points to
+a removed starter slide is rejected rather than left with a broken relationship.
+
+On `main`, newer than 1.2.0: if the template was set to play a particular custom
+show or slide range, the new presentation plays all slides instead. Other
+slide-show settings are retained, and conflicting selections are rejected rather
+than choosing one. A starter slide must also resolve to a unique part through an
+unambiguous relationship ID; Rostrum checks the full slide order before clearing
+its entries and presentation relationships in bulk.
 
 ```swift
 import Foundation
