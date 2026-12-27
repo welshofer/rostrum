@@ -74,6 +74,31 @@ import Testing
         #expect(try saved.serializedData() == after)
     }
 
+    /// Repair reads the workbook through its own reader, which copied Excel's
+    /// `_xHHHH_` escapes into the chart as if they were the label.
+    @Test func repairedLabelsMatchTheOnesTheChartHad() throws {
+        let labels = ["_x0041_", "plain_name", "_x005F_"]
+        let deck = try Presentation()
+        try deck.slides[0].shapes.addChart(.barClustered,
+            data: ChartData(categories: labels, series: [.init(name: "_x000D_", values: [1, 2, 3])]), frame: frame)
+        let chart = try #require(deck.charts.first)
+        try strip(chart)
+        let workbook = try #require(chart.workbookPart).blob
+        try chart.rebuildMissingCachesFromWorkbook()
+        let saved = try #require(Presentation(data: deck.serializedData()).charts.first)
+        #expect(saved.categories == labels && saved.series.map(\.name) == ["_x000D_"])
+        #expect(saved.workbookPart?.blob == workbook)
+    }
+
+    /// Reading shows a control character Excel escaped. A repaired cache could
+    /// not hold it, so repair refuses instead of dropping it from the label.
+    @Test func repairRefusesALabelTheCacheCannotHold() throws {
+        let (deck, chart) = try fixture()
+        try editWorkbook(chart, uri: "/xl/sharedStrings.xml") { $0.replacingOccurrences(of: ">A<", with: ">A_x000B_Z<") }
+        #expect(chart.categories.first == "A\u{B}Z")
+        try expectAtomicRefusal(deck, chart)
+    }
+
     @Test func existingEmptyCachesAreAuthoritativeAndNeedNoWorkbook() throws {
         let (deck, chart) = try fixture()
         let empty = XML.Element("c:numCache")

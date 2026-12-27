@@ -122,6 +122,27 @@ import Testing
         #expect(reader.cells(for: "Missing!A1") == nil)
     }
 
+    /// Excel reads `_x0041_` in a cell as "A". Without the escape the chart kept
+    /// the label as typed and Edit Data showed something else.
+    @Test func labelsThatLookLikeExcelEscapesStayAsTyped() throws {
+        let labels = ["_x0041_", "_x0041_x0042_", "_x005F_", "_xZZZZ_", "snake_case_name", "_x004", "😀_x0041_"]
+        let deck = try Presentation()
+        try deck.slides[0].shapes.addChart(.barClustered,
+            data: ChartData(categories: labels, series: [ChartData.Series(name: "_x000D_", values: labels.map { _ in 1.0 })]),
+            frame: Rect(x: .inches(1), y: .inches(1), width: .inches(6), height: .inches(4)))
+        let chart = try #require(try Presentation(data: deck.serializedData()).slides[0].charts.first)
+        #expect(chart.categories == labels && chart.series.map(\.name) == ["_x000D_"])
+        let workbook = try ZipReader(data: #require(chart.workbookPart).blob)
+        let strings = String(decoding: try workbook.data(forEntry: "xl/sharedStrings.xml"), as: UTF8.self)
+        for written in ["_x005F_x0041_<", ">_x005F_x0041_x005F_x0042_<", ">_x005F_x005F_<", ">_xZZZZ_<", ">snake_case_name<", ">_x005F_x000D_<"] {
+            #expect(strings.contains(written), "missing \(written)")
+        }
+        // What Excel would show, including escapes it wrote itself.
+        #expect(labels.map { SpreadsheetText.unescape(SpreadsheetText.escape($0)) } == labels)
+        #expect(SpreadsheetText.unescape("A_x000A_B _xD83D__xDE00_ _x41_") == "A\nB 😀 _x41_")
+        #expect(SpreadsheetText.unescape(["snake_", "x0041_ _xD83D_", "_xDE00_"]) == "snake_x0041_ 😀")
+    }
+
     @Test func workbookStripsIllegalXMLCharactersAndPreservesBoundaryWhitespace() throws {
         let dirtyCat = "\u{0000} Q2 \u{000B}"
         let dirtySeries = "Rev\u{001F}\rLine"

@@ -233,7 +233,7 @@ final class ChartWorkbookReader {
                             result = Cell(text: sharedStrings[index], number: nil)
                         } else { result = nil }
                     case "inlineStr": result = cell.firstSheetChild("is").map { Cell(text: Self.stringContent($0), number: nil) }
-                    case "str", "d": result = raw.map { Cell(text: $0, number: nil) }
+                    case "str", "d": result = raw.map { Cell(text: SpreadsheetText.unescape($0), number: nil) }
                     case "b": result = raw.flatMap { $0 == "1" ? Cell(text: "TRUE", number: nil) : $0 == "0" ? Cell(text: "FALSE", number: nil) : nil }
                     case "n":
                         if let raw, let number = Self.parseDecimalNumber(raw) { result = Cell(text: raw, number: number) }
@@ -276,10 +276,10 @@ final class ChartWorkbookReader {
     }
 
     private static func stringContent(_ node: Node) -> String {
-        node.children.map { part in
+        SpreadsheetText.unescape(node.children.map { part in
             if part.isSheet("t") { return part.element.textContent }
             if part.isSheet("r") { return part.firstSheetChild("t")?.element.textContent ?? "" }
             return "" // exclude phonetic annotations and foreign namespaces
-        }.joined()
+        })
     }
 }
