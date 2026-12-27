@@ -11,6 +11,47 @@ import Rostrum
 /// in the outline view, the slide navigator, or to a screen reader, because the
 /// builders drew the title as a plain text box.
 @Suite struct RenderedDeckTitlesTests {
+    /// The library lists file names, so a deck is called what its title says,
+    /// minus what a filename, Windows or OneDrive cannot carry.
+    @Test func aRenderedDeckIsNamedAfterItsTitle() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("names-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func name(_ title: String) async throws -> String {
+            let deck = DeckIR(meta: Meta(title: title), slides: [IRSlide(id: "s1", layout: "title", title: "Opening")])
+            return try await DeckRenderer().render(DeckValidator().validate(deck, notesRequired: false).deck, designURL: nil,
+                                                   notesEnabled: false, into: dir).url.lastPathComponent
+        }
+        #expect(try await name("Q3 Revenue Review") == "Q3 Revenue Review.pptx")
+        #expect(try await name("Q3 Revenue Review") == "Q3 Revenue Review 2.pptx")
+        #expect(try await name("Why now?\n \"North / South\" <plan>") == "Why now North South plan.pptx")
+        #expect(try await name(" ... ") == "Deck.pptx")
+        #expect(try await name("Aux") == "Deck Aux.pptx")
+        #expect(try await name("COM¹") == "Deck COM¹.pptx")
+        #expect(try await name("Forecast_VTI_2026") == "Forecast vti 2026.pptx")
+        #expect(try await name("Auxiliary power 2.0") == "Auxiliary power 2.0.pptx")
+        // Two names that differ only in case are one file on most other disks.
+        #expect(try await name("q3 revenue review") == "q3 revenue review 3.pptx")
+    }
+
+    /// Checking for a free name and saving there lets one deck replace another.
+    @Test func decksFinishedAtTheSameMomentEachKeepTheirOwnFile() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("names-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let files = try await withThrowingTaskGroup(of: URL.self) { group in
+            for title in ["Aux", "Deck Aux", "aux", "deck aux"] {
+                group.addTask {
+                    let deck = DeckIR(meta: Meta(title: title), slides: [IRSlide(id: "s1", layout: "title", title: "Opening")])
+                    return try await DeckRenderer().render(DeckValidator().validate(deck, notesRequired: false).deck, designURL: nil,
+                                                           notesEnabled: false, into: dir).url
+                }
+            }
+            return try await group.reduce(into: Set<String>()) { $0.insert($1.lastPathComponent) }
+        }
+        // Case-insensitively, as OneDrive and most disks will compare them.
+        #expect(Set(files.map { $0.lowercased() }) == ["deck aux.pptx", "deck aux 2.pptx", "deck aux 3.pptx", "deck aux 4.pptx"])
+        #expect(DeckLibrary.decks(in: dir).count == 4)
+    }
+
     @Test func aRenderedDeckHasRealTitlesOnEverySlide() async throws {
         let deck = DeckIR(meta: Meta(title: "Quarterly Review"), slides: [
             IRSlide(id: "s1", layout: "title", title: "Quarterly Review",

@@ -389,7 +389,8 @@ platform seams live behind `#if os(...)`:
   **Files** app.
 - **Keys** live in the iOS data-protection keychain (same `KeychainStore`,
   no code change needed).
-- PDF grounding works via the document picker *and* drag-and-drop from Files
+- PDF grounding reads up to 200,000 characters (about 50,000 tokens) and says which
+  pages were used. It works via the document picker *and* drag-and-drop from Files
   (iPad); compact widths stack the Compose cards; the style-card favorite
   heart is always visible (no hover on touch).
 
@@ -490,6 +491,7 @@ Keys and provider choice are wired end-to-end (§10 / invariant I1):
   on December 26, 2026. Model availability still depends on the API project.
 - `Storage/DeckLibrary.swift` and `App/AppState.swift` load, rename and delete
   saved deck files. This is a file-backed library, not a pending SwiftData store.
+  A new deck's file name is its title; a second deck with that title gets a number.
 - The result screen says what the text requests cost: `DeckGenerator` adds up the
   tokens OpenAI reports for the draft, repair and polish, and
   `Providers/PriceTable.swift` applies list prices. It is not a reconciliation of

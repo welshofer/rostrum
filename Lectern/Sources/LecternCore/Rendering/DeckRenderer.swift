@@ -139,8 +139,7 @@ public actor DeckRenderer {
         try presentation.validateTemplateBindings()
         let issues = try presentation.validate().map(\.description)
         try Task.checkCancellation()
-        let url = try outputURL(title: saved.deck.meta.title + " revised", in: directory)
-        try presentation.save(to: url)
+        let url = try save(presentation, title: saved.deck.meta.title + " revised", in: directory)
         let previews = DeckPreviews.savedDeck(at: url, failureContext: presentation)
         return DeckResult(recoveryURL: snapshotURL, url: url, slideCount: presentation.slides.count,
             warnings: warnings, schemaIssues: issues, unmeasuredFonts: missingFonts.missing, previewWarnings: previews.warnings,
@@ -449,8 +448,9 @@ public actor DeckRenderer {
             // Last chance before anything lands on disk: a cancel up to here
             // leaves no file behind at all.
             try Task.checkCancellation()
-            let url = try outputURL(title: deck.meta.title, in: directory)
-            try PipelineTrace.measure("generation.save") { try presentation.save(to: url) }
+            let url = try PipelineTrace.measure("generation.save") {
+                try save(presentation, title: deck.meta.title, in: directory)
+            }
             // Previews are the tail cost and pure convenience; the deck is
             // already saved, so a cancel here skips them rather than undoing it.
             let previews = renderPreviews ? DeckPreviews.savedDeck(at: url, failureContext: presentation) : DeckPreviews()
@@ -1088,31 +1088,16 @@ public actor DeckRenderer {
 
     // MARK: - Output path
 
-    private func outputURL(title: String, in directory: URL) throws -> URL {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let base = slugify(title.isEmpty ? "deck" : title)
-        var candidate = directory.appendingPathComponent("\(base).pptx")
-        var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(base)-\(n).pptx")
-            n += 1
+    /// Save under the deck's title, numbered when a deck already has that name.
+    private func save(_ presentation: Presentation, title: String, in directory: URL) throws -> URL {
+        let deck = try DeckStorage.prepareDeck(named: DeckLibrary.fileName(forTitle: title), in: directory) {
+            try presentation.save(to: $0)
         }
-        return candidate
-    }
-
-    private func slugify(_ s: String) -> String {
-        let lowered = s.lowercased()
-        var out = ""
-        var lastDash = false
-        for scalar in lowered.unicodeScalars {
-            if scalar.properties.isAlphabetic || ("0"..."9").contains(Character(scalar)) {
-                out.unicodeScalars.append(scalar); lastDash = false
-            } else if !lastDash {
-                out.append("-"); lastDash = true
-            }
-        }
-        let trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return trimmed.isEmpty ? "deck" : String(trimmed.prefix(60))
+        defer { deck.discard() }
+        // Compressing a large deck takes a while, and a stopped one must not
+        // turn up in the library.
+        try Task.checkCancellation()
+        return try deck.commit()
     }
 }
 

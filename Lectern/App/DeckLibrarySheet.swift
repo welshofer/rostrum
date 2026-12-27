@@ -21,8 +21,8 @@ struct DeckLibrarySheet: View {
     @State private var previewURL: URL?
     #endif
 
-    /// Deck names are model-generated slugs, so matching is on the words a
-    /// person would actually remember rather than the whole string.
+    /// Matching is on the words a person would actually remember, in any
+    /// order, rather than the whole string.
     private var visibleDecks: [DeckFile] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return app.library }
