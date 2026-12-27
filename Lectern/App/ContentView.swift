@@ -65,7 +65,7 @@ struct ContentView: View {
         // what makes that one description rather than three.
         NavigationSplitView(columnVisibility: shellColumns, preferredCompactColumn: $compactColumn) {
             LibrarySidebar(section: $section, showsSelection: horizontalSizeClass != .compact,
-                           onChoose: { compactColumn = .detail }) { openSettings() }
+                           onChoose: { app.goHome(); compactColumn = .detail }) { openSettings() }
                 .navigationSplitViewColumnWidth(min: 240, ideal: 270, max: 320)
         } detail: {
             detail
@@ -469,27 +469,11 @@ struct ComposeView: View {
                         .accessibilityHint("What the presentation is about, and what it should accomplish")
                 }
 
-                let audienceGoalLayout = isCompact
-                    ? AnyLayout(VStackLayout(spacing: 16))
-                    : AnyLayout(HStackLayout(spacing: 16))
-                audienceGoalLayout {
-                    Card(title: "AUDIENCE", systemImage: "person.2") {
-                        // `.labelsHidden()` hides a label from the eye; a label
-                        // of "" was never there for VoiceOver to hide. Name the
-                        // picker properly, then hide the visible copy.
-                        Picker("Audience", selection: $app.audience) {
-                            ForEach(AppState.audiences, id: \.self) { Text($0).tag($0) }
-                        }
-                        .pickerStyle(.menu).labelsHidden()
-                        .accessibilityLabel("Audience")
-                    }
-                    Card(title: "GOAL", systemImage: "target") {
-                        Picker("Goal", selection: $app.goal) {
-                            ForEach(AppState.goals, id: \.self) { Text($0.capitalized).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden()
-                        .accessibilityLabel("Goal")
-                    }
+                // Side by side only where every goal can be read. An iPad with
+                // its sidebar open is not a compact width, and too narrow.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { audienceCard; goalCard }
+                    VStack(spacing: 16) { audienceCard; goalCard }
                 }
 
                 Card(title: "LENGTH", systemImage: "rectangle.stack") {
@@ -617,6 +601,31 @@ struct ComposeView: View {
             Task { await app.attachPDF(url) }
             return true
         } isTargeted: { dropTargeted = $0 }
+    }
+
+    private var audienceCard: some View {
+        @Bindable var app = app
+        return Card(title: "AUDIENCE", systemImage: "person.2") {
+            // `.labelsHidden()` hides a label from the eye; a label of "" was
+            // never there for VoiceOver to hide. Name the picker properly, then
+            // hide the visible copy.
+            Picker("Audience", selection: $app.audience) {
+                ForEach(AppState.audiences, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.menu).labelsHidden()
+            .accessibilityLabel("Audience")
+        }
+    }
+
+    private var goalCard: some View {
+        @Bindable var app = app
+        return Card(title: "GOAL", systemImage: "target") {
+            Picker("Goal", selection: $app.goal) {
+                ForEach(AppState.goals, id: \.self) { Text($0.capitalized).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .accessibilityLabel("Goal")
+        }
     }
 
     private var generateBar: some View {
