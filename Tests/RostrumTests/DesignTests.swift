@@ -155,6 +155,18 @@ import Testing
         #expect(d.bodyFont == "Inter")
     }
 
+    /// Design tools often give line heights in pixels. Read as a multiple, 48px
+    /// asked for forty-eight lines of space.
+    @Test(arguments: [
+        ("size 40px, line 48px", 1.2), ("line 48px, size 40px", 1.2), ("size 32pt, line 40pt", 1.25), ("size 24pt, line 48px", 1.5),
+        ("size 40px, line 1.05", 1.05), ("size 40px, line-height 120%", 1.2), ("size 40px, line 1.1 tight", 1.1), ("size 32pt, line 40pt (tight)", 1.25), ("size 32pt (desktop), line 40pt", 1.25), ("size 32pt, line -1", nil), ("size 32pt, line 0", nil),
+        ("line 48px", nil), ("size 40px, line normal", nil), ("size 0px, line 20px", nil),
+    ] as [(String, Double?)])
+    func lineHeightsAreMultiplesWhateverTheirUnit(spec: String, expected: Double?) {
+        let height = Design.parse("## Typography tokens\n- body: family Inter, \(spec)").typeToken("body")?.lineHeight
+        #expect(height.map { ($0 * 1000).rounded() / 1000 } == expected)
+    }
+
     @Test func compiledExportCapturesDroppedTokens() {
         let d = Design.parse(compiled)
         // Previously routed to .ignore / family-only — now retained losslessly.

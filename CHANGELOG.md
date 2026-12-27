@@ -13,6 +13,8 @@ the conformance documentation separately describes rendering limitations.
   accents. One that is too pale for its background is deepened just enough to read, as
   chart series already were. In 135 of Lectern's 150 designs some of them fell back to
   black, white or plain text color.
+- Line heights that a `design.md` gives in pixels, points or percent are read against the
+  type size. `line 48px` used to mean forty-eight lines of space.
 - Removing or replacing a link also removes its old address from the saved file, where
   it used to stay readable. `Run.setHyperlink(nil)` removes the link from a run.
 - `notesText` reads the current copy of speaker notes that a file stores twice for
