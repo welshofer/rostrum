@@ -135,11 +135,12 @@ extension SlidePreview: UIViewRepresentable {
 
 /// The contact sheet for a finished deck: every slide, in order, three across
 /// and scrolling down — the sheet a designer lays out to read a deck's rhythm
-/// rather than its words.
+/// rather than its words. Choosing a slide opens it at reading size.
 struct SlideContactSheet: View {
     let records: [SlidePreviewRecord]
     let total: Int
     let scrolls: Bool
+    @State private var viewing: SlideViewerPosition?
 
     init(records: [SlidePreviewRecord], total: Int, scrolls: Bool = true) {
         self.records = records
@@ -164,24 +165,34 @@ struct SlideContactSheet: View {
     private var grid: some View {
         LazyVGrid(columns: columns, spacing: 14) {
             ForEach(records) { record in
-                SlideTile(content: record.content)
-                    .aspectRatio(record.geometry.aspectRatio, contentMode: .fit)
-                    .frame(maxWidth: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(.primary.opacity(0.12)))
-                    .overlay(alignment: .bottomTrailing) {
-                        Text("\(record.number)")
-                            .font(.caption2.monospacedDigit())
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.thinMaterial, in: Capsule())
-                            .padding(5)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(record.accessibilityLabel(total: total))
+                Button { viewing = SlideViewerPosition(records: records, opening: record.number) } label: {
+                    SlideTile(content: record.content)
+                        // On iOS the tile is a live web view and would keep the tap.
+                        .allowsHitTesting(false)
+                        .aspectRatio(record.geometry.aspectRatio, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.12)))
+                        .overlay(alignment: .bottomTrailing) {
+                            Text("\(record.number)")
+                                .font(.caption2.monospacedDigit())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.thinMaterial, in: Capsule())
+                                .padding(5)
+                        }
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(record.accessibilityLabel(total: total))
+                .accessibilityHint("Opens a larger view")
+                .help("View this slide larger")
             }
         }
+        .sheet(item: $viewing) { SlideViewer(position: $0, total: total) }
+        // Another window can replace the deck this one is showing.
+        .onChange(of: records) { viewing = nil }
     }
 
     var body: some View {

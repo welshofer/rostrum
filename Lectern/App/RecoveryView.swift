@@ -1,6 +1,24 @@
 import SwiftUI
 import LecternCore
 
+/// A private folder for layout previews that lasts as long as the recovery
+/// screen. Tied to that screen's lifetime because `onDisappear` also runs when
+/// a slide is shown larger over it, while a preview is still waiting to be saved.
+final class RecoveryScratch: Sendable {
+    let url: URL
+
+    init() throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    deinit {
+        let url = url
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
 /// Preview a local recomposition before saving a new document. No model request.
 struct RecoveryView: View {
     @Environment(AppState.self) private var app
@@ -14,7 +32,7 @@ struct RecoveryView: View {
     @State private var problem: String?
     @State private var busy = false
     @State private var task: Task<Void, Never>?
-    @State private var scratch: URL?
+    @State private var scratch: RecoveryScratch?
     @State private var rebuildDeck = false
 
     var body: some View {
@@ -58,6 +76,8 @@ struct RecoveryView: View {
                         }
                         SlideContactSheet(records: candidate.previewRecords, total: candidate.slideCount)
                             .frame(minHeight: 280)
+                            // Covering this screen would cancel a save in progress.
+                            .disabled(busy)
                     }
                     if let problem {
                         Label {
@@ -86,43 +106,31 @@ struct RecoveryView: View {
         .frame(minWidth: 580, minHeight: 380)
         #endif
         .task {
+            // Runs again when a slide shown larger is closed.
+            guard scratch == nil else { return }
             do {
                 let url = snapshotURL
-                let worker = Task.detached(priority: .userInitiated) { () throws -> ([IRSlide], URL) in
+                let worker = Task.detached(priority: .userInitiated) { () throws -> ([IRSlide], RecoveryScratch) in
                     try Task.checkCancellation()
                     let saved = try RenderSnapshot.load(url)
                     try Task.checkCancellation()
-                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                        attributes: [.posixPermissions: 0o700])
-                    return (saved.deck.slides, dir)
+                    return (saved.deck.slides, try RecoveryScratch())
                 }
-                let (savedSlides, dir) = try await withTaskCancellationHandler {
+                let (savedSlides, folder) = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: {
                     worker.cancel()
                 }
-                guard !Task.isCancelled else {
-                    Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: dir) }
-                    return
-                }
+                guard !Task.isCancelled else { return }
                 slides = savedSlides
                 selected = savedSlides.first?.id ?? ""
-                scratch = dir
+                scratch = folder
             } catch is CancellationError {
             } catch {
                 problem = AppState.describe(error)
             }
         }
-        .onDisappear {
-            task?.cancel()
-            // Cleanup is performed after the renderer exits, not while it writes.
-            let running = task, directory = scratch
-            Task.detached(priority: .utility) {
-                await running?.value
-                if let directory { try? FileManager.default.removeItem(at: directory) }
-            }
-        }
+        .onDisappear { task?.cancel() }
     }
 
     private func preview() {
@@ -135,8 +143,9 @@ struct RecoveryView: View {
             do {
                 // A folder of its own, or the second preview would be numbered
                 // and the saved copy would inherit that number.
+                // Holding `scratch` keeps the folder until the renderer is done.
                 let result = try await DeckRenderer().retrySlide(snapshotURL: snapshotURL, sourceURL: source,
-                    slideID: id, variant: choice, into: scratch.appendingPathComponent(UUID().uuidString))
+                    slideID: id, variant: choice, into: scratch.url.appendingPathComponent(UUID().uuidString))
                 try Task.checkCancellation()
                 candidate = result
             } catch is CancellationError { }
