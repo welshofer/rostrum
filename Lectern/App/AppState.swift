@@ -99,7 +99,11 @@ final class AppState {
     private(set) var keyStatus: KeyStatus = .unknown
 
     enum ImageKeyStatus: Equatable { case unknown, validating, valid, invalid(String) }
-    private(set) var imageKeyStatus: ImageKeyStatus = .unknown
+    private(set) var imageKeyStatus: ImageKeyStatus = .unknown {
+        didSet { if imageKeyStatus != .validating { settledImageKeyStatus = imageKeyStatus } }
+    }
+    /// The status before the check under way, to go back to when it is stopped.
+    private var settledImageKeyStatus: ImageKeyStatus = .unknown
 
     // MARK: Optional image provider (§image grounding)
     private(set) var imageProviderID: ImageProviderID = .openAI
@@ -380,6 +384,7 @@ final class AppState {
     private let deletingDeck: (DeckFile) throws -> Void
     private let readingLibrary: @Sendable (URL) async -> [DeckFile]
     private let preparingLibrary: @Sendable (LibraryStartupPaths) async -> Int
+    private let checkingImageKey: @Sendable (ImageProviderID, String, String) async throws -> Void
     private let generationActivity: GenerationActivity
     private var libraryDirectory: URL { injectedLibraryDirectory ?? Self.decksDirectory() }
     /// Effective library directory (test-injected or production), for secondary views.
@@ -402,6 +407,9 @@ final class AppState {
          legacyDirectory: URL? = nil, diagnosticsDirectory: URL? = nil,
          readingLibrary: @escaping @Sendable (URL) async -> [DeckFile] = { DeckLibrary.decks(in: $0) },
          preparingLibrary: @escaping @Sendable (LibraryStartupPaths) async -> Int = { AppState.prepareLibrary($0) },
+         checkingImageKey: @escaping @Sendable (ImageProviderID, String, String) async throws -> Void = {
+             try await ImageProviderFactory.validate(id: $0, apiKey: $1, model: $2)
+         },
          generationActivity: GenerationActivity = .system) {
         isTestSession = skipKeychain
         self.credentials = credentials ?? (skipKeychain ? .disabled : .keychain)
@@ -411,6 +419,7 @@ final class AppState {
         injectedDiagnosticsDirectory = diagnosticsDirectory
         self.readingLibrary = readingLibrary
         self.preparingLibrary = preparingLibrary
+        self.checkingImageKey = checkingImageKey
         self.generationActivity = generationActivity
         // Tests never migrate or overwrite the running app's preferences.
         let d = defaults ?? (skipKeychain
@@ -656,9 +665,7 @@ final class AppState {
 
     /// Validate authentication and access to the exact image model Lectern uses.
     func validateImageKey() async {
-        await validateImageKey { id, key, model in
-            try await ImageProviderFactory.validate(id: id, apiKey: key, model: model)
-        }
+        await validateImageKey(validating: checkingImageKey)
     }
 
     func validateImageKey(
@@ -685,15 +692,19 @@ final class AppState {
             imageKeyStatus = .invalid(Self.unreadableKeyAdvice)
             return
         }
+        // There is a key after all, so advice about a missing one is out of date.
+        if !hasImageKey || imageKeyStorageUnavailable { imageKeyStatus = .unknown }
         hasImageKey = true; imageKeyStorageUnavailable = false
         imageKeyStatus = .validating
         do {
             try await validate(id, key, chosenImageModel.rawValue)
+            try Task.checkCancellation()
             guard imageKeyRevision == revision else { return }
             imageKeyStatus = .valid
         } catch {
             guard imageKeyRevision == revision else { return }
-            imageKeyStatus = .invalid(Self.describe(error))
+            // Closing Settings stops the check, which says nothing about the key.
+            imageKeyStatus = Task.isCancelled ? settledImageKeyStatus : .invalid(Self.describe(error))
         }
     }
 
@@ -835,20 +846,22 @@ final class AppState {
     static let settingsHint = "Settings"
     #endif
 
-    func generate() {
-        guard phase != .generating, !templateLoading && !templateSelection.isLoading, !groundingLoading else { return }
+    /// - Returns: the run it started, for tests that wait for its end.
+    @discardableResult
+    func generate() -> Task<Void, Never>? {
+        guard phase != .generating, !templateLoading && !templateSelection.isLoading, !groundingLoading else { return nil }
         lastFailure = nil
         failureSource = .generation
-        guard !isTestSession else { phase = .failed(Self.testSessionAdvice); return }
+        guard !isTestSession else { phase = .failed(Self.testSessionAdvice); return nil }
         guard !keyStorageUnavailable else {
             lastFailure = .keyUnreadable
             phase = .failed(Self.unreadableKeyAdvice)
-            return
+            return nil
         }
         guard hasKey else {
             lastFailure = .noKey
             phase = .failed("Add your \(providerID.label) API key in \(Self.settingsHint) to generate.")
-            return
+            return nil
         }
 
         recoveryURL = nil; recoverySourceURL = nil
@@ -882,7 +895,7 @@ final class AppState {
         let unreadableKey = Self.isUnreadable(keyRead)
         let unreadableImageKey = Self.isUnreadable(imageKeyRead)
 
-        task = Task {
+        let work = Task {
             do {
                 guard !unreadableKey else { throw LecternError.keyUnreadable }
                 let provider = try ProviderFactory.make(id: id, apiKey: key, model: chosenModel, effort: chosenEffort)
@@ -899,12 +912,17 @@ final class AppState {
                 if let imageKey {
                     if self.runs.isCurrent(run) { self.stage = "Checking image provider" }
                     do {
-                        try await ImageProviderFactory.validate(id: imageID, apiKey: imageKey, model: chosenImageModel.rawValue)
+                        try await self.checkingImageKey(imageID, imageKey, chosenImageModel.rawValue)
+                        try Task.checkCancellation()
                         if self.imageKeyRevision == imageRevision { self.imageKeyStatus = .valid }
                         imageProvider = try ImageProviderFactory.make(id: imageID, apiKey: imageKey, model: chosenImageModel.rawValue, quality: chosenImageQuality)
                         if let style {
                             imageStyle = ImageStyleDirective.from(style: style)
                         }
+                    } catch let error where Task.isCancelled || error is CancellationError {
+                        // Whatever the answer was, it arrived after Cancel. A
+                        // stopped run says nothing about the key.
+                        throw CancellationError()
                     } catch {
                         // Images are an enhancement — "a deck is fully valid
                         // without one" — and the text run hasn't even started.
@@ -948,6 +966,8 @@ final class AppState {
                 self.phase = .failed(Self.describe(error))
             }
         }
+        task = work
+        return work
     }
 
     func cancel() {

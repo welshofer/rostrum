@@ -57,6 +57,71 @@ import LecternCore
         #expect(fake.reads == 0)
     }
 
+    private func appWithKeys(_ context: AppStateTestContext, checking: @escaping @Sendable () async throws -> Void) -> AppState {
+        let fake = FakeCredentials()
+        fake.values = ["openAI": "text-fixture", "image:openAI": "image-fixture"]
+        return AppState(skipKeychain: false, defaults: context.defaults,
+            libraryDirectory: context.libraryDirectory, credentials: fake.store,
+            legacyDirectory: context.libraryDirectory.appendingPathComponent("Legacy", isDirectory: true),
+            diagnosticsDirectory: context.libraryDirectory.appendingPathComponent("Diagnostics", isDirectory: true),
+            checkingImageKey: { _, _, _ in try await checking() })
+    }
+
+    /// Cancel during "Checking image provider" used to leave a working key
+    /// marked as failed in Settings, whichever way the check then ended.
+    @Test(arguments: ["accepted", "refused", "stopped"])
+    func cancellingWhileTheImageKeyIsCheckedKeepsItsStatus(answer: String) async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let (checking, started) = AsyncStream.makeStream(of: Void.self)
+        let app = appWithKeys(context) {
+            started.yield()
+            try? await Task.sleep(for: .seconds(60))   // until Cancel
+            if answer == "refused" { throw LecternError.authFailed(provider: "OpenAI") }
+            if answer == "stopped" { throw CancellationError() }
+        }
+        app.prompt = "Anything"
+        let run = try #require(app.generate())
+        for await _ in checking { break }
+        app.cancel()
+        await run.value
+        #expect(app.phase == .compose && app.imageKeyStatus == .unknown)
+    }
+
+    /// Settings checks the key when it opens and stops when it closes.
+    @Test func closingSettingsDuringACheckKeepsTheLastAnswer() async throws {
+        let context = try AppStateTestContext()
+        defer { context.remove() }
+        let app = appWithKeys(context) {}
+        /// Close Settings during its check, and only then let the answer in.
+        func openAndClose(answer: Result<Void, Error>) async {
+            let service = ControlledImageValidation()
+            let check = Task { await app.validateImageKey { _, _, _ in try await service.run() } }
+            await service.waitUntilStarted()
+            #expect(app.imageKeyStatus == .validating)
+            check.cancel()
+            await service.finish(answer)
+            await check.value
+        }
+        await openAndClose(answer: .success(()))
+        #expect(app.imageKeyStatus == .unknown)
+        await app.validateImageKey()
+        #expect(app.imageKeyStatus == .valid)
+        await openAndClose(answer: .failure(LecternError.authFailed(provider: "OpenAI")))
+        #expect(app.imageKeyStatus == .valid)
+
+        // The Validate button's check outlives Settings, which can then be
+        // opened and closed again.
+        let button = ControlledImageValidation()
+        let manual = Task { await app.validateImageKey { _, _, _ in try await button.run() } }
+        await button.waitUntilStarted()
+        await openAndClose(answer: .failure(CancellationError()))
+        #expect(app.imageKeyStatus == .valid)
+        await button.finish(.success(()))
+        await manual.value
+        #expect(app.imageKeyStatus == .valid)
+    }
+
     @Test func unavailablePresenceDoesNotBecomeMissingAndCanBeRetried() throws {
         let context = try AppStateTestContext()
         defer { context.remove() }
