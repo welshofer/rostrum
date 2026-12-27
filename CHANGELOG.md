@@ -9,6 +9,12 @@ the conformance documentation separately describes rendering limitations.
 - Add `replaceText` to `Presentation`, `Slide`, `TextFrame` and `Paragraph`. It fills
   in placeholders and renames things across a deck, including phrases PowerPoint has
   split into several runs, and keeps the formatting.
+- A headline of ordinary length no longer fails a Lectern deck when the design's font is
+  not installed, as on an iPhone or a Mac without Office. In 121 of the 150 designs a title
+  of about 90 characters did, because its two lines were counted as three.
+- Japanese, Chinese and Korean lines end inside their box. Their characters were measured
+  at half their width where the font does not have them, so previews ran off the slide and,
+  without a system text measurement, too much text was accepted.
 - Text without spaces continues on the next slide. A paragraph of Japanese or Chinese, or
   a web address, that was too long for one slide used to fail the whole Lectern deck.
 - Process badges, pyramid levels, timeline markers and metric numbers keep the design's

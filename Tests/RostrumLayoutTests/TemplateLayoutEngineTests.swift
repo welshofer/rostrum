@@ -4,6 +4,29 @@ import Testing
 @testable import RostrumLayout
 
 @Suite struct TemplateLayoutEngineTests {
+    /// Three lines in a face wider than the guess. The two guessed lines, each
+    /// measured by itself, wrapped again and counted as four.
+    @Test func textInASubstituteFontIsMeasuredAsAWhole() throws {
+        let engine = TemplateLayoutEngine(presentation: try Presentation(), measure: { request in
+            request.text.split(separator: "\n").reduce(0) { height, line in
+                height + (Double(line.count) * request.size * 0.6 / request.width).rounded(.up) * request.size * 1.2
+            }
+        })
+        let text = String(repeating: "Renewals carried the year. ", count: 5)
+        let style = TextStyle(font: "Not installed", sizePt: 20, weight: 400, trackingPt: 0, lineHeight: 1, color: .black)
+        #expect(engine.measuredHeight(text, style: style, width: 600) <= 3 * engine.measuredHeight("One line", style: style, width: 600))
+    }
+
+    /// One line is enough for a face narrower and taller than the guess, but
+    /// two are drawn in the preview, and they take 53 points.
+    @Test func aHostCannotTakeAwayALineThatIsDrawn() throws {
+        let engine = TemplateLayoutEngine(presentation: try Presentation(), measure: { request in
+            (Double(request.text.count) * request.size * 0.3 / request.width).rounded(.up) * request.size * 1.5
+        })
+        let style = TextStyle(font: "Not installed", sizePt: 20, weight: 400, trackingPt: 0, lineHeight: 1, color: .black)
+        #expect(engine.measuredHeight("Renewals carried the year once again", style: style, width: 250) >= 53)
+    }
+
     @Test func prefersFullContentAreaOverFirstNarrowVariant() throws {
         let deck = try Presentation()
         let narrow = try #require(deck.layout(type: "obj"))

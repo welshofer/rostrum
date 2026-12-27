@@ -25,6 +25,23 @@ import RostrumLayout
         #expect(result.deck.slides.allSatisfy { $0.title == original.title && $0.sectionId == "s" && $0.notes == "Notes" && $0.body?.source == "Citation" })
     }
 
+    /// A headline of ordinary length must not cost anyone the deck, whether or
+    /// not this device has the design's fonts. In 121 of the 150 designs one of
+    /// about ninety characters did.
+    @Test(arguments: ["almond", "birch", "gilt", "slate", "midnightgarden"])
+    func anOrdinaryHeadlineFitsWithoutTheDesignsFont(design: String) async throws {
+        let styles = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("App/Resources/Styles")
+        let words = "Renewals carried the year while new business slowed down in every region except the Nordics and Iberia where partners".split(separator: " ")
+        let slides = (10...18).map { IRSlide(id: "s\($0)", layout: "bullets", title: words.prefix($0).joined(separator: " "), body: Body(bullets: [Bullet(text: "One")])) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try await DeckRenderer().render(DeckIR(meta: Meta(title: "Headlines"), slides: slides), designURL: styles.appendingPathComponent(design + ".md"),
+                                                       notesEnabled: true, into: root)
+        #expect(result.slideCount == slides.count)
+    }
+
     /// Japanese has no spaces, so a paragraph that did not fit one slide had
     /// nowhere to break, and the whole deck failed.
     @Test func aParagraphWithoutSpacesContinuesOnTheNextSlide() async throws {

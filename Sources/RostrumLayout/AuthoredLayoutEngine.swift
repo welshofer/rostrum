@@ -243,7 +243,9 @@ public final class AuthoredLayoutEngine {
                 }
                 let top = inset("tIns", default: 3.6)
                 let bottom = inset("bIns", default: 3.6)
-                return value.contentHeight + extraHeight <= frame.height.points - top - bottom + 0.01
+                let available = frame.height.points - top - bottom + 0.01
+                return value.contentHeight + extraHeight <= available
+                    || value.hostHeight(defaultFont: theme.minorFont ?? "Arial", measure: measure).map { $0 <= available } ?? false
             }
             let original = layout(text, maxLines: 4096)
             if accepted(original) { remember(.unchanged); report.fitted.append(shape.shapeID); continue }

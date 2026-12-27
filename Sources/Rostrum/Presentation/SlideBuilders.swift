@@ -215,9 +215,8 @@ public extension Presentation {
         let heading = headStyle.type(.heading)
         for (col, headerText) in [(cols[0], leftHeader), (cols[1], rightHeader)] {
             let cardContent = col.inset(by: cardPadding)
-            let lines = estimatedLines(headerText, style: heading, width: cardContent.width - .points(14.4))
-            let headHeight = headerText.isEmpty ? EMU.zero : EMU.points(
-                Double(Swift.max(1, lines)) * heading.sizePt * Swift.max(1.25, heading.lineHeight * 1.25) + 7.2)
+            let headHeight = headerText.isEmpty ? EMU.zero : EMU.points(reservedHeight(headerText, style: heading,
+                width: cardContent.width - .points(14.4), pitch: Swift.max(1.25, heading.lineHeight * 1.25)) + 7.2)
             let gap = headerText.isEmpty ? EMU.zero : s.spacing.sm
             let bodyHeight = cardContent.height - headHeight - gap
             guard bodyHeight > .points(20) else {
@@ -239,9 +238,8 @@ public extension Presentation {
         // space. A fixed percentage cannot accommodate real wrapped headings.
         for (col, headerText, items) in [(cols[0], leftHeader, left), (cols[1], rightHeader, right)] {
             let card = try slide.addCard(in: col, style: s, padding: cardPadding)
-            let lines = estimatedLines(headerText, style: heading, width: card.content.width - .points(14.4))
-            let headHeight = headerText.isEmpty ? EMU.zero : EMU.points(
-                Double(Swift.max(1, lines)) * heading.sizePt * Swift.max(1.25, heading.lineHeight * 1.25) + 7.2)
+            let headHeight = headerText.isEmpty ? EMU.zero : EMU.points(reservedHeight(headerText, style: heading,
+                width: card.content.width - .points(14.4), pitch: Swift.max(1.25, heading.lineHeight * 1.25)) + 7.2)
             let gap = headerText.isEmpty ? EMU.zero : s.spacing.sm
             let bodyHeight = card.content.height - headHeight - gap
             guard bodyHeight > .points(20) else {
@@ -926,7 +924,7 @@ public extension Presentation {
         if let lead, !lead.isEmpty {
             let leadStyle = style.with(.subhead) { $0.sizePt = Swift.min($0.sizePt, 17); $0.lineHeight = Swift.min($0.lineHeight, 1.2) }
             let ts = leadStyle.type(.subhead)
-            let height = Double(estimatedLines(lead, style: ts, width: region.width)) * ts.sizePt * 1.3 + 6
+            let height = reservedHeight(lead, style: ts, width: region.width, pitch: 1.3) + 6
             let band = Rect(x: region.x, y: y, width: region.width, height: .points(height))
             try slide.addText(lead, in: band, role: .subhead, style: leadStyle, color: style.mutedInk, anchor: .top)
             y = band.maxY + .points(14)
@@ -948,7 +946,7 @@ public extension Presentation {
         let titleStyle = style.with(.title) { $0.sizePt = Swift.min($0.sizePt, fitted) }
         let ts = titleStyle.type(.title)
         let lines = estimatedLines(title, style: ts, width: original.width)
-        let height = Double(Swift.max(1, lines)) * ts.sizePt * Swift.max(1.2, ts.lineHeight * 1.2) + 6
+        let height = reservedHeight(title, style: ts, width: original.width, pitch: Swift.max(1.2, ts.lineHeight * 1.2)) + 6
         let band = Rect(x: original.x, y: original.y, width: original.width, height: .points(height))
         let y = band.maxY + .points(20)
         let row = (0...11).first { grid.cell(column: column, row: $0).y >= y } ?? 11
@@ -983,11 +981,34 @@ public extension Presentation {
     /// rather than colliding).
     private func estimatedLines(_ text: String, style: TextStyle, width: EMU) -> Int {
         let widthPt = Double(width.rawValue) / Double(EMU.perPoint)
+        let lines: Int
         if let metrics = fonts.metrics(for: style.font) {
-            return TextMeasurer(metrics).wrap(text, pointSize: style.sizePt, width: widthPt * (style.bold ? 0.92 : 1)).count
+            lines = TextMeasurer(metrics).wrap(text, pointSize: style.sizePt, width: widthPt * (style.bold ? 0.92 : 1)).count
+        } else {
+            let charsPerLine = Swift.max(1.0, widthPt / (0.52 * style.sizePt))
+            lines = Int((Double(text.count) / charsPerLine).rounded(.up))
         }
-        let charsPerLine = Swift.max(1.0, widthPt / (0.52 * style.sizePt))
-        return Int((Double(text.count) / charsPerLine).rounded(.up))
+        return Swift.max(lines, eastAsianLayout(text, style: style, width: width)?.lines.count ?? 0)
+    }
+
+    /// The height to reserve for text: its estimated lines at `pitch`, but no
+    /// less than East Asian text takes.
+    private func reservedHeight(_ text: String, style: TextStyle, width: EMU, pitch: Double) -> Double {
+        Swift.max(Double(Swift.max(1, estimatedLines(text, style: style, width: width))) * style.sizePt * pitch,
+                  eastAsianLayout(text, style: style, width: width)?.contentHeight ?? 0)
+    }
+
+    /// East Asian text as it is written and laid out, or nil for text without
+    /// any. Its characters are wider than the estimate assumes, and punctuation
+    /// decides where a line of them ends.
+    private func eastAsianLayout(_ text: String, style: TextStyle, width: EMU) -> RichTextLayout? {
+        guard text.unicodeScalars.contains(where: { TextShaper.eastAsianWidth($0.value) == 1 }) else { return nil }
+        let body = XML.Element("p:txBody", children: [.element(XML.Element("a:bodyPr",
+            attributes: [("lIns", "0"), ("tIns", "0"), ("rIns", "0"), ("bIns", "0")]))])
+        let paragraph = TextFrame(txBody: body, part: Part(uri: PackURI("/estimate"), contentType: "", blob: Data())).addParagraph()
+        paragraph.addRun(style.uppercase ? text.uppercased() : text)
+        paragraph.apply(style)
+        return RichTextLayout(textBody: body, width: Double(width.rawValue) / Double(EMU.perPoint), height: 1e9, fonts: fonts, theme: theme)
     }
 
     /// The largest of `candidates` at which every string in `texts` wraps to

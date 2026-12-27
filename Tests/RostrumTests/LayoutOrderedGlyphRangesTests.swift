@@ -39,7 +39,7 @@ import Testing
     func orderedNFCAndLigatureRangesKeepSourceTextAndWidths(explicitMetrics: Bool) throws {
         try check(Example(text: "café naïve 中文 office ffi",
             lines: ["café naïve ", "中文 office ", "ffi"],
-            widthBits: [4634725386423873044, 4633612915677174170, 4623481656135982776],
+            widthBits: [4634725386423873044, 4634597911450930381, 4623481656135982776],
             diagnostics: ["missingGlyph(scalar: 20013)", "missingGlyph(scalar: 25991)", "unsupportedLayoutFeature(\"Native advance rounding outside single-scalar left-to-right ASCII glyphs is not verified\")"]), explicitMetrics: explicitMetrics)
         try check(Example(text: "café Å office ffi",
             lines: ["café Å ", "office ffi"],

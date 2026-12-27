@@ -688,6 +688,11 @@ public final class TemplateLayoutEngine {
                 }
                 height += hostHeight - line.height
             }
+            if height > geometry.contentHeight,
+               let whole = geometry.hostHeight(defaultFont: context?.theme?.minorFont ?? presentation.theme.minorFont ?? "Arial",
+                                               measure: { self.height($0) }) {
+                height = min(height, whole)
+            }
         }
         height += (context?.inset("tIns", default: 3.6) ?? 0) + (context?.inset("bIns", default: 3.6) ?? 0)
         return (geometry, height)
