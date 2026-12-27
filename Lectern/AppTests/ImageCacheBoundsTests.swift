@@ -69,6 +69,58 @@ import Testing
 
     // MARK: - DeckThumbnailStore
 
+    private static func deck() throws -> (url: URL, version: Date) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Cover-\(UUID().uuidString).pptx")
+        try Data("deck".utf8).write(to: url)
+        return (url, try #require(url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate))
+    }
+
+    /// Quick Look can fail while its Office renderer starts and succeed right after.
+    @MainActor
+    @Test func aCoverThatFailsAtFirstIsAskedForAgain() async throws {
+        let deck = try Self.deck()
+        defer { try? FileManager.default.removeItem(at: deck.url) }
+        for succeedsOn in 1...4 {
+            var attempts = 0
+            let store = DeckThumbnailStore(capacity: 2, retryDelays: [.milliseconds(1), .milliseconds(1)]) { _, _, _ in
+                attempts += 1
+                return attempts == succeedsOn ? Image(systemName: "star") : nil
+            }
+            let image = await store.cover(url: deck.url, version: deck.version, key: "deck", width: 340, scale: 2)
+            #expect((image != nil) == (succeedsOn <= 3))
+            #expect(attempts == min(succeedsOn, 3) && store.cacheCount == (image == nil ? 0 : 1))
+        }
+    }
+
+    @MainActor
+    @Test func aCoverNobodyIsWaitingForIsNotAskedForAgain() async throws {
+        let deck = try Self.deck()
+        defer { try? FileManager.default.removeItem(at: deck.url) }
+        var attempts = 0
+        let store = DeckThumbnailStore(capacity: 2, retryDelays: [.seconds(60)]) { _, _, _ in attempts += 1; return nil }
+        let caller = Task { await store.cover(url: deck.url, version: deck.version, key: "deck", width: 340, scale: 2) }
+        while attempts == 0 { await Task.yield() }
+        caller.cancel()
+        #expect(await caller.value == nil && attempts == 1)
+    }
+
+    /// The key names one version of a file, so its picture must be of that one.
+    @MainActor
+    @Test(arguments: [true, false])
+    func aFileThatWasReplacedOrDeletedMeanwhileHasNoCover(replaced: Bool) async throws {
+        let deck = try Self.deck()
+        defer { try? FileManager.default.removeItem(at: deck.url) }
+        var attempts = 0
+        let store = DeckThumbnailStore(capacity: 2, retryDelays: [.milliseconds(1), .milliseconds(1)]) { url, _, _ in
+            attempts += 1
+            guard replaced else { try? FileManager.default.removeItem(at: url); return nil }
+            try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+            return Image(systemName: "star")
+        }
+        #expect(await store.cover(url: deck.url, version: deck.version, key: "deck", width: 340, scale: 2) == nil)
+        #expect(attempts == 1 && store.cacheCount == 0)
+    }
+
     @MainActor
     @Test func thumbnailStoreStaysWithinItsCap() {
         let store = DeckThumbnailStore(capacity: 3)
