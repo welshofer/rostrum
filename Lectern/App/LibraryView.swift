@@ -65,8 +65,11 @@ struct LibrarySidebar: View {
     /// One optional-backed proxy lets both platforms share the same list, and
     /// a deselect (which only iOS can produce) keeps the current section
     /// rather than emptying the detail column.
+    ///
+    /// Nothing is selected while a task covers the library: the highlight would
+    /// name something that is not on screen.
     private var selectionProxy: Binding<LibrarySection?> {
-        Binding(get: { showsSelection ? section : nil },
+        Binding(get: { showsSelection && app.phase == .home ? section : nil },
                 set: { newValue in
                     guard let newValue else { return }
                     section = newValue
@@ -130,6 +133,9 @@ struct LibrarySidebar: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            // Choosing a section leaves the task on screen, which would stop an
+            // export and cannot interrupt a deck being written.
+            .disabled(app.phase == .generating || app.isExporting)
 
             Divider().padding(.horizontal, 20).padding(.bottom, 12)
 

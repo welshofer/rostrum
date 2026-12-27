@@ -641,14 +641,12 @@ public class Shape {
     /// click hyperlink (`p:cNvPr/a:hlinkClick`), or pass `nil` to remove the link.
     public func setHyperlink(_ url: String?) {
         guard let cNvPr else { return }
-        cNvPr.removeChildren(named: "a:hlinkClick")
-        if let url {
-            let rId = part.rels.add(type: RelType.hyperlink, target: url, isExternal: true)
-            cNvPr.insertChild(
-                XML.Element("a:hlinkClick", attributes: [("r:id", rId)]),
-                beforeAnyOf: ["a:hlinkHover", "a:extLst"])
+        let link = url.map {
+            XML.Element("a:hlinkClick", attributes: [
+                ("r:id", part.rels.add(type: RelType.hyperlink, target: $0, isExternal: true)),
+            ])
         }
-        part.markDirty()
+        ClickLink.set(link, on: cNvPr, in: part, beforeAnyOf: ["a:hlinkHover", "a:extLst"])
     }
 
     /// Link this shape to another slide in the same deck (`ppaction://hlinksldjump`).
@@ -656,25 +654,21 @@ public class Shape {
         guard let cNvPr else { return }
         let rId = part.rels.add(type: RelType.slide,
                                 target: part.uri.relativeReference(to: slide.part.uri))
-        cNvPr.removeChildren(named: "a:hlinkClick")
-        cNvPr.insertChild(
+        ClickLink.set(
             XML.Element("a:hlinkClick", attributes: [
                 ("r:id", rId), ("action", "ppaction://hlinksldjump"),
             ]),
-            beforeAnyOf: ["a:hlinkHover", "a:extLst"])
-        part.markDirty()
+            on: cNvPr, in: part, beforeAnyOf: ["a:hlinkHover", "a:extLst"])
     }
 
     /// Link this shape to a built-in slide show navigation action (next/previous/first/last/endShow).
     public func setActionLink(_ action: SlideAction) {
         guard let cNvPr else { return }
-        cNvPr.removeChildren(named: "a:hlinkClick")
-        cNvPr.insertChild(
+        ClickLink.set(
             XML.Element("a:hlinkClick", attributes: [
                 ("r:id", ""), ("action", action.rawValue),
             ]),
-            beforeAnyOf: ["a:hlinkHover", "a:extLst"])
-        part.markDirty()
+            on: cNvPr, in: part, beforeAnyOf: ["a:hlinkHover", "a:extLst"])
     }
 
     /// The shape's text body. Every Rostrum-created shape has one.

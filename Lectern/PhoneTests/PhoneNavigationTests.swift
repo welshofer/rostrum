@@ -1,17 +1,36 @@
 import XCTest
 
-/// Taps through the app on a phone, which shows one column at a time. A button
-/// there can do its work on a screen nobody can see, and the Mac tests cannot
-/// tell. Nothing here needs an API key or an empty library.
+/// Taps through the app on a phone, which shows one column at a time, or on an
+/// iPad, where the sidebar can be open beside a task. A button there can do its
+/// work on a screen nobody can see, and the Mac tests cannot tell. Nothing here
+/// needs an API key or an empty library.
 @MainActor final class PhoneNavigationTests: XCTestCase {
     private let app = XCUIApplication()
+    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
     override func setUp() async throws {
         continueAfterFailure = false
         app.launch()
     }
 
-    func testTheSidebarOpensEveryScreenItNames() {
+    func testChoosingASectionLeavesATaskOnAnIPad() throws {
+        try XCTSkipIf(isPhone, "A phone never shows the sidebar beside a task.")
+        app.buttons["New Deck"].firstMatch.tap()
+        assertVisible(app.staticTexts["PROMPT"])
+        app.buttons["Show Sidebar"].firstMatch.tap()
+        app.staticTexts["Library Lab"].firstMatch.tap()
+        assertVisible(app.buttons["Run Demo"].firstMatch)
+
+        // Including the section the task was started from.
+        app.buttons["New Deck"].firstMatch.tap()
+        assertVisible(app.staticTexts["PROMPT"])
+        if app.buttons["Show Sidebar"].firstMatch.exists { app.buttons["Show Sidebar"].firstMatch.tap() }
+        app.staticTexts["Library Lab"].firstMatch.tap()
+        assertVisible(app.buttons["Run Demo"].firstMatch)
+    }
+
+    func testTheSidebarOpensEveryScreenItNames() throws {
+        try XCTSkipUnless(isPhone, "An iPad shows the sidebar beside its screens.")
         assertVisible(app.staticTexts["Recent Decks"])
 
         openSidebar()
@@ -36,7 +55,7 @@ import XCTest
     /// Files hands over a deck while Settings covers the sidebar.
     func testADeckOpenedFromFilesComesToTheFront() throws {
         let deck = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "hello", withExtension: "pptx", subdirectory: "Fixtures"))
-        openSidebar()
+        if isPhone { openSidebar() }
         app.buttons["Settings"].firstMatch.tap()
         assertVisible(app.buttons["Done"].firstMatch)
         app.open(deck)

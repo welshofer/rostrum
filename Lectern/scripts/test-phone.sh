@@ -1,9 +1,10 @@
 #!/bin/bash
 # Tap through the iPhone app in a simulator. Local only, like test-app.sh.
 #
-# Pass a simulator's UDID to choose one; the default is the first iPhone of the
-# newest installed iOS. Build products are shared with build-ios.sh. The test
-# starts Lectern afresh, so this refuses while Lectern is open in that simulator.
+# Pass a simulator's UDID to choose one, an iPad included; the default is the
+# first iPhone of the newest installed iOS. Build products are shared with
+# build-ios.sh. The test starts Lectern afresh, so this refuses while Lectern is
+# open in that simulator.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

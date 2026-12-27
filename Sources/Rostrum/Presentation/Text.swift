@@ -691,14 +691,17 @@ public final class Run {
     public func setSuperscript() { baselinePercent = 30 }
     public func setSubscript() { baselinePercent = -25 }
 
-    /// Turn this run into a hyperlink to `url` (an external target). Adds the
-    /// relationship on the owning part and an `a:hlinkClick` to the run.
-    public func setHyperlink(_ url: String) {
-        let rId = part.rels.add(type: RelType.hyperlink, target: url, isExternal: true)
-        rPr.removeChildren(named: "a:hlinkClick")
-        rPr.insertChild(XML.Element("a:hlinkClick", attributes: [("r:id", rId)]),
-                        beforeAnyOf: ["a:hlinkMouseOver", "a:rtl", "a:extLst"])
-        part.markDirty()
+    /// Turn this run into a hyperlink to `url` (an external target), or pass
+    /// `nil` to remove its link. Adds the relationship on the owning part and
+    /// an `a:hlinkClick` to the run.
+    public func setHyperlink(_ url: String?) {
+        if url == nil, existingRPr?.firstChild(named: "a:hlinkClick") == nil { return }
+        let link = url.map {
+            XML.Element("a:hlinkClick", attributes: [
+                ("r:id", part.rels.add(type: RelType.hyperlink, target: $0, isExternal: true)),
+            ])
+        }
+        ClickLink.set(link, on: rPr, in: part, beforeAnyOf: ["a:hlinkMouseOver", "a:rtl", "a:extLst"])
     }
 
     /// The hyperlink target if this run is a link, resolved through the part's
@@ -718,19 +721,15 @@ public final class Run {
     public func setSlideLink(to slide: Slide) {
         let rId = part.rels.add(type: RelType.slide,
                                 target: part.uri.relativeReference(to: slide.part.uri))
-        rPr.removeChildren(named: "a:hlinkClick")
-        rPr.insertChild(XML.Element("a:hlinkClick", attributes: [
+        ClickLink.set(XML.Element("a:hlinkClick", attributes: [
             ("r:id", rId), ("action", "ppaction://hlinksldjump"),
-        ]), beforeAnyOf: ["a:hlinkMouseOver", "a:rtl", "a:extLst"])
-        part.markDirty()
+        ]), on: rPr, in: part, beforeAnyOf: ["a:hlinkMouseOver", "a:rtl", "a:extLst"])
     }
 
     /// Link this run to a built-in slide show navigation action (next/previous/first/last/endShow).
     public func setActionLink(_ action: SlideAction) {
-        rPr.removeChildren(named: "a:hlinkClick")
-        rPr.insertChild(XML.Element("a:hlinkClick", attributes: [
+        ClickLink.set(XML.Element("a:hlinkClick", attributes: [
             ("r:id", ""), ("action", action.rawValue),
-        ]), beforeAnyOf: ["a:hlinkMouseOver", "a:rtl", "a:extLst"])
-        part.markDirty()
+        ]), on: rPr, in: part, beforeAnyOf: ["a:hlinkMouseOver", "a:rtl", "a:extLst"])
     }
 }
