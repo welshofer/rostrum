@@ -14,6 +14,9 @@ struct ContentView: View {
     @State private var labModel = LibraryLabModel()
     @State private var query = ""
     @State private var preferredColumns: NavigationSplitViewVisibility = .all
+    /// Which column a phone shows, where there is only room for one.
+    @State private var compactColumn: NavigationSplitViewColumn = .detail
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var windowWidth: CGFloat = 1200
 
     /// How many deck columns to draw, decided by the **window** rather than by
@@ -60,13 +63,19 @@ struct ContentView: View {
         // One shell on every platform: a sidebar beside the work on a Mac and
         // an iPad, the same views pushed on a phone. NavigationSplitView is
         // what makes that one description rather than three.
-        NavigationSplitView(columnVisibility: shellColumns) {
-            LibrarySidebar(section: $section) { openSettings() }
+        NavigationSplitView(columnVisibility: shellColumns, preferredCompactColumn: $compactColumn) {
+            LibrarySidebar(section: $section, showsSelection: horizontalSizeClass != .compact,
+                           onChoose: { compactColumn = .detail }) { openSettings() }
                 .navigationSplitViewColumnWidth(min: 240, ideal: 270, max: 320)
         } detail: {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        // A phone ignores column visibility, so New Deck and Inspect Deck in the
+        // sidebar would start their work on a screen nobody can see.
+        .onChange(of: app.phase) { _, phase in
+            if phase != .home { compactColumn = .detail }
+        }
         // The window's own width, which — unlike the detail column's — does not
         // change when the sidebar comes and goes. Read from a background so it
         // observes the layout without taking part in it.
@@ -156,6 +165,11 @@ struct ContentView: View {
             return false
         }
         .toolbar { toolbar }
+        #if os(iOS)
+        // On a phone the system adds its own way back to the sidebar, next to
+        // the Library button and leaving the task open behind it.
+        .navigationBarBackButtonHidden(app.phase != .home)
+        #endif
     }
 
     // MARK: - Motion

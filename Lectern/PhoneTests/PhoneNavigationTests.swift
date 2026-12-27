@@ -1,0 +1,45 @@
+import XCTest
+
+/// Taps through the app on a phone, which shows one column at a time. A button
+/// there can do its work on a screen nobody can see, and the Mac tests cannot
+/// tell. Nothing here needs an API key or an empty library.
+@MainActor final class PhoneNavigationTests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        app.launch()
+    }
+
+    func testTheSidebarOpensEveryScreenItNames() {
+        assertVisible(app.staticTexts["Recent Decks"])
+
+        openSidebar()
+        app.buttons["New Deck"].firstMatch.tap()
+        assertVisible(app.staticTexts["PROMPT"])
+        // One way back, to the library, rather than a second one that leaves
+        // the task open behind the sidebar.
+        XCTAssertEqual(app.navigationBars.buttons.count, 1)
+        app.navigationBars.buttons.firstMatch.tap()
+        assertVisible(app.staticTexts["Recent Decks"])
+
+        // Including the section that is already showing.
+        openSidebar()
+        app.staticTexts["Recent"].firstMatch.tap()
+        assertVisible(app.staticTexts["Recent Decks"])
+
+        openSidebar()
+        app.staticTexts["Library Lab"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["New Deck"].firstMatch.waitForNonExistence(timeout: 10))
+    }
+
+    private func openSidebar() {
+        app.navigationBars.buttons.firstMatch.tap()
+        assertVisible(app.buttons["New Deck"].firstMatch)
+    }
+
+    private func assertVisible(_ element: XCUIElement, line: UInt = #line) {
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 30), .completed, "\(element) is not on screen", line: line)
+    }
+}

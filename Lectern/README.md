@@ -381,8 +381,11 @@ iPad, iOS/iPadOS 26+, Liquid Glass system components throughout — the same
 `.glass`/`.glassProminent` styling as the Mac app). One source tree; the
 platform seams live behind `#if os(...)`:
 
-- **Settings** is a sheet behind a toolbar gear (no Settings scene on iOS);
+- **Settings** is a sheet opened from the sidebar (no Settings scene on iOS);
   the macOS quit-guard and window-frame plumbing compile out.
+- **On an iPhone** the sidebar and the work are separate screens. Starting or
+  opening a deck brings its screen to the front, and the back button returns to
+  the library. `scripts/test-phone.sh` taps through this in a simulator.
 - **Result actions**: Quick Look **Preview** and a **Share** sheet replace
   Open/Reveal-in-Finder. Decks are written to `Documents/Decks` and, via
   `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`, appear in the

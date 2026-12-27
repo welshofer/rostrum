@@ -122,7 +122,7 @@ class AppTestPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             shutil.copy(ROOT / 'Lectern/project.yml', root / 'project.yml')
-            for directory in ['App/Resources/Styles', 'AppTests/Fixtures']:
+            for directory in ['App/Resources/Styles', 'AppTests/Fixtures', 'PhoneTests']:
                 (root / directory).mkdir(parents=True)
             subprocess.run(['xcodegen', 'generate', '--quiet'], cwd=root, check=True, capture_output=True)
             project = (root / 'Lectern.xcodeproj/project.pbxproj').read_text()
@@ -138,6 +138,38 @@ class AppTestPreflightTests(unittest.TestCase):
             tests = ET.parse(schemes / 'LecternTests.xcscheme')
             self.assertEqual([r.attrib['BlueprintName'] for r in tests.findall('.//TestableReference/BuildableReference')], ['LecternAppTests'])
             self.assertEqual(tests.find('.//MacroExpansion/BuildableReference').attrib['BuildableName'], 'LecternTestHost.app')
+
+    def test_phone_test_never_starts_over_an_open_app(self):
+        running = '12 0 UIKitApplication:com.lectern.app[8dd0][rb-legacy]'
+        cases = {  # simulator, its processes before and after the build, what runs
+            'closed': ('Booted', '- 0 other', '- 0 other', ['build-for-testing', 'test-without-building'], ''),
+            'shut down': ('Shutdown', 'fail', 'fail', ['build-for-testing', 'test-without-building'], ''),
+            'open': ('Booted', running, running, [], 'no process was stopped'),
+            'opened during the build': ('Booted', '- 0 other', running, ['build-for-testing'], 'no process was stopped'),
+            'unknown': ('Booted', 'fail', 'fail', [], 'Could not check'),
+        }
+        for name, (state, before, after, actions, message) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / 'scripts').mkdir()
+                shutil.copy(ROOT / 'Lectern/scripts/test-phone.sh', root / 'scripts/test-phone.sh')
+                (root / 'scripts/generate-project.sh').write_text('exit 0\n')
+                (root / 'before').write_text(before)
+                (root / 'after').write_text(after)
+                (root / 'bin').mkdir()
+                probe = ('case "$*" in\n  "simctl list devices") echo "iPhone (DEVICE) (%s)" ;;\n'
+                         '  *) jobs="$(cat before)"; [ -f actions ] && jobs="$(cat after)"\n'
+                         '     [ "$jobs" = fail ] && exit 1; echo "$jobs" ;;\nesac' % state)
+                for tool, body in [('xcrun', probe), ('xcodebuild', 'echo "$1" >> actions')]:
+                    path = root / 'bin' / tool
+                    path.write_text('#!/bin/bash\n' + body + '\n')
+                    path.chmod(0o755)
+                env = dict(os.environ, PATH=str(root / 'bin') + os.pathsep + os.environ['PATH'])
+                result = subprocess.run(['/bin/bash', str(root / 'scripts/test-phone.sh'), 'DEVICE'], env=env, capture_output=True, text=True)
+                ran = (root / 'actions').read_text().split() if (root / 'actions').exists() else []
+                self.assertEqual(ran, actions, result.stderr)
+                self.assertEqual(result.returncode == 0, message == '', result.stderr)
+                self.assertIn(message, result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

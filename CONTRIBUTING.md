@@ -109,6 +109,12 @@ both honor the same optional, gitignored signing configuration so saved
 Keychain items remain readable across builds. Simulator builds use
 `Lectern/scripts/build-ios.sh` and its ad-hoc entitlement shim.
 
+`Lectern/scripts/test-phone.sh` taps through the iPhone app in a simulator. A phone
+shows one column at a time, so a button that works on a Mac can do its work on a
+screen nobody sees. Run it after changing navigation, the sidebar or sheets; it
+takes about a minute and is not part of the full gate. It refuses to run while
+Lectern is open in the chosen simulator.
+
 Hosted tests run in the distinct `LecternTestHost` app through `LecternTests`.
 `Lectern/scripts/test-app.sh --build-only` compiles that host and its tests without
 launching them; the macOS `builds` job in CI uses this to catch native test compile
