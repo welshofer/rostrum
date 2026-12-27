@@ -257,15 +257,14 @@ struct DeckGridView: View {
               count: max(1, columnCount))
     }
 
+    private var isSearching: Bool { !query.allSatisfy(\.isWhitespace) }
+
+    /// Recent is a short list to look at, not a place to search within: a query
+    /// typed there still finds every deck, instead of claiming an older one
+    /// does not exist.
     private var decks: [DeckFile] {
-        let base = section == .recent ? Array(app.library.prefix(12)) : app.library
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return base }
-        let needles = trimmed.lowercased().split(separator: " ").map(String.init)
-        return base.filter { deck in
-            let name = deck.name.lowercased()
-            return needles.allSatisfy { name.contains($0) }
-        }
+        if !isSearching, section == .recent { return Array(app.library.prefix(12)) }
+        return DeckSearch.matching(query, in: app.library)
     }
 
     var body: some View {
@@ -369,7 +368,7 @@ struct DeckGridView: View {
 
     private func header(hint: Bool) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(section.heading)
+            Text(isSearching ? "Search Results" : section.heading)
                 .font(.system(.largeTitle, design: .default, weight: .bold))
                 .lineLimit(1).minimumScaleFactor(0.6)
             Spacer(minLength: 16)
@@ -386,7 +385,7 @@ struct DeckGridView: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if !query.isEmpty {
+        if isSearching {
             ContentUnavailableView.search(text: query)
                 .frame(maxWidth: .infinity, minHeight: 320)
         } else if app.isTestSession || app.keyStorageUnavailable {
