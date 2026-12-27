@@ -112,6 +112,28 @@ import Testing
         _ = try ZipReader(data: wb.blob)
     }
 
+    /// The horizontal axis of an XY chart is a value axis, and it dropped the
+    /// title the category charts keep.
+    @Test func horizontalAxisTitleReachesXYCharts() throws {
+        let deck = try Presentation()
+        let slide = try deck.slides[0]
+        let frame = Rect(x: .inches(1), y: .inches(1), width: .inches(6), height: .inches(4))
+        let options = ChartOptions(valueAxis: AxisOptions(title: "Distance"), categoryAxisTitle: "Elapsed")
+        try slide.shapes.addScatterChart(XYChartData(points: [(1, 2), (2, 3)]), frame: frame, options: options)
+        try slide.shapes.addBubbleChart(BubbleChartData(points: [.init(x: 1, y: 2, size: 3), .init(x: 2, y: 3, size: 4)]), frame: frame, options: options)
+        let reopened = try Presentation(data: deck.serializedData())
+        for chart in try reopened.slides[0].charts {
+            let axes = try #require(try chart.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea"))
+                .children(named: "c:valAx")
+            let titles = axes.map { ($0.firstChild(named: "c:axPos")?[attribute: "val"],
+                                     $0.firstChild(named: "c:title")?.firstChild(named: "c:tx")?.textContent) }
+            #expect(titles.map(\.0) == ["b", "l"] && titles.map(\.1) == ["Elapsed", "Distance"])
+        }
+        #expect(try reopened.slides[0].charts.count == 2)
+        #expect(try reopened.renderSVG(slideAt: 0).contains("Elapsed"))
+        #expect(try reopened.validate().isEmpty)
+    }
+
     @Test func scatterBeyondTwelveSeriesUsesValidColumns() throws {
         // Scatter packs two columns per series, so the 13th series crosses
         // column Z. A single-letter column would emit invalid refs like "$[$2";

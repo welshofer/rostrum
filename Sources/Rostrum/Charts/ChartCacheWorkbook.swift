@@ -161,20 +161,28 @@ final class CacheRepairWorkbook {
             }
             return raw
         }
+        // An escape can stand for a control character, which the cache is unable
+        // to hold: XML has no way to write one, and it would silently vanish.
+        func decoded(_ text: String) throws -> String {
+            guard text.unicodeScalars.allSatisfy({ XML.isXMLChar($0.value) }) else {
+                throw Problem.unsupportedCell("\(label): text contains a control character")
+            }
+            return text
+        }
         switch type {
         case "s":
             guard isCount == 0, let index = raw.flatMap(Int.init), strings.indices.contains(index) else {
                 throw Problem.unsupportedCell("\(label): invalid shared string index")
             }
-            return strings[index]
+            return try decoded(strings[index])
         case "inlineStr":
             guard raw == nil, fCount == 0, let text = isNode else {
                 throw Problem.unsupportedCell("\(label): invalid inline string")
             }
-            return try Self.text(text)
+            return try decoded(Self.text(text))
         case "str":
             guard isCount == 0, let raw else { throw Problem.unsupportedCell("\(label): missing string value") }
-            return raw
+            return try decoded(SpreadsheetText.unescape(raw))
         case "b":
             guard isCount == 0, raw == "0" || raw == "1" else { throw Problem.unsupportedCell("\(label): invalid boolean") }
             return raw == "1" ? "TRUE" : "FALSE"
@@ -198,23 +206,23 @@ final class CacheRepairWorkbook {
               node.children("t").isEmpty || node.children("r").isEmpty else {
             throw Problem.unsupportedCell("ambiguous string representation")
         }
-        var result = ""
+        var runs: [String] = []
         for child in node.children {
             guard child.uri == Node.sheet else { throw Problem.unsupportedCell("foreign string namespace") }
             switch child.local {
             case "t":
                 guard child.element.childElements.isEmpty else { throw Problem.unsupportedCell("invalid string text") }
-                result += child.element.textContent
+                runs.append(child.element.textContent)
             case "r":
                 guard child.children.allSatisfy({ $0.uri == Node.sheet && ["rPr", "t"].contains($0.local) }),
                       child.children("t").count == 1, child.children("t")[0].element.childElements.isEmpty else {
                     throw Problem.unsupportedCell("invalid rich string run")
                 }
-                result += child.children("t")[0].element.textContent
+                runs.append(child.children("t")[0].element.textContent)
             case "rPh", "phoneticPr": break // not displayed cell text
             default: throw Problem.unsupportedCell("unsupported string content")
             }
         }
-        return result
+        return SpreadsheetText.unescape(runs)
     }
 }

@@ -37,9 +37,12 @@ extension ShapeCollection {
     ) throws -> Shape {
         try data.requireFiniteValues()
         try options.requireFiniteAxes()
+        // The workbook first: it throws for data no chart can hold, such as no
+        // series at all, which the chart XML below takes for granted.
+        let workbook = try ChartWorkbook.make(data: data)
         return try embedChart(
             chart: ChartXML.chartSpace(kind: kind, data: data, colors: colors, options: options),
-            workbook: try ChartWorkbook.make(data: data), frame: frame)
+            workbook: workbook, frame: frame)
     }
 
     /// Add a combo chart: several plot groups sharing one category axis, with
@@ -60,11 +63,13 @@ extension ShapeCollection {
         _ data: ComboChartData, frame: Rect, options: ChartOptions = ChartOptions()
     ) throws -> Shape {
         if let problem = data.authoringProblem() { throw problem }
+        try data.requireCompleteGroups()
         try data.flattened.requireFiniteValues()
         try options.requireFiniteAxes()
+        let workbook = try ChartWorkbook.make(data: data.flattened)
         return try embedChart(
             chart: ChartXML.comboChartSpace(data: data, options: options),
-            workbook: try ChartWorkbook.make(data: data.flattened), frame: frame)
+            workbook: workbook, frame: frame)
     }
 
     /// Add an XY scatter chart.
@@ -75,9 +80,10 @@ extension ShapeCollection {
     ) throws -> Shape {
         try data.requireFiniteValues()
         try options.requireFiniteAxes()
+        let workbook = try ChartWorkbook.makeXY(data: data)
         return try embedChart(
             chart: ChartXML.scatterChartSpace(data: data, colors: colors, options: options),
-            workbook: try ChartWorkbook.makeXY(data: data), frame: frame)
+            workbook: workbook, frame: frame)
     }
 
     /// Add an XY chart whose third dimension controls bubble area or width
@@ -89,9 +95,10 @@ extension ShapeCollection {
     ) throws -> Shape {
         try data.requireFiniteValues()
         try options.requireFiniteAxes()
+        let workbook = try ChartWorkbook.makeBubble(data: data)
         return try embedChart(
             chart: ChartXML.bubbleChartSpace(data: data, colors: colors, options: options),
-            workbook: try ChartWorkbook.makeBubble(data: data), frame: frame)
+            workbook: workbook, frame: frame)
     }
 
     /// Shared plumbing: register the chart part + embedded workbook and drop a

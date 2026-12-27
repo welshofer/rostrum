@@ -186,7 +186,7 @@ enum ChartXML {
         plotArea.appendElement(scatter)
         // Scatter's category axis is itself a value axis (axPos b).
         plotArea.appendElement(valAx(id: xValAxID, crossing: yValAxID, axPos: "b",
-                                     options: AxisOptions(), gridlines: false))
+                                     options: AxisOptions(title: options.categoryAxisTitle), gridlines: false))
         plotArea.appendElement(valAx(id: yValAxID, crossing: xValAxID, axPos: "l",
                                      options: options.valueAxis))
         chart.appendElement(plotArea)
@@ -225,7 +225,7 @@ enum ChartXML {
         bubble.appendElement(V("c:axId", yValAxID))
         plotArea.appendElement(bubble)
         plotArea.appendElement(valAx(id: xValAxID, crossing: yValAxID, axPos: "b",
-                                     options: AxisOptions(), gridlines: false))
+                                     options: AxisOptions(title: options.categoryAxisTitle), gridlines: false))
         plotArea.appendElement(valAx(id: yValAxID, crossing: xValAxID, axPos: "l",
                                      options: options.valueAxis))
         chart.appendElement(plotArea)

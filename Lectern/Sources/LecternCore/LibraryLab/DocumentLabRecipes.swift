@@ -380,6 +380,12 @@ enum DocumentLabRecipes {
                                         "The saved value axis spans 0–100%, with 25% ticks and the title Share."))
                 }
             }
+            let titles = try [kinds.count, kinds.count + 1].map { index in
+                try firstChart(reopened.slides[index]).part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?
+                    .children(named: "c:valAx").map { $0.firstChild(named: "c:title")?.firstChild(named: "c:tx")?.textContent ?? "" }
+            }
+            checks.append(.init("Scatter and bubble axis titles", titles == [["Samples", "Units"], ["Samples", "Units"]],
+                "The horizontal title reaches charts whose two axes both hold values."))
             let scatter = try firstChart(reopened.slides[kinds.count])
             let scatterPlot = try scatter.part.dom().firstChild(named: "c:chart")?.firstChild(named: "c:plotArea")?.firstChild(named: "c:scatterChart")
             let trendType = scatterPlot?.firstChild(named: "c:ser")?.firstChild(named: "c:trendline")?.firstChild(named: "c:trendlineType")

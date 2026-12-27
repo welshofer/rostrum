@@ -142,7 +142,7 @@ enum ChartWorkbook {
             ("uniqueCount", String(strings.count)),
         ])
         for value in strings {
-            let cleaned = String(value.unicodeScalars.filter { XML.isXMLChar($0.value) })
+            let cleaned = SpreadsheetText.escape(String(value.unicodeScalars.filter { XML.isXMLChar($0.value) }))
             let needsPreserve = cleaned.first?.isWhitespace == true || cleaned.last?.isWhitespace == true
             let t = XML.Element("t", attributes: needsPreserve ? [("xml:space", "preserve")] : [],
                                 children: cleaned.isEmpty ? [] : [.text(cleaned)])
@@ -224,4 +224,55 @@ enum ChartWorkbook {
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector size="1" baseType="lpstr"><vt:lpstr>Sheet1</vt:lpstr></vt:vector></TitlesOfParts><Company></Company><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>12.0000</AppVersion></Properties>
         """
+}
+
+/// Excel spells a character XML cannot carry as `_xHHHH_` inside a cell's text
+/// (`ST_Xstring`). A label that happens to look like that has to spell out its
+/// own underscore, or Edit Data shows "A" where the slide shows "_x0041_".
+enum SpreadsheetText {
+    static func escape(_ text: String) -> String {
+        let source = Array(text.utf16)
+        var units: [UInt16] = []
+        for index in source.indices {
+            units.append(source[index])
+            if code(in: source, at: index) != nil { units += "x005F_".utf16 }
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    static func unescape(_ text: String) -> String { unescape([text]) }
+
+    /// The text of a cell whose words are split into differently formatted
+    /// runs. An escape never spans two of them, but the two halves of one
+    /// character can, so they are joined before they become a `String`.
+    static func unescape(_ runs: [String]) -> String {
+        guard runs.contains(where: { $0.utf8.contains(0x5F) }) else { return runs.joined() }
+        var units: [UInt16] = []
+        for run in runs {
+            let source = Array(run.utf16)
+            var index = 0
+            while index < source.count {
+                if let unit = code(in: source, at: index) {
+                    units.append(unit)
+                    index += 7
+                } else {
+                    units.append(source[index])
+                    index += 1
+                }
+            }
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    /// The UTF-16 unit that `_xHHHH_` at `index` stands for, if one is there.
+    private static func code(in units: [UInt16], at index: Int) -> UInt16? {
+        guard index + 6 < units.count, units[index] == 0x5F, units[index + 1] == 0x78,
+              units[index + 6] == 0x5F else { return nil }
+        var value: UInt16 = 0
+        for unit in units[(index + 2)..<(index + 6)] {
+            guard let byte = UInt8(exactly: unit), let digit = Character(UnicodeScalar(byte)).hexDigitValue else { return nil }
+            value = value << 4 | UInt16(digit)
+        }
+        return value
+    }
 }

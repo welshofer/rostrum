@@ -187,6 +187,8 @@ public struct ChartOptions: Sendable {
     public var legend: LegendPosition?
     public var dataLabels: DataLabelOptions?
     public var valueAxis: AxisOptions
+    /// Titles the category axis, or the horizontal axis of a scatter or bubble
+    /// chart. Pie and doughnut charts have no axes and ignore it.
     public var categoryAxisTitle: String?
     /// The right-hand value axis of a combo chart. Ignored by every other
     /// chart kind, and by a combo with no `.secondary` group.
