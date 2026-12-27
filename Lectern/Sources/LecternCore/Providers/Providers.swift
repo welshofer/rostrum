@@ -23,6 +23,17 @@ public struct Usage: Sendable, Equatable, Codable {
     public init(inputTokens: Int = 0, outputTokens: Int = 0) {
         self.inputTokens = inputTokens; self.outputTokens = outputTokens
     }
+
+    /// Saturates: these numbers come from a server, and a wrong one must not
+    /// crash a run that has already produced a deck.
+    public static func + (a: Usage, b: Usage) -> Usage {
+        func sum(_ x: Int, _ y: Int) -> Int {
+            let (value, overflow) = max(0, x).addingReportingOverflow(max(0, y))
+            return overflow ? .max : value
+        }
+        return Usage(inputTokens: sum(a.inputTokens, b.inputTokens),
+                     outputTokens: sum(a.outputTokens, b.outputTokens))
+    }
 }
 
 /// Everything a provider needs to produce a deck (§7.1). The model never sees
@@ -63,6 +74,14 @@ public struct RawDraft: Sendable {
     public var json: String
     public var usage: Usage
     public init(json: String, usage: Usage) { self.json = json; self.usage = usage }
+}
+
+/// A reply that could not be used but was billed all the same. It carries the
+/// tokens, so a caller that carries on without the reply can still count them.
+public struct UnusableReply: Error {
+    public let usage: Usage
+    public let reason: any Error
+    public init(usage: Usage, reason: any Error) { self.usage = usage; self.reason = reason }
 }
 
 /// Passed to `draft` on the one repair attempt (§8.7).

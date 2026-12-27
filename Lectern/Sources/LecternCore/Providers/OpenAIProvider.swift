@@ -77,9 +77,14 @@ public struct OpenAIProvider: LLMProvider {
             apiKey: key)
         // A truncated revision is thrown away rather than adopted: the caller
         // treats a failed QA pass as "keep the draft", which is the right
-        // outcome for half an edit.
-        try Self.rejectIfTruncated(data, request: request)
-        return RawDraft(json: try extractDeckJSON(from: data), usage: usage)
+        // outcome for half an edit. It was still billed, often for more tokens
+        // than a good one.
+        do {
+            try Self.rejectIfTruncated(data, request: request)
+            return RawDraft(json: try extractDeckJSON(from: data), usage: usage)
+        } catch {
+            throw UnusableReply(usage: usage, reason: error)
+        }
     }
 
     private func payload(system: String, user: String,

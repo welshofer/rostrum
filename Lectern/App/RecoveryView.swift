@@ -133,8 +133,10 @@ struct RecoveryView: View {
         task = Task {
             defer { busy = false }
             do {
+                // A folder of its own, or the second preview would be numbered
+                // and the saved copy would inherit that number.
                 let result = try await DeckRenderer().retrySlide(snapshotURL: snapshotURL, sourceURL: source,
-                    slideID: id, variant: choice, into: scratch)
+                    slideID: id, variant: choice, into: scratch.appendingPathComponent(UUID().uuidString))
                 try Task.checkCancellation()
                 candidate = result
             } catch is CancellationError { }
@@ -150,30 +152,21 @@ struct RecoveryView: View {
         let directory = app.effectiveLibraryDirectory
         let source = candidate.url
         let stem = source.deletingPathExtension().lastPathComponent
-        let destination = directory.appendingPathComponent(stem + "-" + UUID().uuidString.prefix(8) + ".pptx")
         task = Task {
             defer { busy = false }
             do {
                 try Task.checkCancellation()
-                let worker = Task.detached(priority: .userInitiated) { () throws -> Void in
-                    try Task.checkCancellation()
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try Task.checkCancellation()
-                    try FileManager.default.copyItem(at: source, to: destination)
-                }
-                try await withTaskCancellationHandler {
-                    try await worker.value
-                } onCancel: {
-                    worker.cancel()
-                }
-                if Task.isCancelled {
-                    Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: destination) }
-                    return
-                }
-                let saved = DeckResult.savedCopy(of: candidate, at: destination)
+                // Copies and looks for a free name off the main thread.
+                let copy = try await Task.detached(priority: .userInitiated) {
+                    try DeckStorage.prepareDeckCopy(from: source, title: stem, into: directory)
+                }.value
+                // Nothing is listed until the commit, so a cancelled save only
+                // leaves a hidden file to remove.
+                defer { copy.discard() }
+                try Task.checkCancellation()
+                let saved = DeckResult.savedCopy(of: candidate, at: try copy.commit())
                 app.acceptRecoveredDeck(saved); dismiss()
             } catch is CancellationError {
-                Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: destination) }
             } catch {
                 problem = AppState.describe(error)
             }

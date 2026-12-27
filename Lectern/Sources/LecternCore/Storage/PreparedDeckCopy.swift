@@ -11,18 +11,84 @@ public extension DeckStorage {
     /// Discard abandoned work; neither operation changes the source document.
     struct PreparedDeckCopy: Sendable {
         private let staged: URL
-        public let destination: URL
+        private let directory: URL
+        private let name: String
+        /// The first number that was free while copying, so that a folder with
+        /// many earlier copies is searched there and not in `commit()`.
+        private let firstNumber: Int
 
-        fileprivate init(staged: URL, destination: URL) {
-            self.staged = staged; self.destination = destination
+        fileprivate init(staged: URL, directory: URL, name: String) {
+            self.staged = staged; self.directory = directory; self.name = name
+            firstNumber = Self.freeNumber(for: name, in: directory, from: 1)
         }
 
-        /// FileManager's move refuses an existing destination. Prior decks are
-        /// never replaced, even if another writer wins an unlikely UUID collision.
+        private static func fileName(_ name: String, _ number: Int) -> String {
+            (number == 1 ? name : "\(name) \(number)") + ".pptx"
+        }
+
+        /// Lists the folder once, however many copies it already holds. Ignores
+        /// case, as most Mac volumes do.
+        private static func freeNumber(for name: String, in directory: URL, from start: Int) -> Int {
+            let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            let taken = Set(entries.map { $0.lowercased() })
+            var number = start
+            while taken.contains(fileName(name, number).lowercased()) { number += 1 }
+            return number
+        }
+
+        /// List the deck under the first free name: `Title`, then `Title 2`.
+        ///
+        /// The name is settled here rather than while copying, because another
+        /// save can finish in between.
         @discardableResult
         public func commit() throws -> URL {
-            try FileManager.default.moveItem(at: staged, to: destination)
-            return destination
+            var number = firstNumber
+            while true {
+                let destination = directory.appendingPathComponent(Self.fileName(name, number))
+                if try Self.publish(staged, as: destination) { return destination }
+                number = Self.freeNumber(for: name, in: directory, from: number + 1)
+            }
+        }
+
+        private static let fallback = NSLock()
+
+        /// Give the finished file its name in one step that fails when the name
+        /// is taken. FileManager looks first and renames second, so a deck saved
+        /// in between would be silently replaced.
+        ///
+        /// - Returns: false when something with that name already exists.
+        private static func publish(_ staged: URL, as destination: URL) throws -> Bool {
+            func attempt(_ operation: (UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32) -> Int32 {
+                staged.withUnsafeFileSystemRepresentation { from in
+                    destination.withUnsafeFileSystemRepresentation { to in
+                        guard let from, let to else { return EINVAL }
+                        return operation(from, to) == 0 ? 0 : errno
+                    }
+                }
+            }
+            var code = ENOTSUP
+            #if canImport(Darwin)
+            code = attempt { renamex_np($0, $1, UInt32(RENAME_EXCL)) }
+            #endif
+            if code == ENOTSUP {
+                // The rest takes more than one step, so one save at a time.
+                fallback.lock(); defer { fallback.unlock() }
+                // A new hard link never replaces anything either.
+                code = attempt { link($0, $1) }
+                if code == 0 {
+                    // If this fails, what is left is hidden and pruned later.
+                    try? FileManager.default.removeItem(at: staged)
+                } else if [ENOTSUP, EOPNOTSUPP, EPERM, ENOSYS].contains(code) {
+                    // exFAT drives have neither.
+                    do { try FileManager.default.moveItem(at: staged, to: destination); code = 0 }
+                    catch CocoaError.fileWriteFileExists { code = EEXIST }
+                }
+            }
+            if code == 0 || code == EEXIST { return code == 0 }
+            throw CocoaError(code == EACCES ? .fileWriteNoPermission : .fileWriteUnknown, userInfo: [
+                NSFilePathErrorKey: destination.path,
+                NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO),
+            ])
         }
 
         public func discard() { try? FileManager.default.removeItem(at: staged) }
@@ -62,8 +128,7 @@ public extension DeckStorage {
 
     /// Copy original bytes to a hidden temporary file in the destination volume.
     /// A completed file becomes visible through a final non-overwriting rename.
-    static func prepareDeckCopy(from source: URL, title: String, into directory: URL,
-                                now: Date = Date(), identifier: UUID = UUID()) throws -> PreparedDeckCopy {
+    static func prepareDeckCopy(from source: URL, title: String, into directory: URL) throws -> PreparedDeckCopy {
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         let sanitized = DeckLibrary.sanitizedName(title)
@@ -73,12 +138,10 @@ public extension DeckStorage {
             label.append(character)
         }
         if label.isEmpty { label = "Library Demo" }
-        let suffix = timestamp(now) + "-" + identifier.uuidString
-        let destination = directory.appendingPathComponent(label + "-" + suffix).appendingPathExtension("pptx")
         let staged = directory.appendingPathComponent(".library-demo-" + UUID().uuidString + ".pending")
         do {
             try manager.copyItem(at: source, to: staged)
-            return PreparedDeckCopy(staged: staged, destination: destination)
+            return PreparedDeckCopy(staged: staged, directory: directory, name: label)
         } catch {
             try? manager.removeItem(at: staged)
             throw error
