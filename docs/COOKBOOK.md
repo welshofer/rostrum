@@ -2,8 +2,8 @@
 
 Task-oriented recipes for the pure-Swift, zero-dependency libraries. Fragments
 assume the surrounding document and geometry exist; see [Getting started](GETTING-STARTED.md)
-for complete setup. Current `main` includes post-1.0 layout APIs. Saved-file checks
-and native PowerPoint acceptance remain separate from successfully running a recipe.
+for complete setup. Saved-file checks and native PowerPoint acceptance remain
+separate from successfully running a recipe.
 
 ## A minimal deck
 

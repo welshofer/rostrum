@@ -6,6 +6,9 @@ An untouched part retains its original bytes; supported edits change the relevan
 parts. Unknown XML does not imply preview support or permission to edit an
 otherwise unsupported object.
 
+The slide-reference checks, numbered reads, section snapshots and SVG slide links
+described next are on `main` and newer than the 1.2.0 release.
+
 A slide reference must resolve through an internal slide relationship to a
 slide part. Indexed reads throw for an invalid target; iteration skips it,
 and the outline reports its original slide number. Removing or duplicating
@@ -14,8 +17,7 @@ Single-slide removal also refuses a repeated slide-list reference, a duplicate
 relationship ID or a second internal relationship from the presentation to the
 same part. This check does not rewrite hyperlinks in other slides.
 
-For a numbered read on `main` (after 1.0), use
-`deck.slides.indexedSnapshot().enumerated()`. Each
+For a numbered read, use `deck.slides.indexedSnapshot().enumerated()`. Each
 entry is a `Result<Slide, Error>`, including failed references. The snapshot
 captures target order once and resolves the parts on access. It is not a copy
 of slide contents. `indexedSnapshot(from: 10, limit: 5)` starts at slide 11;
@@ -23,12 +25,12 @@ add the starting index to each offset when reporting original positions.
 Lectern uses these slots for inspection details and Markdown export.
 
 For a read-only outline of the native sections, `deck.sections.membershipSnapshot()`
-on `main` returns `SectionSnapshot` values in document order. Each captures the
+returns `SectionSnapshot` values in document order. Each captures the
 section ID, name and zero-based slide positions. Unmatched member IDs are skipped
 without closing gaps in slide numbering. This is not validation of the referenced
 slide parts. Use live `Section` handles to edit; take another snapshot afterward.
 
-`deck.forEachSlidePreview(pixelWidth:_:)` (also after 1.0) shares slide order
+`deck.forEachSlidePreview(pixelWidth:_:)` shares slide order
 and hyperlink lookup for a synchronous pass. Its visitor receives a zero-based
 index, an optional slide and a throwing `render()` closure. The slide is nil
 when the slot cannot resolve. Catch errors from `render()` inside the visitor
@@ -42,9 +44,8 @@ order once for these links, including package URI aliases. A missing target
 leaves the shape visible without a jump.
 
 The imported-artwork and explicit preview-fallback APIs shipped in 1.0.0. The
-font embedding/import hardening and unified Lectern preview workflow described
-below are later changes on `main`; see the [changelog](../CHANGELOG.md#unreleased)
-and [dependency selection](GETTING-STARTED.md#install-with-swift-package-manager).
+font embedding/import hardening described below shipped in 1.1. See
+[dependency selection](GETTING-STARTED.md#install-with-swift-package-manager).
 
 ## Register fonts before rendering
 
@@ -86,7 +87,7 @@ serialized typeface names or register an alias under a missing source family.
 
 ### Reuse a validated font snapshot
 
-On `main`, `PreparedFont` binds parsed metrics to the exact source bytes and
+`PreparedFont` binds parsed metrics to the exact source bytes and
 collection index. Use it when validating a face before registration or sharing
 the same face across independent registries:
 
@@ -117,8 +118,8 @@ the same slide, layout, master and theme font declarations as Inspect. Generatio
 font aliases and measurement state are kept separate from this preview registry.
 No preview operation saves or changes the caller's requested font families.
 
-Preview and accessibility labels use the first nonempty `title` or `ctrTitle`
-placeholder, matching the outline. A body or object at index zero is not a
+On `main`, newer than 1.2.0, preview and accessibility labels use the first
+nonempty `title` or `ctrTitle` placeholder, matching the outline. A body or object at index zero is not a
 title. Slides without a title keep their original number and any failure label.
 The index-based `Slide.title` editing accessor is unchanged.
 
@@ -163,9 +164,9 @@ copying only the slide's relationships would lose them. All embedded families
 travel with a nonempty import, including fonts used through inherited themes,
 notes, or unmodeled content.
 
-Range imports resolve only the requested slide positions before committing the
-copy. A refused import leaves even a zero-slide template's missing `p:sldIdLst`
-absent. The first successful import creates that list in presentation order.
+The next two paragraphs describe `main`, newer than 1.2.0. Range imports resolve
+only the requested slide positions before committing the copy. A refused import
+leaves even a zero-slide template's missing `p:sldIdLst` absent. The first successful import creates that list in presentation order.
 
 Slide edits and `Presentation.fromTemplate(data:)` require an unambiguous
 `p:sldIdLst` if a slide list exists. They refuse an alternate prefix or default
@@ -195,8 +196,8 @@ Reports distinguish damaged inheritance links from omissions, approximations and
 missing resources. `strictRendering: true` throws `StrictRenderingError` when
 known issues are present, including missing fonts even with a preview fallback.
 An empty report is not certification of complete PowerPoint equivalence.
-Background diagnostics follow the same slide, layout and master lookup as
-painting. If a solid color cannot be resolved and a theme fill is inherited,
+On `main`, background diagnostics follow the same slide, layout and master lookup
+as painting. If a solid color cannot be resolved and a theme fill is inherited,
 the report identifies the original theme entry, not the slide that uses it.
 
 For a command-line preview with exact registered fonts:
@@ -219,7 +220,7 @@ or other source structures. Text fitting is a separate, explicit editing operati
 | Imported text | Inherits body/list styles; applies all-caps before measuring; anchors exact-spacing blocks without a trailing line gap | Small capitals and broader text-layout features remain diagnosed |
 | Lists | Empty paragraphs keep spacing without markers or numbering increments; font/size choices inherit together | Automatic numbers use paragraph text faces; character bullets use their own face |
 | Missing-font runs | Viewer advances prevent estimated mixed-run overlap; explicit measured fallback stabilizes wrapping | Unavailable native fonts still prevent identical typography |
-| Hidden content | Hidden shapes and groups stay out of the preview. A slide or layout with `showMasterSp="0"` or `showMasterSp="false"` hides master decorations. | Layout and slide artwork remain visible; no source content is removed |
+| Hidden content | Hidden shapes and groups stay out of the preview. A slide or layout with `showMasterSp="0"` (or, on `main`, `"false"`) hides master decorations. | Layout and slide artwork remain visible; no source content is removed |
 
 See the [format matrix](FORMAT_SUPPORT.md) and [conformance record](CONFORMANCE.md)
 for broader feature support and remaining failures.

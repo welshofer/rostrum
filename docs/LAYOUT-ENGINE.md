@@ -57,9 +57,10 @@ not establish that PowerPoint would select the same autofit.
 | Measure an existing native table | `TableLayoutEngine.plan` | Read-only cell diagnostics, widths and row heights; apply only an accepted plan |
 | Compose a new multi-page table | `TemplateTableContent`, `planTablePages`, `composeTablePages` | Measured native cells, fixed widths, repeated headers/captions and source row ranges |
 
-The table planners and the subsequent fitting improvements are post-1.0 changes
-on `main`. See [dependency selection](GETTING-STARTED.md#install-with-swift-package-manager)
-before copying an example into a project pinned to 1.0.0.
+The table planners arrived in 1.1, and repeated multi-row headers, rotated cells
+and panel layouts in 1.2. See
+[dependency selection](GETTING-STARTED.md#install-with-swift-package-manager)
+before copying an example into a project pinned to an older version.
 
 ### Native table row planning
 

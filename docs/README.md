@@ -1,7 +1,7 @@
 # Documentation
 
-These guides describe the repository's current `main`. **1.0.0** is the released
-API baseline; subsequent changes are listed under [Unreleased](../CHANGELOG.md#unreleased).
+These guides describe the repository's current `main`. **1.2.0** is the latest
+release; later changes are listed under [Unreleased](../CHANGELOG.md#unreleased).
 Use the [dependency instructions](GETTING-STARTED.md#install-with-swift-package-manager)
 to choose a tagged release, a reviewed revision, or the development branch.
 The [1.0 demo archive](../README.md#see-it-in-lectern) is historical release output,

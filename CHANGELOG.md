@@ -9,6 +9,10 @@ the conformance documentation separately describes rendering limitations.
 - Compile Release builds much faster with Swift 6.3, which spent most of the
   build optimizing one schema table. The table is now stored as text and read on
   first use; the public API and saved files are unchanged.
+- Lectern writes alt text on generated charts and SmartArt, naming the chart type,
+  series and values or the diagram's steps, as it already did for pictures.
+- Lectern no longer offers Try Again, which pays for a new generation, when a deck
+  you tried to inspect won't open.
 - Preview independent X and Y error bars on scatter and bubble charts and
   preserve linear trendlines alongside them.
 - Author, read and preview width-scaled bubbles without altering the data.
@@ -271,6 +275,8 @@ the conformance documentation separately describes rendering limitations.
   distributed deterministically across the spanned rows. The Templates Library
   Lab checks saved geometry, content and previews on both canvas ratios.
   Native PowerPoint acceptance remains separate from portable checks. See [vertical merges](docs/TABLE-VERTICAL-SPANS-20261016.md).
+
+## [1.1.0] — 2026-10-16
 
 - Lectern has an opt-in, bounded in-memory font transport experiment for Mac
   previews, plus `compare-preview-loading.py` for alternating Release timings
