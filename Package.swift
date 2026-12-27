@@ -70,10 +70,11 @@ let package = Package(
 
 // ROSTRUM_RELEASE_CHECKS=1 swift test -c release
 //
-// Reruns, optimized, the text and table tests that Debug already passed. The
-// other test files and the executables are left out because optimizing them
-// takes minutes and these tests take seconds. Every test in the listed files
-// runs, so to cover another suite, add its file here.
+// Reruns, optimized, the text and table tests that Debug already passed.
+// RostrumLayoutTests and LecternIRTests run in full. RostrumTests is limited to
+// the files below, and the executables are left out, because optimizing the rest
+// takes minutes and these tests take seconds. Every test in a listed file runs.
+// ReleaseCheckListTests fails if a listed file is moved or renamed.
 if Context.environment["ROSTRUM_RELEASE_CHECKS"] == "1" {
     package.targets.removeAll { $0.type == .executable }
     package.targets.first { $0.name == "RostrumTests" }?.sources = [

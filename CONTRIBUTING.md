@@ -91,10 +91,10 @@ worked example and the Lectern macOS and iOS simulator apps. See
 `verify.sh` gate also runs app-hosted tests, alongside both app builds, the
 package suites and README examples.
 
-The optimized check is `ROSTRUM_RELEASE_CHECKS=1 swift test -c release`. That
-mode compiles only the libraries and the suites listed at the end of
-`Package.swift`, because optimizing every test file takes minutes. Add a suite
-there when optimization could change its result.
+The optimized check is `ROSTRUM_RELEASE_CHECKS=1 swift test -c release`. It runs
+all of RostrumLayoutTests and LecternIRTests, but only the RostrumTests files
+listed at the end of `Package.swift`, because optimizing the rest takes minutes.
+List a new RostrumTests file there when optimization could change its result.
 
 Linux 6.1, macOS and the local gate run `bash scripts/check-fidelity.sh` after
 the root tests: semantic checks, 14 exact image probes and 36 comparisons with
