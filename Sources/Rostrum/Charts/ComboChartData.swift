@@ -117,6 +117,23 @@ extension ComboChartData {
         kind == .barClustered || kind == .barStacked || kind == .barPercentStacked
     }
 
+    /// The initializers trap on incomplete data, but every property can change
+    /// afterwards, and `flattened` would then trap in the middle of a save.
+    func requireCompleteGroups() throws {
+        guard !categories.isEmpty else {
+            throw RostrumError.packageInvalid("combo chart requires at least one category")
+        }
+        for group in groups {
+            guard !group.series.isEmpty else {
+                throw RostrumError.packageInvalid("every combo chart group requires at least one series")
+            }
+            for series in group.series where series.values.count != categories.count {
+                throw RostrumError.packageInvalid(
+                    "series \"\(series.name)\" has \(series.values.count) values for \(categories.count) categories")
+            }
+        }
+    }
+
     /// Everything that must hold before any XML is built. Returns nil when the
     /// combo can be written.
     func authoringProblem() -> ChartAuthoringProblem? {
