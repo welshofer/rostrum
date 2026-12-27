@@ -241,12 +241,14 @@ enum InstalledFonts {
 
     private static func systemFile(for face: FontFaceKey) -> Candidate? {
         #if canImport(CoreText)
-        let base = CTFontCreateWithName(face.family as CFString, 12, nil)
         let mask: CTFontSymbolicTraits = [.traitBold, .traitItalic]
         var traits: CTFontSymbolicTraits = []
         if face.bold { traits.insert(.traitBold) }
         if face.italic { traits.insert(.traitItalic) }
-        guard let font = CTFontCreateCopyWithSymbolicTraits(base, 12, nil, traits, mask),
+        let found = FontLookup.oneAtATime {
+            CTFontCreateCopyWithSymbolicTraits(CTFontCreateWithName(face.family as CFString, 12, nil), 12, nil, traits, mask)
+        }
+        guard let font = found,
               (CTFontCopyFamilyName(font) as String).caseInsensitiveCompare(face.family) == .orderedSame else { return nil }
         guard let url = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL else { return nil }
         return Candidate(url: url, postScriptName: CTFontCopyPostScriptName(font) as String)

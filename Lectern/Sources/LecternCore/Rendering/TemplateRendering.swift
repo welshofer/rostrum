@@ -27,6 +27,15 @@ enum TemplateRendering {
             }
             lock.unlock()
 
+            let font = FontLookup.oneAtATime { Self.lookUp(request) }
+            lock.lock()
+            if entries.count >= 512 { entries.removeAll(keepingCapacity: true) }
+            entries[key] = font
+            lock.unlock()
+            return font
+        }
+
+        private static func lookUp(_ request: TextMeasureRequest) -> CTFont {
             var font = CTFontCreateWithName(request.font as CFString, request.size, nil)
             var traits: CTFontSymbolicTraits = []
             if request.bold { traits.insert(.boldTrait) }
@@ -39,10 +48,6 @@ enum TemplateRendering {
                     if request.italic, let italic = CTFontCreateCopyWithSymbolicTraits(font, request.size, nil, .italicTrait, .italicTrait) { font = italic }
                 }
             }
-            lock.lock()
-            if entries.count >= 512 { entries.removeAll(keepingCapacity: true) }
-            entries[key] = font
-            lock.unlock()
             return font
         }
     }
