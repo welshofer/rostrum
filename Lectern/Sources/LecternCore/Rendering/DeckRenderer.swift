@@ -337,6 +337,7 @@ public actor DeckRenderer {
             var tablePages: [String: Slide] = [:]
             var builtSlides: [String: Slide] = [:]
             var fullBleedInk: [PackURI: Color] = [:]
+            var headlines: [PackURI: Shape] = [:]
             for slide in deck.slides {
                 try Task.checkCancellation()
                 // Decided before the builder runs: reserving the panel changes
@@ -369,6 +370,8 @@ public actor DeckRenderer {
                 content?[attribute: "name"] = "Lectern:" + slide.id
                 built.part.markDirty()
                 builtSlides[slide.id] = built
+                // Before the source is added, which does not name a slide.
+                if template == nil { headlines[built.part.uri] = Self.headline(of: built, for: slide) }
                 // Provenance is additive and position-independent, so every
                 // layout can carry it without threading it through a builder.
                 if template == nil, slide.kind != .table, let source = slide.body?.source, !source.isEmpty {
@@ -433,7 +436,7 @@ public actor DeckRenderer {
                         }
                     }
                 }
-                for warning in try Self.finishAuthoredSlides(presentation, deck: deck, engine: authoredEngine)
+                for warning in try Self.finishAuthoredSlides(presentation, deck: deck, headlines: headlines, engine: authoredEngine)
                     where !layoutWarnings.contains(warning) { layoutWarnings.append(warning) }
             }
             composition?.end()
@@ -484,7 +487,8 @@ public actor DeckRenderer {
 
     /// The final authored pass: fit and publish every slide's layout, index-
     /// aligned with `deck.slides`, returning a warning per skipped shape.
-    static func finishAuthoredSlides(_ presentation: Presentation, deck: DeckIR,
+    /// `headlines` are the texts that name slides drawn without a title.
+    static func finishAuthoredSlides(_ presentation: Presentation, deck: DeckIR, headlines: [PackURI: Shape] = [:],
                                      engine: AuthoredLayoutEngine) throws -> [String] {
         var warnings: [String] = []
         // The build loop emits exactly one slide per IR entry; a caller that
@@ -496,10 +500,24 @@ public actor DeckRenderer {
         }
         for (index, slide) in presentation.slides.enumerated() {
             let input = deck.slides[index]
-            let report = try AuthoredFurniture.finish(slide, layoutName: "Lectern — \(input.layout) \(index + 1)", engine: engine)
+            let report = try AuthoredFurniture.finish(slide, layoutName: "Lectern — \(input.layout) \(index + 1)",
+                                                      title: headlines[slide.part.uri], engine: engine)
             warnings += unfittedWarnings(report, on: input)
         }
         return warnings
+    }
+
+    /// The text that names a slide drawn without a title placeholder: what its
+    /// section, quote, statement, number or closing says. Without one PowerPoint's
+    /// outline, its slide navigator and a screen reader call the slide untitled.
+    private static func headline(of slide: Slide, for input: IRSlide) -> Shape? {
+        func isBlank(_ text: String?) -> Bool { text?.allSatisfy(\.isWhitespace) ?? true }
+        let texts = slide.shapes.all.filter { !isBlank($0.textFrame?.text) }
+        switch input.kind {
+        case .sectionHeader, .closing, .quote, .bigNumber: return texts.first
+        case .statement: return isBlank(input.body?.kicker) ? texts.first : texts.dropFirst().first
+        default: return nil
+        }
     }
 
     private static func paginate(_ deck: DeckIR, images: [String: Data],

@@ -549,7 +549,10 @@ Compose the slide content and call `AuthoredLayoutEngine.finish(_:layoutName:)`
 to fit authored text and publish a real subordinate layout. Published layout
 prototypes retain geometry and reusable styles; actual slide text stays on the
 slide. Native tables, charts and pictures remain editable slide objects with
-insertion placeholders in the layout. Use this flow for authored designs;
+insertion placeholders in the layout. A slide drawn without a title placeholder,
+such as a quote, has no name in PowerPoint's outline or for a screen reader: pass
+the text that names it as `title:`, and it becomes the title without changing its
+look. Use this flow for authored designs;
 imported POTX content follows the template engine's inheritance path.
 
 `AuthoredLayoutEngine` is the final pass for design-authored slides. It measures

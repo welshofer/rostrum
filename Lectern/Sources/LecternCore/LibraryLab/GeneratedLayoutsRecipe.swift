@@ -80,6 +80,11 @@ enum GeneratedLayoutsRecipe {
                 .finish(built, layoutName: "Generated — " + slide.layout)
             unfitted += DeckRenderer.unfittedWarnings(report, on: slide)
         }
+        // A quote has no headline. Its own words name the slide.
+        let principle = "Give every word room"
+        let quote = try deck.quoteSlide(principle, attribution: "Layout principle")
+        try AuthoredLayoutEngine(presentation: deck, measure: TemplateRendering.measurer)
+            .finish(quote, layoutName: "Generated — quote", title: quote.shapes.all.first { $0.textFrame?.text.contains(principle) == true })
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return LibraryLabDraft(deck: deck, checks: [
             .init("Measured connected groups", prepared.groups["table"]?.plan.pages.count ?? 0 > 1,
@@ -88,7 +93,11 @@ enum GeneratedLayoutsRecipe {
                   unfitted.isEmpty ? "No vertical or multi-column text was published unverified." : unfitted.joined(separator: " "))],
             extraFiles: ["generated-layouts.json": try encoder.encode(input)], verify: { reopened in
                 let text = reopened.outline().markdown()
-                return [.init("Saved panel content", ["Fidelity", "Performance", "Layout", "Reliability", "Prepare", "Compose", "Review"].allSatisfy(text.contains), "All headings remain editable text."),
+                // The first slide is the empty one of a new deck.
+                return [.init("A title on every slide", reopened.outline().slides.dropFirst().allSatisfy { $0.title?.isEmpty == false }
+                        && (try? reopened.slides[reopened.slides.count - 1])?.title?.textFrame?.text == "“\(principle)”",
+                        "PowerPoint's outline, its slide navigator and screen readers know the quote by its words."),
+                    .init("Saved panel content", ["Fidelity", "Performance", "Layout", "Reliability", "Prepare", "Compose", "Review"].allSatisfy(text.contains), "All headings remain editable text."),
                     .init("Saved table structure", reopened.slides.flatMap { $0.shapes.all.compactMap { ($0 as? TableFrame)?.table } }
                         .allSatisfy { (try? $0.cell(0, 0).textDirection) == .vertical && ((try? $0.mergedRegions.count) ?? 0) >= 3 },
                         "Header merges and quarter-turn directions survive saving.")]

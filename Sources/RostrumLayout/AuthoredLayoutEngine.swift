@@ -61,8 +61,15 @@ public final class AuthoredLayoutEngine {
     /// verified; callers decide how to surface them.
     @discardableResult
     public func finish(_ slide: Slide, layoutName: String) throws -> AuthoredFitReport {
+        try finish(slide, layoutName: layoutName, title: nil)
+    }
+
+    /// Fit the slide and publish its layout. `title` is the text that names a
+    /// slide without a title; see `Presentation.publishLayout(of:named:title:)`.
+    @discardableResult
+    public func finish(_ slide: Slide, layoutName: String, title: Shape?) throws -> AuthoredFitReport {
         let report = try fitText(in: slide)
-        try presentation.publishLayout(of: slide, named: layoutName)
+        try presentation.publishLayout(of: slide, named: layoutName, title: title)
         return report
     }
 

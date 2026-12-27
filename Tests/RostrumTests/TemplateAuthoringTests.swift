@@ -250,6 +250,45 @@ import Testing
         #expect(ids.count == Set(ids).count)
     }
 
+    /// A quote, a section or a number can name its slide. Titles and body text
+    /// differ in weight and tracking here, and nothing may look different.
+    @Test(arguments: [("700, tracking 2", "400, tracking 0"), ("400, tracking 0", "700, tracking 1"), ("400, tracking -1", "400, tracking 0")])
+    func textThatNamesASlideKeepsItsLook(title: String, body: String) throws {
+        func published(titled: Bool) throws -> (pictures: [String], titles: [String?]) {
+            let deck = try Presentation()
+            deck.applyDesign(Design.parse("## Typography\n- title: family Arial, size 40px, weight \(title)\n- body-md: family Arial, size 18px, weight \(body)\n"))
+            let (heading, text) = (deck.style.type(.title), deck.style.type(.body))
+            #expect(heading.bold != text.bold || heading.trackingPt != text.trackingPt)
+            try deck.compileThemeMaster()
+            let slides = [try deck.sectionSlide("Part one", subtitle: "What changed"), try deck.closingSlide("Thank you", callToAction: "Start Monday"),
+                          try deck.quoteSlide("It worked", attribution: "A partner"), try deck.statementSlide("Renewals are the business", detail: "And they grew"),
+                          try deck.calloutSlide(stat: "42%", caption: "more orders\n"), try deck.calloutSlide(stat: "42%", caption: "more orders", kicker: "Growth"),
+                          try deck.slides.add()]
+            // Text of a caller's own, which leaves its size, bullet and spacing to the master.
+            let own = try slides[6].shapes.addTextBox(Rect(x: .points(40), y: .points(40), width: .points(300), height: .points(40)))
+            own.textFrame?.text = "Revenue"
+            own.textFrame?.paragraphs.first?.runs.first?.italic = true
+            for slide in slides {
+                let text = slide.shapes.all.first { $0.textFrame?.text.isEmpty == false }
+                try deck.publishLayout(of: slide, named: "Published", title: titled ? text : nil)
+            }
+            let saved = try Presentation(data: deck.serializedData())
+            #expect(try saved.validate().isEmpty)
+            return try ((1...7).map { try saved.renderSVG(slideAt: $0) }, saved.slides.dropFirst().map { $0.title?.textFrame?.text })
+        }
+        let named = try published(titled: true), unnamed = try published(titled: false)
+        #expect(named.pictures == unnamed.pictures)
+        #expect(named.titles == ["Part one", "Thank you", "“It worked”", "Renewals are the business", "42%\nmore orders\n", "GROWTH", "Revenue"])
+        #expect(unnamed.titles.allSatisfy { $0 == nil })
+    }
+
+    @Test func aSlideKeepsTheTitleItHas() throws {
+        let deck = try Presentation()
+        let slide = try deck.bulletSlide("Costs", ["They fell"])
+        try deck.publishLayout(of: slide, named: "Published", title: slide.shapes.all.first { $0.textFrame?.text == "They fell" })
+        #expect(slide.title?.textFrame?.text == "Costs" && slide.shapes.all.filter { $0.placeholder?.type == "title" }.count == 1)
+    }
+
     @Test func publishedStatTilesSuppressInheritedBodyBullets() throws {
         let deck = try Presentation()
         try deck.compileThemeMaster()

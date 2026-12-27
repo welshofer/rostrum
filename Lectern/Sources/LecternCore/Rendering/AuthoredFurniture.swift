@@ -7,8 +7,8 @@ enum AuthoredFurniture {
     /// give just that rejected field explicit single-line furniture spacing.
     /// Returns the final pass's report so callers can surface skipped shapes.
     @discardableResult
-    static func finish(_ slide: Slide, layoutName: String, engine: AuthoredLayoutEngine) throws -> AuthoredFitReport {
-        do { return try engine.finish(slide, layoutName: layoutName) }
+    static func finish(_ slide: Slide, layoutName: String, title: Shape? = nil, engine: AuthoredLayoutEngine) throws -> AuthoredFitReport {
+        do { return try engine.finish(slide, layoutName: layoutName, title: title) }
         catch let original as LayoutError {
             var repaired = false
             let nodes = try slide.part.dom().firstChild(named: "p:cSld")?
@@ -33,7 +33,7 @@ enum AuthoredFurniture {
             guard repaired else { throw original }
             // Revalidate the whole slide. Content failures and unfit fields
             // still surface; never suppress a layout error or remove a number.
-            return try engine.finish(slide, layoutName: layoutName)
+            return try engine.finish(slide, layoutName: layoutName, title: title)
         }
     }
 }

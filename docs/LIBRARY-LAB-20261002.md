@@ -852,6 +852,8 @@ The offline `generatedLayouts` recipe exercises `PanelLayout.frames`, `validate`
 and `compose`, plus the same table preparation used by production generation.
 It retains cards, three columns, numbered steps and connected merged tables in
 both ratios, saved IR, reopened native structures, Inspect SVGs and export output.
+A quote slide is finished with `AuthoredLayoutEngine.finish(_:layoutName:title:)`,
+and the reopened deck has to list a title for every slide.
 `CompositionRegression --layouts` exercises the full generation/recovery source
 fixture. The [usage guide](GENERATED-LAYOUTS.md) documents item limits, full-grid
 coordinates, font requirements and the post-pull test script. New native visual
