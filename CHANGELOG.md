@@ -6,15 +6,35 @@ the conformance documentation separately describes rendering limitations.
 
 ## [Unreleased]
 
+- Add `replaceText` to `Presentation`, `Slide`, `TextFrame` and `Paragraph`. It fills
+  in placeholders and renames things across a deck, including phrases PowerPoint has
+  split into several runs, and keeps the formatting.
+- `notesText` reads the current copy of speaker notes that a file stores twice for
+  compatibility, instead of the copy for older versions of PowerPoint.
 - Compile Release builds much faster with Swift 6.3, which spent most of the
   build optimizing one schema table. The table is now stored as text and read on
   first use; the public API and saved files are unchanged.
 - Scatter and bubble charts keep `categoryAxisTitle` on their horizontal axis
   instead of dropping it.
 - `addChart` and its scatter, bubble and combo forms throw for data whose series or
-  categories were emptied after it was created. Pie and doughnut charts crashed.
+  categories were emptied after it was created. Pie, doughnut and combo charts crashed.
 - Chart labels that look like Excel's `_xHHHH_` escapes read the same in Edit Data
   as on the slide.
+- Lectern on an iPhone: New Deck and the other sidebar buttons open the screen they
+  name instead of doing it out of sight, and button labels no longer break inside
+  words. `Lectern/scripts/test-phone.sh` taps through the app in a simulator.
+- Lectern opens decks from Finder, the Files app and Command-O, shows any slide at
+  reading size, and says which pages of an attached PDF it uses.
+- Lectern shows what each generated deck cost to write, uses GPT-6.3 Astra and
+  GPT-6.2 Sol, and keeps the device awake until the deck is written.
+- Lectern names decks after their title and numbers repeats. A save never replaces an
+  existing deck, even when two finish together.
+- Lectern remembers the audience, goal, length and speaker-notes choices between
+  launches, and never the prompt.
+- Searching from Recent finds every saved deck, not only the twelve newest, and
+  ignores accents: "resume" finds "Résumé".
+- Lectern could hang when many font lookups started at once. They now take turns.
+- Signed Lectern builds for the Mac use the hardened runtime.
 - Lectern writes alt text on generated charts and SmartArt, naming the chart type,
   series and values or the diagram's steps, as it already did for pictures.
 - Lectern no longer offers Try Again, which pays for a new generation, when a deck

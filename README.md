@@ -30,7 +30,7 @@ and lossless byte-identical round-trips of the parts you don't touch.
 All three products ship in the same Swift package. The portable libraries use
 Foundation and have no external package dependencies. The companion
 [Lectern app](Lectern/README.md) demonstrates the libraries on macOS and iOS;
-its **36 offline Library Lab demos** save PowerPoint decks you can inspect.
+its **37 offline Library Lab demos** save PowerPoint decks you can inspect.
 
 Start with [Getting started](docs/GETTING-STARTED.md) for installation, file I/O,
 tables, templates and preview diagnostics. See [Layout engine](docs/LAYOUT-ENGINE.md)
@@ -45,6 +45,11 @@ not in a release yet; adopt it from the development branch or a reviewed commit.
 
 ### On main, not yet released
 
+- **Fill in a template:** `replaceText` swaps placeholders such as `{{client}}`, or
+  renames something across a deck, even where PowerPoint has split one phrase into
+  several differently formatted runs. It covers shapes, groups, tables and speaker
+  notes, and keeps the formatting. See the
+  [recipe](docs/COOKBOOK.md#fill-in-a-template).
 - **Editable waterfalls and histograms:** `addExtendedChart` now includes the
   chart and color styles PowerPoint needs to open new waterfalls without repair.
   PowerPoint bins histogram samples; the SVG preview shows sample magnitudes,

@@ -78,6 +78,32 @@ template through any number of round trips. Set it and you get the other format
 — but save under the matching extension, because a file named `.pptx` whose main
 part still says `template` opens as a template and spawns a new untitled deck.
 
+## Fill in a template
+
+On `main`, newer than 1.2.0. Swap placeholders, or rename something, across a whole
+deck:
+
+```swift
+let deck = try Presentation(contentsOf: URL(filePath: "proposal.pptx"))
+let count = try deck.replaceText([
+    "{{client}}": "Northwind",
+    "{{address}}": "12 Harbor Street\nPortland",   // a line break stays a line break
+])
+try deck.save(to: URL(filePath: "northwind.pptx"))
+```
+
+PowerPoint often stores one phrase as several runs after a spelling check or an edit,
+so matching works on the paragraph rather than run by run. The new text takes the
+formatting where its match starts. Matching is exact, including case; the longest key
+wins, and inserted text is not searched again.
+
+Shapes, groups, table cells and speaker notes are searched. Pass
+`includingNotes: false` to leave notes alone, or `includingLayouts: true` to include
+the text on layouts and masters, where templates keep footers. Charts, SmartArt and
+live fields such as slide numbers are not searched. `Slide`, `TextFrame` and
+`Paragraph` have the same method for a smaller scope. Longer text can outgrow its box:
+replacing text never changes a font size or a frame.
+
 ## Style and components
 
 `deck.style` resolves the theme + applied design into a `DeckStyle` (type scale,

@@ -71,8 +71,8 @@ Rostrum is a **local path dependency** (`../`).
 
 ## Library Lab
 
-Choose **Library Lab** in the sidebar to exercise the library offline. Its 34
-configurable demonstrations cover drawing, text/fonts, paragraph justification, standard tab stops, tables, charts, SmartArt,
+Choose **Library Lab** in the sidebar to exercise the library offline. Its 37
+configurable demonstrations cover drawing, text/fonts, filling in templates, paragraph justification, standard tab stops, tables, charts, SmartArt,
 notes, comments, sections, imports, layouts/themes/templates, design builders,
 media, packages and extraction. **Run All** saves and reopens every example,
 checks its content, renders previews and extracts its files. Use **Inspect Result**,

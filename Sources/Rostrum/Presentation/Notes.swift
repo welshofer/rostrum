@@ -65,7 +65,8 @@ extension Slide {
         return TextFrame(txBody: body, part: notesPart)
     }
 
-    private func existingNotesPart() throws -> Part? {
+    /// The notes page when the slide already has one; looking never creates it.
+    func existingNotesPart() throws -> Part? {
         let rels = part.rels.all(ofType: RelType.notesSlide)
         if rels.contains(where: \.isExternal) {
             throw RostrumError.packageInvalid("notes slide must be internal")
@@ -161,17 +162,22 @@ extension Slide {
 
     /// Find the `p:txBody` of the body placeholder (`p:ph type="body"`).
     static func bodyPlaceholderTxBody(in root: XML.Element) -> XML.Element? {
+        // In document order: notes stored twice put the current copy first and
+        // the one for older versions of PowerPoint after it.
         var stack = [root]
         while let element = stack.popLast() {
-            if element.name == "p:sp",
-               let ph = element.firstChild(named: "p:nvSpPr")?
-                   .firstChild(named: "p:nvPr")?.firstChild(named: "p:ph"),
-               ph[attribute: "type"] == "body" {
+            if element.name == "p:sp", isNotesBody(element) {
                 return element.firstChild(named: "p:txBody")
             }
-            stack.append(contentsOf: element.childElements)
+            stack.append(contentsOf: element.childElements.reversed())
         }
         return nil
+    }
+
+    /// Whether a shape on a notes page is the one that holds the notes.
+    static func isNotesBody(_ shape: XML.Element) -> Bool {
+        shape.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?
+            .firstChild(named: "p:ph")?[attribute: "type"] == "body"
     }
 
 }
