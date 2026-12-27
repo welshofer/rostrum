@@ -28,6 +28,22 @@ schemes:
         LECTERN_TEST_WEBKIT: "1"
       targets:
         - LecternAppTests
+  # Declared because Xcode only makes one up for a target no other scheme builds.
+  Lectern-iOS:
+    build:
+      targets:
+        Lectern-iOS: all
+    run:
+      config: Debug
+  LecternPhoneTests:
+    build:
+      targets:
+        Lectern-iOS: all
+        LecternPhoneTests: [test]
+    test:
+      config: Debug
+      targets:
+        - LecternPhoneTests
 targets:
   Lectern:
     type: application
@@ -180,3 +196,20 @@ targets:
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGNING_ALLOWED: "YES"
+
+  LecternPhoneTests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    dependencies:
+      - target: Lectern-iOS
+    sources:
+      - path: PhoneTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lectern.app.phonetests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: Lectern-iOS
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"

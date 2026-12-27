@@ -54,6 +54,10 @@ struct LibrarySidebar: View {
     @State private var recoveryError: String?
     @Environment(AppState.self) private var app
     @Binding var section: LibrarySection
+    /// False where the sidebar covers the library. The list ignores a tap on
+    /// the row it already has selected, so on a phone that row would be dead.
+    var showsSelection = true
+    var onChoose: () -> Void = {}
     var onSettings: () -> Void
 
     /// `List(selection:)` takes an optional on iOS and a plain value on macOS.
@@ -61,8 +65,12 @@ struct LibrarySidebar: View {
     /// a deselect (which only iOS can produce) keeps the current section
     /// rather than emptying the detail column.
     private var selectionProxy: Binding<LibrarySection?> {
-        Binding(get: { section },
-                set: { newValue in if let newValue { section = newValue } })
+        Binding(get: { showsSelection ? section : nil },
+                set: { newValue in
+                    guard let newValue else { return }
+                    section = newValue
+                    onChoose()
+                })
     }
 
     var body: some View {
@@ -343,16 +351,28 @@ struct DeckGridView: View {
     }
 
     private var header: some View {
+        // The hint goes first when it does not fit whole, as on a phone.
+        ViewThatFits(in: .horizontal) {
+            header(hint: true)
+            header(hint: false)
+        }
+    }
+
+    private func header(hint: Bool) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(section.heading)
                 .font(.system(.largeTitle, design: .default, weight: .bold))
+                .lineLimit(1).minimumScaleFactor(0.6)
             Spacer(minLength: 16)
-            Text("Start with a new deck")
-                .font(.callout).foregroundStyle(.secondary)
-                .lineLimit(1)
+            if hint {
+                Text("Start with a new deck")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             Button("Create") { app.startCreate() }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
+                .fixedSize()
         }
     }
 
