@@ -60,8 +60,9 @@ public enum MeasuredPaginator {
         return pages
     }
 
-    /// Split an oversized paragraph at word boundaries. Each returned string is
-    /// an exact substring; joining the chunks reproduces the original text.
+    /// Split an oversized paragraph at word boundaries, and a word that is too
+    /// long for a whole page between two characters. Each returned string is an
+    /// exact substring; joining the chunks reproduces the original text.
     public static func text(_ text: String, fits: (String) throws -> Bool) throws -> [String] {
         func checkedFit(_ slice: String) throws -> Bool {
             try Task.checkCancellation()
@@ -87,7 +88,7 @@ public enum MeasuredPaginator {
         var chunkStart = text.startIndex
         var previousCount: Int?
         while start < ends.count {
-            var high = ends.count - start - (start == 0 ? 1 : 0)
+            var high = ends.count - start - (chunkStart == text.startIndex ? 1 : 0)
             var accepted = 0
             if let previous = previousCount {
                 var probe = min(previous, high)
@@ -114,8 +115,39 @@ public enum MeasuredPaginator {
                 if try checkedFit(String(text[chunkStart..<ends[start + count - 1]])) { accepted = count }
                 else { high = count - 1 }
             }
-            guard accepted > 0 else {
-                throw LayoutError.cannotFit("A single content item exceeds the readable page area.")
+            if accepted == 0 {
+                // One word fills the page: a long address, or a paragraph of
+                // Japanese or Chinese, which has no spaces. Each page starts
+                // the search at the size of the one before it.
+                var word = text[chunkStart..<ends[start]]
+                var remaining = word.count, size = 1
+                while true {
+                    var fitting = 0, limit = remaining, probe = min(size, remaining)
+                    while probe > fitting {
+                        if try checkedFit(String(word.prefix(probe))) { fitting = probe } else { limit = probe - 1; break }
+                        probe = min(2 * probe, limit)
+                    }
+                    while fitting < limit {
+                        let count = fitting + (limit - fitting + 1) / 2
+                        if try checkedFit(String(word.prefix(count))) { fitting = count } else { limit = count - 1 }
+                    }
+                    guard fitting > 0 else {
+                        throw LayoutError.cannotFit("A single content item exceeds the readable page area.")
+                    }
+                    if fitting == remaining { break }   // The rest can share its page with the next words.
+                    let full = word.index(word.startIndex, offsetBy: fitting)
+                    // The marks that end a sentence or a quotation stay behind their word.
+                    var end = full
+                    while end > word.index(after: word.startIndex), word[end].isPunctuation { end = word.index(before: end) }
+                    if word[end].isPunctuation { end = full }
+                    chunks.append(String(word[..<end]))
+                    remaining -= word.distance(from: word.startIndex, to: end)
+                    word = word[end...]
+                    size = fitting
+                }
+                chunkStart = word.startIndex
+                previousCount = 1
+                continue
             }
             let chunkEnd = ends[start + accepted - 1]
             chunks.append(String(text[chunkStart..<chunkEnd]))

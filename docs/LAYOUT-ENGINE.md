@@ -614,8 +614,9 @@ an otherwise oversized prefix fit. Keep the chosen layout and measurement
 policy stable for the partitioning operation. Recheck the complete final plan
 when titles, captions or other occupied regions change. For one oversized
 paragraph, `MeasuredPaginator.text` splits at word boundaries while retaining
-exact substrings, including whitespace. A single unfit item is an explicit
-failure, not permission to omit it.
+exact substrings, including whitespace. It splits inside a word only when the
+word alone is longer than a page, as a paragraph of Japanese or a long address
+can be. A single unfit item is an explicit failure, not permission to omit it.
 
 The consumer owns continuation titles, notes, source references, sections and
 stable review identity. Lectern's composition layer carries that context and

@@ -4,6 +4,8 @@ import Rostrum
 /// Read-back acceptance checks for offline regression runs. Text is checked in
 /// its original slide's continuation group; notes cannot satisfy visible text.
 /// This detects omissions and changed data, not clipping or visual quality.
+/// Words are compared whole. One that is longer than a slide, such as a
+/// paragraph of Japanese, continues on the next and is reported as missing.
 public struct RenderContentCheck: Sendable, Codable {
     public var issues: [String] = []
     public var checkedSlides = 0

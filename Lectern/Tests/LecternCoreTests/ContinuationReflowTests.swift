@@ -25,6 +25,37 @@ import RostrumLayout
         #expect(result.deck.slides.allSatisfy { $0.title == original.title && $0.sectionId == "s" && $0.notes == "Notes" && $0.body?.source == "Citation" })
     }
 
+    /// Japanese has no spaces, so a paragraph that did not fit one slide had
+    /// nowhere to break, and the whole deck failed.
+    @Test func aParagraphWithoutSpacesContinuesOnTheNextSlide() async throws {
+        let text = (1...110).map { "第\($0)の文には空白がなく、一枚のスライドには収まりません。" }.joined()
+        let ir = DeckIR(meta: Meta(title: "Report"), slides: [IRSlide(id: "a", layout: "bullets", title: "概要", body: Body(bullets: [Bullet(text: text), Bullet(text: "次へ")]))])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try await DeckRenderer().render(ir, designURL: nil, notesEnabled: true, into: root)
+        let deck = try Presentation(contentsOf: result.url)
+        let pieces = deck.slides.flatMap { $0.shapes.all }.filter { $0.placeholder?.type != "title" }.compactMap(\.textFrame)
+            .flatMap(\.paragraphs).map(\.plainText).filter { $0 != "Report" && Int($0) == nil }
+        #expect(result.slideCount > 1 && pieces.count > 2)
+        #expect(pieces.joined() == text + "次へ")
+        #expect(pieces.allSatisfy { $0.first?.isPunctuation == false })
+    }
+
+    /// A paragraph that was split for a narrow column can fit again at full
+    /// width. Without spaces it would otherwise break in the middle of a word.
+    @Test func piecesOfABulletThatShareASlideAreOneBullet() throws {
+        let words = (1...12).map { "word\($0)" }.joined(separator: " ")
+        let slide = IRSlide(id: "c", layout: "comparison", title: "Compare",
+                            body: Body(left: Column(heading: "Before", bullets: ["Slow"]), right: Column(heading: "After", bullets: ["Fast", words, "Last"])))
+        let result = try AuthoredPagination.prepare(DeckIR(meta: Meta(title: "C"), slides: [slide]), images: [:]) { slide, _ in
+            let text = (slide.body?.bullets?.map(\.text) ?? slide.body?.right?.bullets ?? []).joined(separator: " ")
+            return text.split(separator: " ").count <= (slide.kind == .bullets ? 20 : 5)
+        }
+        #expect(result.deck.slides.map(\.layout) == ["comparison", "bullets"])
+        #expect(result.deck.slides.last?.body?.bullets?.map(\.text) == [words, "Last"])
+    }
+
     @Test func sparseTailMovesOnlyMeasuredContentAndKeepsImageAssociations() throws {
         let bullets = (1...9).map { Bullet(text: "Evidence \($0)") }
         let input = DeckIR(meta: Meta(title: "Balance"), slides: [IRSlide(id: "a", layout: "imageRight",
