@@ -901,6 +901,8 @@ final class AppState {
                         Task { @MainActor in self?.apply(event, run: run) }
                     }
                 if let imageSkipNote { result.warnings.append(imageSkipNote) }
+                result.costNote = PriceTable.note(model: chosenModel, usage: result.usage,
+                                                  withImages: result.imageRequests > 0)
                 // Cancellation is cooperative, so all three of these can run
                 // after the user has already started a replacement. Writing
                 // them unconditionally is what dropped a live generation off

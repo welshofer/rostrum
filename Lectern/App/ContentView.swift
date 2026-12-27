@@ -759,6 +759,10 @@ struct ResultView: View {
                     .lineLimit(1).truncationMode(.middle)
                 Text("\(result.slideCount) slides · written by Rostrum")
                     .font(.subheadline).foregroundStyle(.secondary)
+                if let cost = result.costNote {
+                    Text(cost).font(.caption).foregroundStyle(.secondary)
+                        .help("\(result.usage.inputTokens.formatted()) input and \(result.usage.outputTokens.formatted()) output tokens at OpenAI's list prices")
+                }
             }
             .padding(.top, 24).padding(.horizontal, 24).padding(.bottom, 12)
 

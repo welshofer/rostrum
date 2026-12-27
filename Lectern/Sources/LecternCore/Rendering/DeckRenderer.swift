@@ -59,6 +59,15 @@ public struct DeckResult: Sendable, Equatable {
     /// `schemaIssues` are about our XML, and this is about what the deck was
     /// supposed to contain and doesn't.
     public let droppedContent: [String]
+    /// Tokens the provider reported for every text request in the run,
+    /// including repair and polish. Zero for a deck rebuilt on this device.
+    public var usage = Usage()
+    /// Images the run asked for, whether or not they arrived. The provider
+    /// bills them apart from the tokens above.
+    public var imageRequests = 0
+    /// What the run cost, in words. Written when the deck is made, so changing
+    /// the model in Settings afterwards does not reprice it.
+    public var costNote: String?
 }
 
 public enum RenderError: Error {
@@ -1111,6 +1120,7 @@ public extension DeckResult {
     static func savedCopy(of result: DeckResult, at url: URL) -> DeckResult {
         DeckResult(recoveryURL: result.recoveryURL, url: url, slideCount: result.slideCount,
             warnings: result.warnings, schemaIssues: result.schemaIssues, unmeasuredFonts: result.unmeasuredFonts, previewWarnings: result.previewWarnings,
-            previewRecords: result.previewRecords, previewDiagnostics: result.previewDiagnostics, droppedContent: result.droppedContent)
+            previewRecords: result.previewRecords, previewDiagnostics: result.previewDiagnostics, droppedContent: result.droppedContent,
+            usage: result.usage, imageRequests: result.imageRequests, costNote: result.costNote)
     }
 }

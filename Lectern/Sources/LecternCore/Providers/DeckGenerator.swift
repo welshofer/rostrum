@@ -56,7 +56,7 @@ public actor DeckGenerator {
             emit(.validating)
             do {
                 let result = try decodeAndValidate(repaired.json, request)
-                return try await qaThenFinish(result, draftJSON: repaired.json, request, designURL, directory, diagnostics: diagnostics, template: template, usage: repaired.usage, emit: emit)
+                return try await qaThenFinish(result, draftJSON: repaired.json, request, designURL, directory, diagnostics: diagnostics, template: template, usage: first.usage + repaired.usage, emit: emit)
             } catch let second as DraftErrors {
                 // Keep the draft that failed. Without it the only record of
                 // what the model actually sent is an error string, which is not
@@ -152,11 +152,12 @@ public actor DeckGenerator {
     private func qaThenFinish(_ result: ValidationResult, draftJSON: String, _ request: DeckRequest,
                               _ designURL: URL?, _ directory: URL, diagnostics: URL, template: PowerPointTemplate?, usage: Usage,
                               emit: @Sendable @escaping (GenerationEvent) -> Void) async throws -> DeckResult {
-        var final = result
+        var final = result, usage = usage
         if quality {
             emit(.auditing)
             do {
                 let revised = try await provider.revise(request, deckJSON: draftJSON, emit: emit)
+                usage = usage + revised.usage
                 if revised.json != draftJSON,
                    let improved = try? decodeAndValidate(revised.json, request) {
                     final = improved
@@ -166,6 +167,8 @@ public actor DeckGenerator {
                 // here, the pipeline would go on to illustrate (more paid
                 // calls) and write a deck for a run the user stopped.
                 throw CancellationError()
+            } catch let reply as UnusableReply {
+                usage = usage + reply.usage
             } catch {
                 // A failed or invalid revision is ignored — never worse than
                 // the draft.
@@ -180,16 +183,16 @@ public actor DeckGenerator {
     /// failure is reported as a warning so "0 images" is never silent.
     /// Cancellation is not a failure: it propagates as `CancellationError`.
     private func illustrate(_ deck: DeckIR, requestedSlideCount: Int, template: PowerPointTemplate?,
-                            emit: @Sendable @escaping (GenerationEvent) -> Void) async throws -> (images: [String: Data], warnings: [String]) {
+                            emit: @Sendable @escaping (GenerationEvent) -> Void) async throws -> (images: [String: Data], requested: Int, warnings: [String]) {
         try Task.checkCancellation()
-        guard let imageProvider else { return ([:], []) }
+        guard let imageProvider else { return ([:], 0, []) }
         if let template {
             let source = try? Presentation(data: template.data, validation: .onAccess, limits: PowerPointTemplate.readLimits)
             let supportsPictures = (source?.documentKind == .template ? source : nil)?.allLayouts.contains { layout in
                 (template.selectedMasterID == nil || layout.master?.part.uri.value == template.selectedMasterID)
                     && layout.placeholders.contains { $0.type == "pic" }
             } ?? false
-            if !supportsPictures { return ([:], ["Images were not generated: the selected template has no picture placeholders."]) }
+            if !supportsPictures { return ([:], 0, ["Images were not generated: the selected template has no picture placeholders."]) }
         }
         // Only slides whose layout can actually show an image (skip text-dense ones,
         // so we never waste an API call or clip text). Full-bleed layouts get a wide
@@ -235,7 +238,7 @@ public actor DeckGenerator {
             "slide \"\($0.title ?? $0.id)\": an image was requested but a \"\($0.layout)\" "
                 + "slide cannot show one"
         }
-        guard !briefed.isEmpty else { return ([:], discarded + limitWarnings) }
+        guard !briefed.isEmpty else { return ([:], 0, discarded + limitWarnings) }
 
         try Task.checkCancellation()
         emit(.illustrating(completed: 0, total: briefed.count))
@@ -305,7 +308,7 @@ public actor DeckGenerator {
             let reason = failures.first ?? "unknown error"
             warnings.append("\(failures.count) of \(briefed.count) image(s) couldn't be generated: \(reason)")
         }
-        return (images, warnings)
+        return (images, briefed.count, warnings)
     }
 
     private static func imageFailure(_ error: Error) -> String {
@@ -413,7 +416,7 @@ public actor DeckGenerator {
                 throw LecternError.renderFailed(message: message)
             }
         }
-        let (images, imageWarnings) = try await illustrate(
+        let (images, imageRequests, imageWarnings) = try await illustrate(
             shaped.deck, requestedSlideCount: request.slideCount, template: template, emit: emit)   // no-op without an image provider
         // A cancel that arrived while images were in flight (including one a
         // provider reported as its own error) must not render or save a deck.
@@ -442,6 +445,8 @@ public actor DeckGenerator {
             throw LecternError.renderFailed(message: message)
         }
         deckResult.recoveryURL = recoveryURL
+        deckResult.usage = usage
+        deckResult.imageRequests = imageRequests
         emit(.finished(deckResult))
         return deckResult
     }
