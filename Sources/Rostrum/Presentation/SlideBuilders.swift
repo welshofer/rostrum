@@ -293,7 +293,7 @@ public extension Presentation {
         }
         for (i, step) in items.enumerated() {
             let col = cols[i]
-            let accent = s.legibleAccent(i + 1, on: s.background)
+            let accent = s.plotColor(i + 1)
             let badgeRect = Rect(x: col.midX - badge / 2.0, y: col.minY, width: badge, height: badge)
             try slide.shapes.addShape(.ellipse, frame: badgeRect, fill: .solid(accent))
             try slide.addText("\(i + 1)", in: badgeRect, role: .stat, style: numberStyle,
@@ -329,7 +329,7 @@ public extension Presentation {
         // let autofit shrink it; combined with a gentle taper, the text fits.
         let levelStyle = s.with(.heading) { $0.sizePt = n >= 4 ? 17 : 21 }
         for (i, text) in items.enumerated() {
-            let accent = s.legibleAccent(i + 1, on: s.background)
+            let accent = s.plotColor(i + 1)
             // Gentle taper — the top slice is 0.7 of the width (not 0.5), so even the
             // narrow apex is wide enough for its label instead of clipping it.
             let frac = 0.7 + 0.3 * (Double(i) / Double(max(1, n - 1)))
@@ -446,7 +446,9 @@ public extension Presentation {
             }
         for (i, m) in items.enumerated() {
             let col = cols[i]
-            let accent = s.legibleAccent(i + 1, on: s.background)
+            // The rule takes the number's shade: two shades of one accent side by
+            // side look like a mistake.
+            let accent = s.emphasis(i + 1)
             let ruleH = EMU(Int(Double(col.height.rawValue) * 0.66))
             try slide.addAccentRule(in: Rect(x: col.minX, y: col.minY, width: .points(5), height: ruleH),
                                     style: s, color: accent)
@@ -572,7 +574,7 @@ public extension Presentation {
         }
         for (i, milestone) in items.enumerated() {
             let column = columns[i]
-            let accent = s.legibleAccent(i + 1, on: s.background)
+            let accent = s.emphasis(i + 1)
             let labelBottom = ruleY - EMU.points(18)
             try slide.addText(milestone.label,
                               in: Rect(x: column.x, y: content.y, width: column.width,
@@ -660,7 +662,7 @@ public extension Presentation {
         let slide = try blankCanvas()
         try slide.setBackground(.solid(s.background))
         let grid = deckGrid(s)
-        let accent = s.legibleAccent(1, on: s.background)
+        let accent = s.plotColor(1)
 
         // A bar across the very top edge, outside the margin: the one piece of
         // furniture that says "this slide is a statement" before it is read.

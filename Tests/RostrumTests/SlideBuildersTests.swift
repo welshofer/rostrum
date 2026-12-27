@@ -49,6 +49,37 @@ import Testing
         }
     }
 
+    /// An accent too pale for its canvas is deepened, not replaced. Badges,
+    /// levels and numbers used to turn plain black in most designs.
+    @Test(arguments: [("FFFFFF", "1A1A1A"), ("101418", "F5F5F5"), ("F9F6EE", "44382D")])
+    func diagramsAndNumbersKeepTheirAccents(background: String, ink: String) throws {
+        let deck = try Presentation()
+        let style = deck.style.with(background: Color(background), ink: Color(ink),
+                                    accents: ["ED7D31", "A9C77D", "1550B0", "FFC000"].map { Color($0) })
+        let words = ["Plan", "Build", "Ship", "Learn"]
+        func fills(_ slide: Slide, _ geometry: String) -> [Color] {
+            slide.shapes.all.compactMap { shape in
+                guard let properties = shape.element.firstChild(named: "p:spPr"),
+                      properties.firstChild(named: "a:prstGeom")?[attribute: "prst"] == geometry else { return nil }
+                return properties.firstChild(named: "a:solidFill")?.firstChild(named: "a:srgbClr")?[attribute: "val"].map { Color($0) }
+            }
+        }
+        func type(_ slide: Slide, _ texts: [String]) -> [Color] {
+            slide.shapes.all.compactMap { shape in shape.textFrame?.paragraphs.first?.runs.first.flatMap { texts.contains($0.text) ? $0.color : nil } }
+        }
+        let milestones = try deck.timelineSlide("Title", milestones: words.map { ($0, "Done") }, style: style)
+        for (name, colors, minimum) in try [
+            ("process", fills(deck.processSlide("Title", steps: words, style: style), "ellipse"), 3.0),
+            ("pyramid", fills(deck.pyramidSlide("Title", levels: words, style: style), "trapezoid"), 3.0),
+            ("metrics", type(deck.metricsSlide("Title", metrics: words.map { ($0, "Label") }, style: style), words), 4.5),
+            ("timeline markers", fills(milestones, "ellipse"), 4.5), ("timeline labels", type(milestones, words), 4.5),
+        ] {
+            #expect(colors.count == 4, "\(name): \(colors)")
+            #expect(Set(colors).count == 4 && Set(colors).isDisjoint(with: [style.ink, .black, .white]), "\(name): \(colors)")
+            for color in colors { #expect(color.contrastRatio(with: style.background) >= minimum, "\(name): \(color)") }
+        }
+    }
+
     @Test func buildsOneOfEachValidatesAndReopens() throws {
         func build() throws -> Data {
             let deck = try Presentation()

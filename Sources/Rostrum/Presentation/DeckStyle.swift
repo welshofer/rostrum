@@ -152,8 +152,8 @@ public struct DeckStyle: Sendable, Equatable {
     /// The nth accent, 1-based and cyclic (accent(7) == accent(1)); never traps.
     public func accent(_ n: Int) -> Color {
         guard !accents.isEmpty else { return ink }
-        let i = ((n - 1) % accents.count + accents.count) % accents.count
-        return accents[i]
+        // Remainder first: `n - 1` overflows at Int.min.
+        return accents[(n % accents.count - 1 + accents.count) % accents.count]
     }
 
     /// A muted variant of `ink` that still clears WCAG AA (4.5:1) against `bg`.
@@ -181,18 +181,22 @@ public struct DeckStyle: Sendable, Equatable {
     }
 
     /// An accent nudged toward the background's opposite until it clears
-    /// `minimum` — keeping the brand hue where possible — else the ink color.
+    /// `minimum` — keeping the brand hue where possible — else the ink color,
+    /// or black or white when the ink does not clear it either.
     /// Defaults to WCAG AA for text (4.5:1); filled shapes want 3:1.
     static func legibleEmphasis(_ color: Color, on bg: Color, ink: Color,
                                 minimum: Double = 4.5) -> Color {
         if color.contrastRatio(with: bg) >= minimum { return color }
-        let toward: Color = bg.relativeLuminance < 0.5 ? .white : .black
+        // On a mid-tone background only one end is far enough away: white never
+        // reaches 3:1 on #999999. One of the two always reaches 4.5:1.
+        let opposite: Color = bg.relativeLuminance < 0.5 ? .white : .black
+        let toward = opposite.contrastRatio(with: bg) >= minimum ? opposite : (opposite == .white ? .black : .white)
         var out = color
         for _ in 0..<7 {
             out = out.mixed(with: toward, amount: 0.16)
             if out.contrastRatio(with: bg) >= minimum { return out }
         }
-        return ink
+        return ink.contrastRatio(with: bg) >= minimum ? ink : toward
     }
 
     /// Series colors for a plot: the deck's accents, each nudged until it
@@ -204,6 +208,17 @@ public struct DeckStyle: Sendable, Equatable {
     /// least one accent under 3:1 on their own canvas.
     public var plotColors: [Color] {
         accents.map { Self.legibleEmphasis($0, on: background, ink: ink, minimum: 3.0) }
+    }
+
+    /// Accent `n` for a filled shape on the background, as `plotColors` sets it
+    /// for a chart series: deepened or lightened only as far as 3:1 needs.
+    func plotColor(_ n: Int) -> Color {
+        Self.legibleEmphasis(accent(n), on: background, ink: ink, minimum: 3.0)
+    }
+
+    /// Accent `n` for type on the background, in the same way for 4.5:1.
+    func emphasis(_ n: Int) -> Color {
+        Self.legibleEmphasis(accent(n), on: background, ink: ink)
     }
 
     /// Accent `n` if it clears WCAG AA (4.5:1) on `bg`, else legible text.
