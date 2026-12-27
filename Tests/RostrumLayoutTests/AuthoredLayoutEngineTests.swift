@@ -288,6 +288,105 @@ import RostrumLayout
         #expect(try deck.serializedData() == before)
     }
 
+    /// Sets every character 0.6 em wide, as a bold substitute does, where the
+    /// shared layout guesses 0.42 em for a font it has no metrics for.
+    private static func wideFace(_ request: TextMeasureRequest) -> Double {
+        var lines = 0
+        for paragraph in request.text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var used = 0.0
+            lines += 1
+            for word in paragraph.split(separator: " ") {
+                let width = Double(word.count) * request.size * 0.6, space = used == 0 ? 0 : request.size * 0.3
+                if used > 0, used + space + width > request.width { lines += 1; used = width } else { used += space + width }
+            }
+        }
+        return (Double(lines) * request.size * 1.2).rounded(.up)
+    }
+
+    /// Without the title's font, two lines were counted as three: each guessed
+    /// line wrapped once more by itself. The slide, and with it the deck, failed.
+    @Test(arguments: Array(stride(from: 60, through: 120, by: 4)))
+    func aTitleInASubstituteFontIsMeasuredAsAWhole(length: Int) throws {
+        let words = "Renewals carried the year while new business slowed down in every region except the Nordics and Iberia where partners led"
+        let deck = try Presentation()
+        let slide = try deck.bulletSlide(String(words.prefix(length)), ["One"])
+        let title = try #require(slide.shapes.all.first { $0.placeholder?.type == "title" })
+        try AuthoredLayoutEngine(presentation: deck, measure: Self.wideFace).fitText(in: slide)
+        let run = try #require(title.textFrame?.paragraphs.first?.runs.first?.fontSize)
+        let scale = title.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit")?[attribute: "fontScale"].flatMap(Double.init) ?? 100_000
+        #expect(run * scale / 100_000 >= 24)
+        // What was accepted really fits when the whole title is set in that face.
+        let height = Self.wideFace(TextMeasureRequest(text: String(words.prefix(length)), font: "Any", size: run * scale / 100_000, bold: true, tracking: 0, width: title.frame.width.points))
+        #expect(height <= title.frame.height.points)
+    }
+
+    private func scale(_ shape: Shape) -> Double {
+        shape.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit")?[attribute: "fontScale"].flatMap(Double.init) ?? 100_000
+    }
+    private func plain(_ value: String, margin: Int = 0, indent: Int = 0) -> String {
+        "<a:p><a:pPr marL=\"\(margin * 12700)\" indent=\"\(indent * 12700)\"/><a:r><a:rPr sz=\"2000\"/><a:t>\(value)</a:t></a:r></a:p>"
+    }
+
+    /// The host gets a paragraph as it stands on the slide: with its breaks, in
+    /// the width that its first and its later lines share, and whole even where
+    /// PowerPoint has split it into runs of one style.
+    @Test func theHostSeesAParagraphAsItIsSet() throws {
+        let text = plain("Alpha beta gamma delta", margin: 20, indent: -20)
+            .replacingOccurrences(of: "</a:r>", with: "</a:r><a:br/><a:r><a:rPr sz=\"2000\"/><a:t>epsilon zeta </a:t></a:r><a:r><a:rPr sz=\"2000\"/><a:t>eta </a:t></a:r><a:r><a:rPr sz=\"2000\"/><a:t>theta</a:t></a:r>")
+            .replacingOccurrences(of: "sz=\"2000\"", with: "sz=\"2000\" cap=\"all\"")
+        let (deck, slide, _) = try specimen(text, width: 170, height: 125, registered: false)
+        var requests: [TextMeasureRequest] = []
+        _ = try? AuthoredLayoutEngine(presentation: deck, measure: { requests.append($0); return Self.wideFace($0) }).fitText(in: slide)
+        let whole = try #require(requests.first { $0.text.contains("ALPHA") && $0.text.contains("THETA") })
+        #expect(whole.text == "ALPHA BETA GAMMA DELTA\nEPSILON ZETA ETA THETA" && whole.width == 150)
+    }
+
+    /// The first paragraph counts too many lines by itself and the second too
+    /// few. Together they need 168 points in the substitute face.
+    @Test func oneLowEstimateDoesNotOffsetAnother() throws {
+        let text = plain("Cost cuts help meet cash flow") + plain("High risk slows deals", margin: 30)
+        let (deck, slide, shape) = try specimen(text, width: 120, height: 162, registered: false)
+        try AuthoredLayoutEngine(presentation: deck, measure: Self.wideFace).fitText(in: slide)
+        #expect(scale(shape) < 100_000)
+    }
+
+    /// What depends on where lines break, or on more than the text, is measured
+    /// line by line only. One such paragraph is enough for the whole box.
+    @Test(arguments: [
+        ("<a:pPr marL=\"254000\" indent=\"-254000\"><a:buChar char=\"•\"/></a:pPr>", "", "Alpha beta gamma delta epsilon", ""),
+        ("<a:pPr><a:buBlip><a:blip r:embed=\"rId9\"/></a:buBlip></a:pPr>", "", "Alpha beta gamma delta epsilon", ""),
+        ("<a:pPr algn=\"just\"/>", "", "Alpha beta gamma delta epsilon zeta eta", ""),
+        ("<a:pPr><a:lnSpc><a:spcPts val=\"3000\"/></a:lnSpc></a:pPr>", "", "Alpha beta gamma delta epsilon", ""),
+        // A decimal tab whose stop the text before the point has already passed is zero wide.
+        ("<a:pPr><a:tabLst><a:tab pos=\"12700\" algn=\"dec\"/></a:tabLst></a:pPr>", "", "\tAlpha. beta gamma delta epsilon", ""),
+        ("", "", "Alpha\tbeta gamma delta epsilon", ""),
+        ("", "baseline=\"30000\"", "Alpha beta gamma delta epsilon", ""),
+        ("", "", "Alpha beta gamma delta</a:t></a:r><a:br/><a:br/><a:r><a:rPr sz=\"2000\"/><a:t>epsilon", ""),
+        ("", "", "Alpha beta gamma </a:t></a:r><a:r><a:rPr sz=\"2400\"/><a:t>delta epsilon", ""),
+        ("", "", "Alpha beta gamma delta epsilon</a:t></a:r></a:p><a:p><a:pPr><a:buChar char=\"•\"/></a:pPr><a:r><a:rPr sz=\"2000\"/><a:t>One", ""),
+        ("", "", "Alpha beta</a:t></a:r><a:br/><a:r><a:rPr sz=\"2000\"/><a:t>gamma epsilon", "wrap=\"none\""),
+    ])
+    func textThatIsNotPlainIsMeasuredByLine(properties: String, style: String, text: String, body: String) throws {
+        let content = "<a:p>\(properties)<a:r><a:rPr sz=\"2000\" \(style)/><a:t>\(text)</a:t></a:r></a:p>"
+        var texts: [String] = []
+        // Somewhere between these heights the lines, one by one, stop fitting.
+        for height in stride(from: 30.0, through: 160, by: 5) {
+            let (deck, slide, _) = try specimen(content, width: 170, height: height, body: body, registered: false)
+            _ = try? AuthoredLayoutEngine(presentation: deck, measure: { texts.append($0.text); return Self.wideFace($0) }).fitText(in: slide)
+        }
+        #expect(!texts.isEmpty && !texts.contains { $0.contains("Alpha") && $0.contains("epsilon") })
+    }
+
+    /// Shaping drops the zero-width spaces at which this text may break. The
+    /// host would have counted three lines without them, where there are four.
+    @Test func textThatLosesItsBreaksInShapingIsMeasuredByLine() throws {
+        let words = Array(repeating: "iiiiiii", count: 4).joined(separator: "\u{200B}")
+        let (deck, slide, _) = try specimen("<a:p>" + run(words, size: 15) + "</a:p>", width: 90, height: 60)
+        #expect(throws: (any Error).self) {
+            try AuthoredLayoutEngine(presentation: deck, measure: { (Double($0.text.count) * 9 / $0.width).rounded(.up) * 18 }).fitText(in: slide)
+        }
+    }
+
     @Test(arguments: [0.0, 20.0]) func hostMeasurementUsesAvailableWidthRatherThanTightGlyphAdvance(inset: Double) throws {
         let (deck, slide, shape) = try specimen("<a:p>" + run("Short", size: 17) + "</a:p>", width: 300, height: 40)
         shape.textFrame?.setMargins(left: .points(inset), top: .zero, right: .points(inset), bottom: .zero)

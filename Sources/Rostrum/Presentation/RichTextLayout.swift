@@ -77,6 +77,21 @@ public struct RichTextLayout: Sendable {
     package let usedEmergencyLineBreak: Bool
     /// At least one laid-out line exceeded the available inline width.
     package let overflowsWidth: Bool
+    /// A paragraph that can be measured as a whole elsewhere.
+    package struct PlainParagraph: Sendable {
+        package let text: String
+        package let style: ResolvedTextRun
+        /// The width that the first and the later lines can both take.
+        package let width: Double
+        /// The height of its lines here, and their spacing as a multiple.
+        package let height: Double
+        package let lineSpacing: Double
+    }
+    /// Nil unless every paragraph is plain: in one style, wrapped in one column,
+    /// and without anything that depends on where a line breaks or on more than
+    /// the text, which is markers, tabs, stretched or raised text, empty lines and
+    /// exact line spacing.
+    package let plainParagraphs: [PlainParagraph]?
 
     /// Insets and verticalAnchor can override bodyPr for DrawingML table cells.
     /// Insets are ordered left/top/right/bottom; nil preserves the body value.
@@ -142,6 +157,8 @@ public struct RichTextLayout: Sendable {
         var emergencyLineBreak = false
         var measuredBottom = 0.0
         var trailingLineGap = 0.0
+        var plain: [PlainParagraph]? = wrap && (body[attribute: "vert"] ?? "horz") == "horz"
+            && (body[attribute: "numCol"] ?? "1") == "1" ? [] : nil
         var numberByLevel: [Int: Int] = [:]
 
         struct Atom {
@@ -946,6 +963,7 @@ public struct RichTextLayout: Sendable {
                                            paragraphIndex: paragraphIndex))
                 cursor += advance; lineAtoms = []; lineWidth = 0; firstLine = false
             }
+            let firstOutput = output.count, firstLimit = limit()
             while index < atoms.count {
                 if output.count >= lineLimit { didTruncate = true; break }
                 var atom = atoms[index]
@@ -1014,6 +1032,23 @@ public struct RichTextLayout: Sendable {
                         emptySpacing: spacingMetric(metrics, size: style.fontSize, style: style))
                 } else { emit(justify: justifyLastLine) }
             }
+            if plain != nil {
+                let text = atoms.map { $0.hard ? "\n" : $0.text }.joined()
+                let styles = Set(atoms.lazy.filter { !$0.hard }.map(\.styleIndex)).map { index in
+                    var style = runStyles[index]
+                    style.text = ""
+                    return style
+                }
+                // Shaping can drop characters, such as a zero-width space between two words.
+                if text == pieces.map(\.style.text).joined(),
+                   !hasTabs, bullet == nil, !hasPictureBullet, !justifiedAlignment, fixedSpacing == nil,
+                   !"\n\(text)\n".contains("\n\n"), let style = styles.first, styles.allSatisfy({ $0 == style }),
+                   style.baselineShift == 0, !style.smallCaps {
+                    plain?.append(PlainParagraph(text: text, style: style, width: min(firstLimit, limit()),
+                        height: output[firstOutput...].reduce(0) { $0 + $1.height },
+                        lineSpacing: percentageSpacing.map { $0 / 100000 } ?? defaultSpacing))
+                } else { plain = nil }
+            }
             if paragraphIndex < paragraphs.count - 1 || useEdgeParagraphSpacing {
                 cursor += spacing(child("a:spcAft"), relativeTo: emptyHeight)
             }
@@ -1036,6 +1071,7 @@ public struct RichTextLayout: Sendable {
         }
         for i in output.indices { output[i].baseline += offset }
         lines = output; contentHeight = cursor; truncated = didTruncate
+        plainParagraphs = didTruncate ? nil : plain
         usedEmergencyLineBreak = emergencyLineBreak
         overflowsWidth = overflowWidth
         fits = !didTruncate && !overflowWidth && cursor <= availableHeight + 0.01
