@@ -60,11 +60,23 @@ final class AppState {
     private(set) var recoverySourceURL: URL?
 
     // MARK: Compose form
+    /// The audience personas, after the neutral default. The generator receives
+    /// the selected label verbatim.
+    static let audiences = [
+        "General", "Executives", "Investors", "Government", "Customers",
+        "Colleagues", "Students & Educators", "Conference / Public",
+    ]
+    static let goals = ["inform", "persuade", "entertain", "inspire"]
+    static let slideCounts = 3...40
+
+    /// Never written to disk: what a deck is about can be confidential. The
+    /// choices below are only how someone likes their decks, so they are.
     var prompt = ""
-    var audience = "General"
-    var goal = "inform"
-    var slideCount = 12
-    var includeNotes = true
+    var audience = "General" { didSet { preferences.set(audience, forKey: Keys.audience) } }
+    var goal = "inform" { didSet { preferences.set(goal, forKey: Keys.goal) } }
+    var slideCount = 12 { didSet { if remembersSlideCount { preferences.set(slideCount, forKey: Keys.slideCount) } } }
+    @ObservationIgnored private var remembersSlideCount = true
+    var includeNotes = true { didSet { preferences.set(includeNotes, forKey: Keys.includeNotes) } }
     let templateSelection = TemplateSelectionModel()
     private var templateImportRevision = UUID()
 
@@ -378,6 +390,7 @@ final class AppState {
         static let recents = "recentStyles", imageProvider = "imageProviderID"
         static let useSmartArt = "useSmartArt"
         static let effort = "reasoningEffort", imageModel = "imageModel", imageQuality = "imageQuality"
+        static let audience = "audience", goal = "goal", slideCount = "slideCount", includeNotes = "includeNotes"
     }
 
     /// `skipKeychain` isolates every credential operation and disables live
@@ -417,6 +430,11 @@ final class AppState {
         favorites = Set(d.stringArray(forKey: Keys.favorites) ?? [])
         recents = d.stringArray(forKey: Keys.recents) ?? []
         useSmartArt = d.bool(forKey: Keys.useSmartArt)
+        // A value this version does not offer would leave its picker blank.
+        if let saved = d.string(forKey: Keys.audience), Self.audiences.contains(saved) { audience = saved }
+        if let saved = d.string(forKey: Keys.goal), Self.goals.contains(saved) { goal = saved }
+        if let saved = d.object(forKey: Keys.slideCount) as? Int, Self.slideCounts.contains(saved) { slideCount = saved }
+        if let saved = d.object(forKey: Keys.includeNotes) as? Bool { includeNotes = saved }
         refreshKeyAvailability()
     }
 
@@ -947,6 +965,15 @@ final class AppState {
         inspection = nil
         clearExportReport()
         phase = .home
+    }
+
+    /// Shorten a deck that did not fit in one answer. This is a way to finish
+    /// that deck, not a new preference, so the usual length is kept.
+    func useFewerSlides() {
+        remembersSlideCount = false
+        slideCount = max(Self.slideCounts.lowerBound, Int(Double(slideCount) * 0.6))
+        remembersSlideCount = true
+        startCreate()
     }
 
     /// Into the compose form, keeping whatever is already typed in it.

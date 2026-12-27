@@ -419,13 +419,6 @@ struct ComposeView: View {
     /// At the largest text sizes a phone's bar has room for Generate alone.
     private var movesDecksIntoForm: Bool { isCompact && dynamicTypeSize.isAccessibilitySize }
 
-    /// The Arcus audience personas, after the neutral default. The generator
-    /// receives the selected label verbatim.
-    private static let audiences = [
-        "General", "Executives", "Investors", "Government", "Customers",
-        "Colleagues", "Students & Educators", "Conference / Public",
-    ]
-
     /// iPhone-width layouts stack the Audience/Goal cards; everything wider
     /// keeps them side by side.
     private var isCompact: Bool {
@@ -485,14 +478,14 @@ struct ComposeView: View {
                         // of "" was never there for VoiceOver to hide. Name the
                         // picker properly, then hide the visible copy.
                         Picker("Audience", selection: $app.audience) {
-                            ForEach(Self.audiences, id: \.self) { Text($0).tag($0) }
+                            ForEach(AppState.audiences, id: \.self) { Text($0).tag($0) }
                         }
                         .pickerStyle(.menu).labelsHidden()
                         .accessibilityLabel("Audience")
                     }
                     Card(title: "GOAL", systemImage: "target") {
                         Picker("Goal", selection: $app.goal) {
-                            ForEach(["inform", "persuade", "entertain", "inspire"], id: \.self) { Text($0.capitalized).tag($0) }
+                            ForEach(AppState.goals, id: \.self) { Text($0.capitalized).tag($0) }
                         }
                         .pickerStyle(.segmented).labelsHidden()
                         .accessibilityLabel("Goal")
@@ -505,7 +498,7 @@ struct ComposeView: View {
                     (isCompact ? AnyLayout(VStackLayout(spacing: 14))
                                : AnyLayout(HStackLayout(spacing: 16))) {
                         Stepper("\(app.slideCount) slides  ·  ≈ \(Int(Double(app.slideCount) * 1.5)) min",
-                                value: $app.slideCount, in: 3...40)
+                                value: $app.slideCount, in: AppState.slideCounts)
                         if !isCompact { Spacer() }
                         Toggle("Speaker notes", isOn: $app.includeNotes).toggleStyle(.switch)
                     }
@@ -1010,10 +1003,7 @@ struct FailedView: View {
         case .responseTruncated:
             // The deck did not fit. Shorten it here rather than making the user
             // find the stepper and guess.
-            Button("Use Fewer Slides") {
-                app.slideCount = max(3, Int(Double(app.slideCount) * 0.6))
-                app.startCreate()
-            }
+            Button("Use Fewer Slides") { app.useFewerSlides() }
             .buttonStyle(.glassProminent).controlSize(.large)
         case .noKey, .authFailed, .keyUnreadable:
             #if os(macOS)
