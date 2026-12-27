@@ -13,12 +13,11 @@ import Rostrum
     }
     @Test func preparedCopyIsHiddenThenListedAndReopensWithExactBytes() throws {
         let f = try fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
-        let copy = try DeckStorage.prepareDeckCopy(from: f.source, title: "Cell appearance", into: f.library,
-                                                   now: Date(timeIntervalSince1970: 0))
+        let copy = try DeckStorage.prepareDeckCopy(from: f.source, title: "Cell appearance", into: f.library)
         defer { copy.discard() }
         #expect(DeckLibrary.decks(in: f.library).isEmpty)
         let saved = try copy.commit()
-        #expect(saved.lastPathComponent.hasPrefix("Cell appearance-19700101T000000Z-"))
+        #expect(saved.lastPathComponent == "Cell appearance.pptx")
         #expect(DeckLibrary.decks(in: f.library).map { $0.url.resolvingSymlinksInPath() } == [saved.resolvingSymlinksInPath()])
         #expect(try Data(contentsOf: saved) == f.bytes)
         #expect(throws: (any Error).self) { try copy.commit() }
@@ -26,21 +25,52 @@ import Rostrum
         #expect(try Data(contentsOf: f.source) == f.bytes)
         #expect(try Presentation(contentsOf: saved).serializedData() == f.bytes)
     }
-    @Test func repeatedRunsAndEvenForcedDestinationCollisionNeverReplaceExistingDecks() throws {
+    @Test func repeatedSavesAreNumberedAndNeverReplaceAnEarlierDeck() throws {
         let f = try fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
-        let date = Date(timeIntervalSince1970: 0), id = UUID()
-        let first = try DeckStorage.prepareDeckCopy(from: f.source, title: "Same demo", into: f.library, now: date, identifier: id)
+        // Two copies are staged before either is saved, as two runs that finish
+        // together would be: choosing the name while staging would collide.
+        let first = try DeckStorage.prepareDeckCopy(from: f.source, title: "Same demo", into: f.library)
+        let second = try DeckStorage.prepareDeckCopy(from: f.source, title: "Same demo", into: f.library)
         let saved = try first.commit()
         let userEdited = Data("existing user edit".utf8)
         try userEdited.write(to: saved)
-        let collision = try DeckStorage.prepareDeckCopy(from: f.source, title: "Same demo", into: f.library, now: date, identifier: id)
-        defer { collision.discard() }
-        #expect(throws: (any Error).self) { try collision.commit() }
+        let third = try DeckStorage.prepareDeckCopy(from: f.source, title: "Same demo", into: f.library)
+        let later = try [second.commit(), third.commit()]
+        #expect(([saved] + later).map(\.lastPathComponent) == ["Same demo.pptx", "Same demo 2.pptx", "Same demo 3.pptx"])
         #expect(try Data(contentsOf: saved) == userEdited)
-        let next = try DeckStorage.prepareDeckCopy(from: f.source, title: "Same demo", into: f.library, now: date)
-        let nextURL = try next.commit()
-        #expect(saved != nextURL && DeckLibrary.decks(in: f.library).count == 2)
-        #expect(try Data(contentsOf: nextURL) == f.bytes)
+        for url in later { #expect(try Data(contentsOf: url) == f.bytes) }
+        #expect(DeckLibrary.decks(in: f.library).count == 3)
+
+        // A deleted deck leaves a gap that both of these saw. The one that
+        // finds it filled goes past the numbers already in use.
+        try FileManager.default.removeItem(at: saved)
+        let gap = try [1, 2].map { _ in try DeckStorage.prepareDeckCopy(from: f.source, title: "same demo", into: f.library) }
+        #expect(try gap.map { try $0.commit().lastPathComponent } == ["same demo.pptx", "same demo 4.pptx"])
+    }
+
+    /// Checking for a name and then renaming lets two saves land on one file.
+    @Test func savesAtTheSameMomentEachKeepTheirOwnFile() async throws {
+        let f = try fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
+        for round in 0..<20 {
+            let library = f.root.appendingPathComponent("Round \(round)")
+            let copies = try (0..<8).map { _ in try DeckStorage.prepareDeckCopy(from: f.source, title: "Rush", into: library) }
+            let saved = try await withThrowingTaskGroup(of: URL.self) { group in
+                for copy in copies { group.addTask { try copy.commit() } }
+                return try await group.reduce(into: Set<String>()) { $0.insert($1.lastPathComponent) }
+            }
+            #expect(saved.count == 8 && DeckLibrary.decks(in: library).count == 8)
+        }
+    }
+
+    /// Anything with the name counts as taken, even a link to nowhere.
+    @Test func aBrokenLinkWithTheNameIsLeftAlone() throws {
+        let f = try fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
+        let staged = try DeckStorage.prepareDeckCopy(from: f.source, title: "Linked", into: f.library)
+        let link = f.library.appendingPathComponent("Linked.pptx")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: f.root.appendingPathComponent("gone.pptx"))
+        #expect(try staged.commit().lastPathComponent == "Linked 2.pptx")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == f.root.appendingPathComponent("gone.pptx").path)
+        #expect(try DeckStorage.prepareDeckCopy(from: f.source, title: "Linked", into: f.library).commit().lastPathComponent == "Linked 3.pptx")
     }
     @Test func discardAndCopyFailureLeaveNoListedOrTemporaryDecks() throws {
         let f = try fixture(); defer { try? FileManager.default.removeItem(at: f.root) }

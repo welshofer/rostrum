@@ -82,8 +82,8 @@ separately; passing a demo is not a claim of perfect PowerPoint rendering.
 
 Every completed **Run Demo** or **Run All** result is automatically saved as a
 new PowerPoint deck in your library, including results with reported findings
-or failed checks. Filenames include the demo title, timestamp and a unique ID;
-rerunning a demo preserves earlier decks. The saved-results summary lists every
+or failed checks. Files are named after the demo, and a repeat run adds a number
+instead of replacing an earlier deck. The saved-results summary lists every
 demo deck and its slide count. On macOS, **Reveal in Finder** selects the saved
 PowerPoint file and **Reveal All in Finder** selects the whole batch; no share
 extension is needed. **Inspect Result** opens the saved copy. Inspecting a result
@@ -490,10 +490,12 @@ Keys and provider choice are wired end-to-end (§10 / invariant I1):
   on December 26, 2026. Model availability still depends on the API project.
 - `Storage/DeckLibrary.swift` and `App/AppState.swift` load, rename and delete
   saved deck files. This is a file-backed library, not a pending SwiftData store.
-- `Providers/PriceTable.swift` supplies estimates displayed by AppState. These
-  are historical estimates, not a provider billing reconciliation. The new
-  reasoning models have no preflight dollar estimate: reasoning and image usage
-  vary, and Lectern does not substitute a legacy model's price.
+- The result screen says what the text requests cost: `DeckGenerator` adds up the
+  tokens OpenAI reports for the draft, repair and polish, and
+  `Providers/PriceTable.swift` applies list prices. It is not a reconciliation of
+  the OpenAI invoice: cached-input discounts, images and requests that failed
+  before returning usage are not included. There is no estimate before a run,
+  because reasoning varies too much to predict.
 - Generation cancellation is available in ContentView and invalidates the
   active RunGate before cancelling its task. Tests cover stale run rejection.
 - While a deck is being written, Lectern keeps an iPhone or iPad from locking and
