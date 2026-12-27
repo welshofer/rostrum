@@ -547,7 +547,9 @@ struct ComposeView: View {
                     Image(systemName: "doc.fill").font(.title2).foregroundStyle(.tint)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(g.name).font(.headline).lineLimit(1)
-                        Text("\(g.pageCount) pages · grounding on\(g.truncated ? " (truncated)" : "")")
+                        Text(g.summary)
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Generating sends this text to OpenAI, not the PDF itself.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -570,13 +572,18 @@ struct ComposeView: View {
                         .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6]))
                         .foregroundStyle(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.4))
                 )
-                if let err = app.groundingError {
-                    Label(err, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                }
+            }
+            // Under either state: a PDF that could not replace the current one
+            // would otherwise fail without a word and leave the old one in use.
+            if let err = app.groundingError {
+                Label(err, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
+            // A file that is not a PDF goes through as well, to be refused with
+            // a reason rather than leaving the old PDF in use without a word.
+            let files = urls.filter(\.isFileURL)
+            guard let url = files.first(where: { $0.pathExtension.lowercased() == "pdf" }) ?? files.first else { return false }
             Task { await app.attachPDF(url) }
             return true
         } isTargeted: { dropTargeted = $0 }

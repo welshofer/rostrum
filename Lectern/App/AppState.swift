@@ -112,7 +112,7 @@ final class AppState {
     private(set) var groundingLoading = false
     private(set) var groundingError: String?
     @ObservationIgnored private var groundingImportRevision = UUID()
-    @ObservationIgnored private var groundingTask: Task<PDFGrounding.Source?, Never>?
+    @ObservationIgnored private var groundingTask: Task<(source: PDFGrounding.Source?, problem: String), Never>?
 
     // MARK: Library — the decks already on disk
     private(set) var library: [DeckFile] = []
@@ -765,13 +765,15 @@ final class AppState {
         groundingLoading = true
         groundingError = nil
 
-        let worker = Task<PDFGrounding.Source?, Never> {
+        let worker = Task<(source: PDFGrounding.Source?, problem: String), Never> {
             let needsScope = url.startAccessingSecurityScopedResource()
             defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
-            return await extract(url)
+            if let source = await extract(url) { return (source, "") }
+            // Asked here because the file cannot be read once access ends.
+            return (nil, Task.isCancelled ? "" : await PDFGrounding.problem(with: url))
         }
         groundingTask = worker
-        let source = await withTaskCancellationHandler {
+        let (source, problem) = await withTaskCancellationHandler {
             await worker.value
         } onCancel: {
             worker.cancel()
@@ -785,7 +787,8 @@ final class AppState {
         if let source {
             grounding = source
         } else {
-            groundingError = "No selectable text in that PDF (scans need OCR)."
+            groundingError = "“\(url.lastPathComponent)” \(problem)"
+                + (grounding.map { " Still using “\($0.name)”." } ?? "")
         }
         groundingLoading = false
     }

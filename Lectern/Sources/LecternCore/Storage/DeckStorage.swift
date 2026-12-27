@@ -15,8 +15,8 @@ public enum DeckStorage {
     /// generation leaves behind.
     ///
     /// Application Support, not the decks folder. That file is the model's
-    /// rendering of the user's prompt plus up to 40,000 characters lifted from
-    /// whatever PDF they attached, and on iOS the decks folder is published to
+    /// rendering of the user's prompt plus the text lifted from whatever PDF
+    /// they attached, and on iOS the decks folder is published to
     /// the Files app. App-owned data belongs in the app's own directory; only
     /// the decks were ever in the wrong place.
     public static func diagnosticsDirectory(appSupport: URL) -> URL {
@@ -28,8 +28,8 @@ public enum DeckStorage {
 
     /// Delete diagnostics older than `olderThan`.
     ///
-    /// These files are the model's rendering of the user's prompt plus up to
-    /// 40,000 characters lifted from whatever PDF they attached. Keeping one
+    /// These files are the model's rendering of the user's prompt plus the text
+    /// lifted from whatever PDF they attached. Keeping one
     /// while a failure is being investigated is the point; keeping every one
     /// forever is a liability nobody asked for, and until now nothing ever
     /// deleted them.
