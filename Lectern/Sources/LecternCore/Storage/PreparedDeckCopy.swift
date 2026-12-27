@@ -6,20 +6,16 @@ import Glibc
 #endif
 
 public extension DeckStorage {
-    /// A copied deck that is not listed until its owner accepts the operation.
+    /// A finished deck that is not listed until its owner accepts the operation.
     /// Prepare off-main, then commit only after checking the current run token.
     /// Discard abandoned work; neither operation changes the source document.
     struct PreparedDeckCopy: Sendable {
         private let staged: URL
         private let directory: URL
         private let name: String
-        /// The first number that was free while copying, so that a folder with
-        /// many earlier copies is searched there and not in `commit()`.
-        private let firstNumber: Int
 
         fileprivate init(staged: URL, directory: URL, name: String) {
             self.staged = staged; self.directory = directory; self.name = name
-            firstNumber = Self.freeNumber(for: name, in: directory, from: 1)
         }
 
         private static func fileName(_ name: String, _ number: Int) -> String {
@@ -27,7 +23,7 @@ public extension DeckStorage {
         }
 
         /// Lists the folder once, however many copies it already holds. Ignores
-        /// case, as most Mac volumes do.
+        /// case: iOS tells `Review` and `review` apart, a Mac or OneDrive does not.
         private static func freeNumber(for name: String, in directory: URL, from start: Int) -> Int {
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
             let taken = Set(entries.map { $0.lowercased() })
@@ -42,15 +38,18 @@ public extension DeckStorage {
         /// save can finish in between.
         @discardableResult
         public func commit() throws -> URL {
-            var number = firstNumber
+            // One save at a time finds a name and takes it.
+            Self.naming.lock(); defer { Self.naming.unlock() }
+            var number = 1
             while true {
+                number = Self.freeNumber(for: name, in: directory, from: number)
                 let destination = directory.appendingPathComponent(Self.fileName(name, number))
                 if try Self.publish(staged, as: destination) { return destination }
-                number = Self.freeNumber(for: name, in: directory, from: number + 1)
+                number += 1   // another program took it in the meantime
             }
         }
 
-        private static let fallback = NSLock()
+        private static let naming = NSLock()
 
         /// Give the finished file its name in one step that fails when the name
         /// is taken. FileManager looks first and renames second, so a deck saved
@@ -71,8 +70,6 @@ public extension DeckStorage {
             code = attempt { renamex_np($0, $1, UInt32(RENAME_EXCL)) }
             #endif
             if code == ENOTSUP {
-                // The rest takes more than one step, so one save at a time.
-                fallback.lock(); defer { fallback.unlock() }
                 // A new hard link never replaces anything either.
                 code = attempt { link($0, $1) }
                 if code == 0 {
@@ -129,19 +126,26 @@ public extension DeckStorage {
     /// Copy original bytes to a hidden temporary file in the destination volume.
     /// A completed file becomes visible through a final non-overwriting rename.
     static func prepareDeckCopy(from source: URL, title: String, into directory: URL) throws -> PreparedDeckCopy {
-        let manager = FileManager.default
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         let sanitized = DeckLibrary.sanitizedName(title)
         var label = ""
         for character in sanitized {
             guard label.utf8.count + String(character).utf8.count <= 120 else { break }
             label.append(character)
         }
-        if label.isEmpty { label = "Library Demo" }
+        return try prepareDeck(named: label.isEmpty ? "Library Demo" : label, in: directory) {
+            try FileManager.default.copyItem(at: source, to: $0)
+        }
+    }
+
+    /// Write a deck to a hidden temporary file in the folder it belongs in.
+    /// `name` must already be fit for a file: see `DeckLibrary.fileName`.
+    internal static func prepareDeck(named name: String, in directory: URL, write: (URL) throws -> Void) throws -> PreparedDeckCopy {
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         let staged = directory.appendingPathComponent(".library-demo-" + UUID().uuidString + ".pending")
         do {
-            try manager.copyItem(at: source, to: staged)
-            return PreparedDeckCopy(staged: staged, directory: directory, name: label)
+            try write(staged)
+            return PreparedDeckCopy(staged: staged, directory: directory, name: name)
         } catch {
             try? manager.removeItem(at: staged)
             throw error

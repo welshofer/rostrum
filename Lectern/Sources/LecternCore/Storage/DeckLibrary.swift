@@ -90,9 +90,10 @@ public enum DeckLibrary {
 
     /// Give a deck a different name, keeping it where it is.
     ///
-    /// Deck names are model-generated slugs — `paperbanana-automating-academic-
-    /// illustration-for-ai-scientis-2-rebranded` is a real one — and the
-    /// library is now the first thing the app shows, so the name is worth being
+    /// The title a model gives a deck is not always what the user would call it,
+    /// decks from before titles became file names still carry slugs like
+    /// `paperbanana-automating-academic-illustration-for-ai-scientis-2`, and the
+    /// library is the first thing the app shows, so the name is worth being
     /// able to fix. This renames the file rather than storing a display name
     /// beside it: the deck is the document, and it should read the same in
     /// Finder as it does here.
@@ -185,6 +186,21 @@ public enum DeckLibrary {
             case .nameTaken(let name): "There is already a deck called “\(name)”."
             }
         }
+    }
+
+    /// The file name for a deck Lectern wrote: its title, as a person would
+    /// type it. Also leaves out what Windows and OneDrive refuse, because decks
+    /// get shared; someone renaming their own file is not held to that.
+    static func fileName(forTitle title: String) -> String {
+        let words = title.replacingOccurrences(of: "_vti_", with: " vti ", options: .caseInsensitive)
+            .components(separatedBy: CharacterSet(charactersIn: "\"*<>?|/:\\"))
+            .joined(separator: " ")
+            .split(whereSeparator: \.isWhitespace)
+        let name = sanitizedName(words.joined(separator: " "))
+        if name.isEmpty { return "Deck" }
+        // Windows keeps these for devices, whatever follows the dot.
+        let device = name.range(of: #"^(con|prn|aux|nul|(com|lpt)[0-9¹²³])(\.|$)"#, options: [.regularExpression, .caseInsensitive])
+        return device == nil ? name : "Deck " + name
     }
 
     /// Strip what a filename cannot carry, rather than refusing the whole name.

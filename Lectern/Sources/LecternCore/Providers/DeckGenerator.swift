@@ -76,8 +76,8 @@ public actor DeckGenerator {
     ///
     /// The caller passes a diagnostics directory rather than the decks folder.
     /// This file is the app's, not the user's — and it is the model's rendering
-    /// of their prompt plus up to 40,000 characters lifted from whatever PDF
-    /// they attached, so it has no business sitting among their documents
+    /// of their prompt plus the text lifted from whatever PDF they attached,
+    /// so it has no business sitting among their documents
     /// (on iOS the decks folder is published to Files and USB file sharing).
     /// There is no fallback: when `directory` is the decks folder itself the
     /// draft is not written at all and this returns `nil`.
