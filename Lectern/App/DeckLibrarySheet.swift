@@ -23,15 +23,7 @@ struct DeckLibrarySheet: View {
 
     /// Matching is on the words a person would actually remember, in any
     /// order, rather than the whole string.
-    private var visibleDecks: [DeckFile] {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return app.library }
-        let needles = trimmed.lowercased().split(separator: " ").map(String.init)
-        return app.library.filter { deck in
-            let name = deck.name.lowercased()
-            return needles.allSatisfy { name.contains($0) }
-        }
-    }
+    private var visibleDecks: [DeckFile] { DeckSearch.matching(query, in: app.library) }
 
     var body: some View {
         NavigationStack {
@@ -111,7 +103,7 @@ struct DeckLibrarySheet: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Your decks").font(.title2.bold())
+                Text(query.allSatisfy(\.isWhitespace) ? "Your decks" : "Search results").font(.title2.bold())
                 Text(app.library.isEmpty
                      ? "Saved to \(Self.folderName)"
                      : "\(app.library.count) in \(Self.folderName)")
