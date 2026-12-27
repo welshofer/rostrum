@@ -48,6 +48,9 @@ struct LecternApp: App {
             ContentView()
                 .environment(app)
                 #if os(macOS)
+                // A deck opened from Finder goes to the window that is already
+                // there, not to a second one showing the same state.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onAppear { delegate.app = app }
                 #endif
         }
@@ -89,7 +92,7 @@ struct LecternApp: App {
             // Export lives inside the result of this, not beside it: you
             // cannot sensibly export a deck you have not opened.
             Button("Inspect Deck…") { app.chooseDeckToInspect() }
-                .keyboardShortcut("i")
+                .keyboardShortcut("o")
                 .disabled(app.phase == .generating || app.phase == .inspecting)
             Button("Your Decks") { app.isShowingLibrary = true }
                 .keyboardShortcut("l")

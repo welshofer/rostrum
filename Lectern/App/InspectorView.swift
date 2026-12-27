@@ -17,6 +17,7 @@ struct InspectorView: View {
     @State private var notesPreviewRequest: NotesPagePreviewRequest?
     #if os(macOS)
     @State private var choosingExportDestination = false
+    @State private var exportPanel: NSOpenPanel?
     #else
     /// A folder-picker failure worth a word. macOS never reaches this — it uses
     /// an `NSOpenPanel` (see `chooseExportDestination`) — so the surface lives
@@ -56,6 +57,11 @@ struct InspectorView: View {
         .sheet(item: $notesPreviewRequest) { request in
             NotesPagePreviewView(request: request)
         }
+        #if os(macOS)
+        // A deck opened from Finder replaces this screen but not an AppKit
+        // panel, whose answer would then export the wrong deck.
+        .onDisappear { exportPanel?.cancel(nil) }
+        #endif
         // ⇧⌘E from the menu bar opens the same chooser as the button below.
         .onChange(of: app.exportRequests) {
             guard let inspection = app.inspection else { return }
@@ -415,9 +421,11 @@ struct InspectorView: View {
 
         let handle: (NSApplication.ModalResponse) -> Void = { response in
             choosingExportDestination = false
-            guard response == .OK, let url = panel.url else { return }
+            exportPanel = nil
+            guard response == .OK, let url = panel.url, app.inspection?.fileURL == inspection.fileURL else { return }
             app.exportInspected(into: url)
         }
+        exportPanel = panel
         // A sheet on the window it belongs to when there is one; the panel's
         // own modal session when there is not.
         if let window = NSApp.mainWindow ?? NSApp.keyWindow, window.attachedSheet == nil {
@@ -461,22 +469,50 @@ struct InspectorView: View {
     // MARK: - Actions
 
     private func actionBar(_ inspection: DeckInspection) -> some View {
-        HStack(spacing: 12) {
-            Button { app.goHome() } label: { Label("Done", systemImage: "chevron.left") }
-                .buttonStyle(.glass)
-            Spacer()
+        VStack(alignment: .leading, spacing: 8) {
             if let problem = app.exportProblem, app.exportSummary == nil {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange).lineLimit(2)
             }
+            // A phone has room for one full label, not three. The way back is
+            // in the navigation bar there as well.
+            ViewThatFits(in: .horizontal) {
+                actions(inspection, compact: false)
+                actions(inspection, compact: true)
+                actions(inspection, compact: true, shortExport: "Export…")
+            }
+        }
+        .controlSize(.large)
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private func actions(_ inspection: DeckInspection, compact: Bool, shortExport: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            if !compact {
+                Button { app.goHome() } label: { Label("Done", systemImage: "chevron.left") }
+                    .buttonStyle(.glass)
+            }
+            Spacer(minLength: 0)
             Button { app.chooseDeckToInspect() } label: {
-                Label("Open Another", systemImage: "folder")
+                if compact {
+                    Label("Open Another", systemImage: "folder").labelStyle(.iconOnly)
+                } else {
+                    Label("Open Another", systemImage: "folder")
+                }
             }
             .buttonStyle(.glass)
             Button { chooseExportDestination(for: inspection) } label: {
-                Label("Export Everything…", systemImage: "square.and.arrow.down.on.square")
-                    .font(.body.weight(.semibold)).padding(.horizontal, 6)
+                Group {
+                    if let shortExport {
+                        Text(shortExport)
+                    } else {
+                        Label("Export Everything…", systemImage: "square.and.arrow.down.on.square")
+                    }
+                }
+                .font(.body.weight(.semibold)).padding(.horizontal, 6)
             }
+            .accessibilityLabel("Export Everything…")
             .buttonStyle(.glassProminent)
             #if os(macOS)
             .disabled(app.isExporting || choosingExportDestination)
@@ -485,9 +521,8 @@ struct InspectorView: View {
             #endif
             .help("Write this deck's text, media and chart data into a folder")
         }
-        .controlSize(.large)
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .background(.bar)
+        // Shrink before wrapping: the largest text sizes do not fit either way.
+        .lineLimit(1).minimumScaleFactor(0.6)
     }
 
     private var exportingOverlay: some View {

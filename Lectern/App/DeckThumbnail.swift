@@ -72,13 +72,21 @@ final class DeckThumbnailStore {
     /// worst-case memory (a couple of hundred small thumbnails).
     static let defaultCapacity = 128
 
+    typealias Draw = @MainActor (URL, CGFloat, CGFloat) async -> Image?
+
     private var images: BoundedCache<String, Image>
     private var inFlight: [String: Task<Image?, Never>] = [:]
+    private let retryDelays: [Duration]
+    private let draw: Draw
 
-    /// Custom-capacity initialiser: production uses the default; tests pass a
-    /// small cap to assert the cache stays bounded without the shared singleton.
-    init(capacity: Int = DeckThumbnailStore.defaultCapacity) {
+    /// Production uses the defaults; tests pass a small cap, and their own way
+    /// of drawing, to avoid the shared singleton and a live Quick Look request.
+    init(capacity: Int = DeckThumbnailStore.defaultCapacity,
+         retryDelays: [Duration] = [.seconds(1), .seconds(4)],
+         draw: @escaping Draw = DeckThumbnailStore.quickLook) {
         images = BoundedCache(capacity: capacity)
+        self.retryDelays = retryDelays
+        self.draw = draw
     }
 
     /// A hit means the grid can draw immediately, with no async work at all —
@@ -96,12 +104,33 @@ final class DeckThumbnailStore {
         return "\(url.path)|\(version.timeIntervalSince1970)|\(pointWidth)|\(scaleHundredths)"
     }
 
-    func thumbnail(url: URL, key: String, width: CGFloat, scale: CGFloat) async -> Image? {
+    /// The cover of a deck on screen, asking again when there is none.
+    ///
+    /// Quick Look starts its Office renderer on the first request, which can
+    /// time out while the next one succeeds. Asked only once, that deck stayed
+    /// gray until the app was opened again. The waiting belongs to the caller:
+    /// a cover that has scrolled away, or whose file is gone, stops asking.
+    func cover(url: URL, version: Date, key: String, width: CGFloat, scale: CGFloat) async -> Image? {
+        for delay in [.zero] + retryDelays {
+            if delay > .zero {
+                guard (try? await Task.sleep(for: delay)) != nil, await Self.modified(url) == version else { return nil }
+            }
+            guard !Task.isCancelled else { return nil }
+            if let image = await thumbnail(url: url, version: version, key: key, width: width, scale: scale) { return image }
+        }
+        return nil
+    }
+
+    func thumbnail(url: URL, version: Date? = nil, key: String, width: CGFloat, scale: CGFloat) async -> Image? {
         if let hit = cached(key) { return hit }
         if let running = inFlight[key] { return await running.value }
 
-        let task = Task<Image?, Never> {
-            await Self.generate(url: url, width: width, scale: scale)
+        let task = Task<Image?, Never> { [draw] in
+            guard let image = await draw(url, width, scale) else { return nil }
+            // The key names one version of the file. If another took its place
+            // while this was drawn, the picture is not of that version.
+            if let version, await Self.modified(url) != version { return nil }
+            return image
         }
         inFlight[key] = task
         // The in-flight map is its own small cache and must not leak either.
@@ -129,7 +158,7 @@ final class DeckThumbnailStore {
     /// This used to ask for 640×400 whatever the caller did with it — at 2×
     /// that is 1280×800 of bitmap per card, and the list drew it into 44×25
     /// points. Twelve oversized decodes is both the memory and the frames.
-    private static func generate(url: URL, width: CGFloat, scale: CGFloat) async -> Image? {
+    static func quickLook(url: URL, width: CGFloat, scale: CGFloat) async -> Image? {
         let request = QLThumbnailGenerator.Request(
             fileAt: url,
             size: CGSize(width: width, height: (width * 9 / 16).rounded()),
@@ -142,6 +171,14 @@ final class DeckThumbnailStore {
         #else
         return Image(uiImage: generated.uiImage)
         #endif
+    }
+
+    /// Off the main actor: a file in a cloud folder can take a while to answer.
+    @concurrent
+    nonisolated private static func modified(_ url: URL) async -> Date? {
+        var url = url
+        url.removeAllCachedResourceValues()
+        return try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 }
 
@@ -201,8 +238,8 @@ struct DeckThumbnail: View {
                 failedKey = nil
                 return
             }
-            let fetched = await DeckThumbnailStore.shared.thumbnail(
-                url: url, key: requestKey, width: width, scale: displayScale)
+            let fetched = await DeckThumbnailStore.shared.cover(
+                url: url, version: version, key: requestKey, width: width, scale: displayScale)
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                 if let fetched {

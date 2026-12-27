@@ -115,6 +115,24 @@ struct ContentView: View {
                       allowedContentTypes: Self.deckTypes) { result in
             importError = FileImportOutcome.handle(result) { app.inspect(deckAt: $0) }
         }
+        // Finder's Open With, a deck dropped on the Dock icon, the Files app.
+        .onOpenURL { url in
+            importError = app.open(url)
+            #if os(iOS)
+            if app.phase != .generating { showSettings = false }
+            #endif
+        }
+        #if os(macOS)
+        // The menu now shows the standard Command-O; Command-I came first and
+        // still works for anyone used to it.
+        .background {
+            Button("") { app.chooseDeckToInspect() }
+                .keyboardShortcut("i")
+                .disabled(app.phase == .generating || app.phase == .inspecting)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+        #endif
         .alert("Couldn't open that deck",
                isPresented: Binding(get: { importError != nil },
                                     set: { if !$0 { importError = nil } })) {
@@ -396,6 +414,10 @@ struct ComposeView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// At the largest text sizes a phone's bar has room for Generate alone.
+    private var movesDecksIntoForm: Bool { isCompact && dynamicTypeSize.isAccessibilitySize }
 
     /// The Arcus audience personas, after the neutral default. The generator
     /// receives the selected label verbatim.
@@ -522,6 +544,7 @@ struct ComposeView: View {
                 }
 
                 groundingCard
+                if movesDecksIntoForm { decksButton }
             }
             .padding(20)
             .frame(maxWidth: 760)
@@ -604,46 +627,65 @@ struct ComposeView: View {
     }
 
     private var generateBar: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                if app.isTestSession {
-                    Label(AppState.testSessionAdvice, systemImage: "testtube.2")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else if app.keyStorageUnavailable {
-                    Label("Keychain access is unavailable. Retry in \(AppState.settingsHint).", systemImage: "lock")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else if !app.hasKey {
-                    Label("Add an API key in \(AppState.settingsHint) to generate", systemImage: "key")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    Text("\(app.slideCount) slides · \(modelLabel(app.model)) · \(app.reasoningEffort.label) effort"
-                         + (app.costEstimate.map { " · ~\($0) est." } ?? ""))
-                        .font(.callout).foregroundStyle(.secondary)
+        Group {
+            if isCompact {
+                // Beside the buttons, a phone has room for one word per line.
+                VStack(alignment: .leading, spacing: 10) {
+                    generationStatus
+                    HStack(spacing: 14) {
+                        if !movesDecksIntoForm { decksButton; Spacer(minLength: 0) }
+                        generateButton
+                    }
                 }
+            } else {
+                HStack(spacing: 14) { generationStatus; Spacer(); decksButton; generateButton }
             }
-            Spacer()
-            // Only once there is something to show. An empty library behind a
-            // button is a dead end offered to someone who has never generated
-            // anything.
-            if !app.library.isEmpty {
-                Button { app.isShowingLibrary = true } label: {
-                    Label("\(app.library.count) deck\(app.library.count == 1 ? "" : "s")",
-                          systemImage: "rectangle.stack")
-                }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .help("Decks you've already generated")
-            }
-            Button { app.generate() } label: {
-                Label("Generate", systemImage: "sparkles").font(.body.weight(.semibold)).padding(.horizontal, 6)
-            }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!app.canGenerate)
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.bar)
+    }
+
+    @ViewBuilder private var generationStatus: some View {
+        if app.isTestSession {
+            Label(AppState.testSessionAdvice, systemImage: "testtube.2")
+                .font(.callout).foregroundStyle(.secondary)
+        } else if app.keyStorageUnavailable {
+            Label("Keychain access is unavailable. Retry in \(AppState.settingsHint).", systemImage: "lock")
+                .font(.callout).foregroundStyle(.secondary)
+        } else if !app.hasKey {
+            Label("Add an API key in \(AppState.settingsHint) to generate", systemImage: "key")
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            Text("\(app.slideCount) slides · \(modelLabel(app.model)) · \(app.reasoningEffort.label) effort"
+                 + (app.costEstimate.map { " · ~\($0) est." } ?? ""))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Only once there is something to show. An empty library behind a button
+    /// is a dead end offered to someone who has never generated anything.
+    @ViewBuilder private var decksButton: some View {
+        if !app.library.isEmpty {
+            Button { app.isShowingLibrary = true } label: {
+                Label("\(app.library.count) deck\(app.library.count == 1 ? "" : "s")",
+                      systemImage: "rectangle.stack")
+                    .lineLimit(1).minimumScaleFactor(0.6)
+            }
+            .buttonStyle(.glass)
+            .controlSize(.large)
+            .help("Decks you've already generated")
+        }
+    }
+
+    private var generateButton: some View {
+        Button { app.generate() } label: {
+            Label("Generate", systemImage: "sparkles").font(.body.weight(.semibold)).padding(.horizontal, 6)
+                .lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .buttonStyle(.glassProminent)
+        .controlSize(.large)
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(!app.canGenerate)
     }
 }
 
@@ -778,7 +820,7 @@ struct ResultView: View {
             VStack(spacing: 6) {
                 Text(result.url.lastPathComponent).font(.title3.weight(.semibold))
                     .lineLimit(1).truncationMode(.middle)
-                Text("\(result.slideCount) slides · written by Rostrum")
+                Text("\(result.slideCount.counted("slide")) · written by Rostrum")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let cost = result.costNote {
                     Text(cost).font(.caption).foregroundStyle(.secondary)
@@ -793,7 +835,7 @@ struct ResultView: View {
                 ContentUnavailableView {
                     Label("Deck written", systemImage: "checkmark.seal.fill")
                 } description: {
-                    Text("\(result.slideCount) slides are on disk. No previews were rendered for this deck.")
+                    Text("\(result.slideCount.counted("slide")) saved. No previews were rendered for this deck.")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
