@@ -64,7 +64,7 @@ struct OpenAIProvidersHardeningTests {
         let seenModels = SentRequest()
         _ = try await OpenAIModels.list(apiKey: paddedKey, send: { req in
             seenModels.record(req)
-            return (Data(#"{"data":[{"id":"gpt-6.1-sol"}]}"#.utf8), Self.http("https://api.openai.com/v1/models", status: 200))
+            return (Data(#"{"data":[{"id":"gpt-6.2-sol"}]}"#.utf8), Self.http("https://api.openai.com/v1/models", status: 200))
         })
         #expect(seenModels.value?.value(forHTTPHeaderField: "Authorization") == "Bearer sk-trimmed-key")
 

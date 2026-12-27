@@ -24,6 +24,19 @@ import LecternCore
         #expect(d.string(forKey: "model") == TextStrength.sol.modelID)
     }
 
+    /// Moving a strength to a newer model must not change which one was chosen.
+    @Test(arguments: [("gpt-6-astra", TextStrength.astra), ("gpt-6.1-sol", .sol), ("gpt-6-luna", .luna)])
+    func aModelUpdateKeepsTheChosenStrength(saved: String, strength: TextStrength) {
+        let name = "LecternModelUpdateTests.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        defer { d.removePersistentDomain(forName: name) }
+        d.set(saved, forKey: "model")
+        d.set("high", forKey: "reasoningEffort")
+        let app = AppState(skipKeychain: true, defaults: d)
+        #expect(app.textStrength == strength && app.reasoningEffort == .high)
+        #expect(d.string(forKey: "model") == strength.modelID)
+    }
+
     @Test func selectionsPersistAndUnsupportedEffortIsCorrected() {
         let name = "LecternChoiceTests.\(UUID().uuidString)"
         let d = UserDefaults(suiteName: name)!

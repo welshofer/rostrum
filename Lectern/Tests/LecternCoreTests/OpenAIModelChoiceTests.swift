@@ -100,7 +100,7 @@ import Testing
             #expect(wire.url?.absoluteString == "https://api.openai.com/v1/models")
             #expect(wire.value(forHTTPHeaderField: "Authorization") == "Bearer test")
             #expect(wire.value(forHTTPHeaderField: "x-api-key") == nil)
-            return (Data(#"{"data":[{"id":"gpt-6.1-sol"}]}"#.utf8), Self.http(wire, status: 200))
+            return (Data(#"{"data":[{"id":"gpt-6.2-sol"}]}"#.utf8), Self.http(wire, status: 200))
         }
         #expect(models == [TextStrength.sol.modelID])
     }
