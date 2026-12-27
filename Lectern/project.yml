@@ -28,6 +28,13 @@ schemes:
         LECTERN_TEST_WEBKIT: "1"
       targets:
         - LecternAppTests
+  # Declared because Xcode only makes one up for a target no other scheme builds.
+  Lectern-iOS:
+    build:
+      targets:
+        Lectern-iOS: all
+    run:
+      config: Debug
   LecternPhoneTests:
     build:
       targets:

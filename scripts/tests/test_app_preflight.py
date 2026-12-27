@@ -138,6 +138,9 @@ class AppTestPreflightTests(unittest.TestCase):
             tests = ET.parse(schemes / 'LecternTests.xcscheme')
             self.assertEqual([r.attrib['BlueprintName'] for r in tests.findall('.//TestableReference/BuildableReference')], ['LecternAppTests'])
             self.assertEqual(tests.find('.//MacroExpansion/BuildableReference').attrib['BuildableName'], 'LecternTestHost.app')
+            # build-ios.sh names this scheme. Xcode only makes one up for a
+            # target that no other scheme builds, and the phone tests build it.
+            self.assertTrue((schemes / 'Lectern-iOS.xcscheme').exists())
 
     def test_phone_test_never_starts_over_an_open_app(self):
         running = '12 0 UIKitApplication:com.lectern.app[8dd0][rb-legacy]'
