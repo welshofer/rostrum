@@ -70,11 +70,21 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         PROVISIONING_PROFILE_SPECIFIER: ""
         CODE_SIGNING_ALLOWED: "YES"
+        # Stops other programs from loading code into Lectern and using its
+        # access to the saved API key. Xcode applies it only with a real signing
+        # identity ("Disabling hardened runtime with ad-hoc codesigning").
+        ENABLE_HARDENED_RUNTIME: "YES"
         # NOTE: the data-protection keychain (signature-independent, rebuild-stable)
         # would need a keychain-access-groups entitlement, but that entitlement is
         # rejected at launch without a provisioning profile — which this CLI/dev
         # setup can't mint. So keys stay in the login keychain; the stable dev-cert
         # designated requirement is what keeps them readable across rebuilds.
+      configs:
+        Release:
+          # Xcode otherwise signs even a Release build with get-task-allow, which
+          # lets a debugger read its memory. Debug keeps it, or Xcode could not
+          # debug the app.
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: "NO"
 
   # A separate executable and bundle keep tests away from a running user app.
   # Preserve the module name for existing @testable import Lectern statements.
@@ -92,6 +102,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lectern.app.testhost
         INFOPLIST_KEY_CFBundleDisplayName: LecternTestHost
         INFOPLIST_KEY_LecternTestHost: "YES"
+        # XCTest loads the test bundle into this process.
+        ENABLE_HARDENED_RUNTIME: "NO"
 
   # The same app for iPhone + iPad (iOS/iPadOS 26, Liquid Glass throughout).
   # Identical sources — platform differences live behind #if os(...) in App/.

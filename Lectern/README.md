@@ -470,13 +470,14 @@ Keys and provider choice are wired end-to-end (§10 / invariant I1):
 
 ## Implemented behavior and remaining work
 
-- Generation uses OpenAI only: Astra (`gpt-6-astra`), Sol (`gpt-6.1-sol`), and
+- Generation uses OpenAI only: Astra (`gpt-6.3-astra`), Sol (`gpt-6.2-sol`), and
   Luna (`gpt-6-luna`) through `/v1/responses`; Sunburst
   (`gpt-image-2.5-sunburst`) and Flare (`gpt-image-2.5-flare`) through the Images API.
   Defaults are Sol / medium reasoning and Flare / automatic image quality.
   Text supports low, medium, high, extra high, and maximum effort; Luna also
   supports none. Switching from Luna / none to another model selects low.
-  All choices persist and apply to draft, repair, and editorial passes.
+  All choices persist and apply to draft, repair, and editorial passes. A choice
+  saved under an earlier model ID keeps its strength and moves to the current ID.
 - Old provider/model preferences migrate to these defaults. Existing OpenAI
   Keychain entries are reused; other vendors' keys are never copied or deleted.
   Legacy provider enum values remain for decoding existing records.
@@ -486,7 +487,7 @@ Keys and provider choice are wired end-to-end (§10 / invariant I1):
 - Image sizes preserve each requested aspect ratio, including exact 16:9 slide
   backgrounds. Style and background/panel art direction remain shared.
 - Model capabilities were checked against the [OpenAI model catalog](https://developers.openai.com/api/docs/models)
-  on October 2, 2026. Model availability still depends on the API project.
+  on December 26, 2026. Model availability still depends on the API project.
 - `Storage/DeckLibrary.swift` and `App/AppState.swift` load, rename and delete
   saved deck files. This is a file-backed library, not a pending SwiftData store.
 - `Providers/PriceTable.swift` supplies estimates displayed by AppState. These
@@ -495,6 +496,9 @@ Keys and provider choice are wired end-to-end (§10 / invariant I1):
   vary, and Lectern does not substitute a legacy model's price.
 - Generation cancellation is available in ContentView and invalidates the
   active RunGate before cancelling its task. Tests cover stale run rejection.
+- While a deck is being written, Lectern keeps an iPhone or iPad from locking and
+  a Mac from idle sleep. Closing a laptop lid or switching away on iOS can still
+  interrupt the request.
 - Live model quality and PowerPoint fidelity still need sample-based inspection;
   fixture tests cannot substitute for those checks. See ROADMAP.md for other
   deliberate deferrals rather than treating the original M3–M5 plan as current.
@@ -514,6 +518,12 @@ Keys and provider choice are wired end-to-end (§10 / invariant I1):
   what lets login-keychain API keys survive rebuilds — see the note in
   `project.yml`); the iOS simulator target signs ad hoc; device builds use
   Xcode automatic signing. Bundle id `com.lectern.app` on both platforms.
+- For everyday use, build Release and sign it with a real identity. Another program
+  running as you then cannot load code into Lectern or attach a debugger to reach
+  the saved key. `codesign -d --verbose=2 <Lectern.app>` should list `runtime` in the
+  flags, and `codesign -d --entitlements - <Lectern.app>` should not mention
+  `get-task-allow`. A Debug build lets a debugger attach, and Xcode turns the
+  hardened runtime off for ad-hoc builds.
 
 ## PowerPoint templates and layout composition
 

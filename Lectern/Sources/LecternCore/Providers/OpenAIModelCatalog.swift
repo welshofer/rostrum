@@ -1,13 +1,22 @@
 import Foundation
 
-/// OpenAI catalog verified against the model documentation on 2026-10-02.
+/// OpenAI catalog verified against the model documentation on 2026-12-26.
 public enum TextStrength: String, CaseIterable, Sendable, Codable {
     case astra, sol, luna
     public var modelID: String {
         switch self {
-        case .astra: "gpt-6-astra"
-        case .sol: "gpt-6.1-sol"
+        case .astra: "gpt-6.3-astra"
+        case .sol: "gpt-6.2-sol"
         case .luna: "gpt-6-luna"
+        }
+    }
+    /// Identifiers earlier versions saved. Without them an update would move
+    /// everyone who chose Astra to the default instead.
+    private var formerModelIDs: [String] {
+        switch self {
+        case .astra: ["gpt-6-astra"]
+        case .sol: ["gpt-6.1-sol"]
+        case .luna: []
         }
     }
     public var label: String {
@@ -24,7 +33,8 @@ public enum TextStrength: String, CaseIterable, Sendable, Codable {
         efforts.contains(effort) ? effort : .low
     }
     public static func resolve(modelID: String?) -> Self {
-        allCases.first { $0.modelID == modelID } ?? .sol
+        guard let modelID else { return .sol }
+        return allCases.first { $0.modelID == modelID || $0.formerModelIDs.contains(modelID) } ?? .sol
     }
 }
 

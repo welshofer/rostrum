@@ -41,7 +41,21 @@ final class AppState {
         case failed(String)
         case inspecting, inspected
     }
-    var phase: Phase = .home
+    /// Every way out of a generation changes the phase, so holding the device
+    /// awake from here cannot miss one.
+    var phase: Phase = .home {
+        didSet { holdDeviceAwake(phase == .generating) }
+    }
+    @ObservationIgnored private var letDeviceSleep: (() -> Void)?
+
+    private func holdDeviceAwake(_ generating: Bool) {
+        if generating {
+            if letDeviceSleep == nil { letDeviceSleep = generationActivity.begin() }
+        } else if let release = letDeviceSleep {
+            letDeviceSleep = nil
+            release()
+        }
+    }
     private(set) var recoveryURL: URL?
     private(set) var recoverySourceURL: URL?
 
@@ -352,6 +366,7 @@ final class AppState {
     private let deletingDeck: (DeckFile) throws -> Void
     private let readingLibrary: @Sendable (URL) async -> [DeckFile]
     private let preparingLibrary: @Sendable (LibraryStartupPaths) async -> Int
+    private let generationActivity: GenerationActivity
     private var libraryDirectory: URL { injectedLibraryDirectory ?? Self.decksDirectory() }
     /// Effective library directory (test-injected or production), for secondary views.
     var effectiveLibraryDirectory: URL { libraryDirectory }
@@ -371,7 +386,8 @@ final class AppState {
          deletingDeck: @escaping (DeckFile) throws -> Void = { try DeckLibrary.delete($0) },
          legacyDirectory: URL? = nil, diagnosticsDirectory: URL? = nil,
          readingLibrary: @escaping @Sendable (URL) async -> [DeckFile] = { DeckLibrary.decks(in: $0) },
-         preparingLibrary: @escaping @Sendable (LibraryStartupPaths) async -> Int = { AppState.prepareLibrary($0) }) {
+         preparingLibrary: @escaping @Sendable (LibraryStartupPaths) async -> Int = { AppState.prepareLibrary($0) },
+         generationActivity: GenerationActivity = .system) {
         isTestSession = skipKeychain
         self.credentials = credentials ?? (skipKeychain ? .disabled : .keychain)
         injectedLibraryDirectory = libraryDirectory
@@ -380,6 +396,7 @@ final class AppState {
         injectedDiagnosticsDirectory = diagnosticsDirectory
         self.readingLibrary = readingLibrary
         self.preparingLibrary = preparingLibrary
+        self.generationActivity = generationActivity
         // Tests never migrate or overwrite the running app's preferences.
         let d = defaults ?? (skipKeychain
             ? UserDefaults(suiteName: "LecternTests.\(UUID().uuidString)")! : .standard)
