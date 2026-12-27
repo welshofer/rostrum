@@ -9,6 +9,8 @@ the conformance documentation separately describes rendering limitations.
 - Add `replaceText` to `Presentation`, `Slide`, `TextFrame` and `Paragraph`. It fills
   in placeholders and renames things across a deck, including phrases PowerPoint has
   split into several runs, and keeps the formatting.
+- Removing or replacing a link also removes its old address from the saved file, where
+  it used to stay readable. `Run.setHyperlink(nil)` removes the link from a run.
 - `notesText` reads the current copy of speaker notes that a file stores twice for
   compatibility, instead of the copy for older versions of PowerPoint.
 - Compile Release builds much faster with Swift 6.3, which spent most of the

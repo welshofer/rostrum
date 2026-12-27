@@ -253,6 +253,9 @@ enum DrawingLabRecipes {
         let links = frame.addParagraph()
         links.addRun("External reference").setHyperlink("https://example.com/lectern")
         links.addRun(" · Go to destination").setSlideLink(to: destination)
+        let former = links.addRun(" · No longer linked")
+        former.setHyperlink("https://example.com/withdrawn")
+        former.setHyperlink(nil)
         try deck.showSlideNumbers()
         try deck.showDate()
         return LibraryLabDraft(deck: deck, before: before, verify: { reopened in
@@ -269,6 +272,7 @@ enum DrawingLabRecipes {
                 .init("Baseline and paragraphs persist", runs.count == 3 && runs[1].baselinePercent == 30 && runs[2].baselinePercent == -25 && body?.paragraphs.count == o.sampleSize + 2 && body?.paragraphs.first?.alignment == (o.alternative ? .right : .left), "Superscript/subscript and chosen alignment survive."),
                 .init("Bullet and numbered lists persist", nodes(xml, "a:buChar").count == (o.sampleSize + 1) / 2 && nodes(xml, "a:buAutoNum").count == o.sampleSize / 2, "Both list forms retain their authored paragraph counts."),
                 .init("External and slide links resolve", body?.paragraphs.last?.runs.first?.hyperlink == "https://example.com/lectern" && rel.map { PackURI.resolve(target: $0.target, relativeTo: source.part.uri.baseURI) == target.part.uri } == true, "External URL and internal slide relationship are correct."),
+                .init("A removed address leaves the file", body?.paragraphs.last?.runs.last?.text == " · No longer linked" && body?.paragraphs.last?.runs.last?.hyperlink == nil && source.part.rels.all(ofType: RelType.hyperlink).map(\.target) == ["https://example.com/lectern"], "Only the link that is still there keeps its address in the slide's relationships."),
                 .init("Live fields persist", Set(nodes(xml, "a:fld").compactMap { $0[attribute: "type"] }) == Set(["slidenum", "datetime"]), "Date and slide-number fields retain their field types."),
                 .init("Margins and vertical anchor persist", body?.wordWrap == true && body?.verticalAnchor == .middle && nodes(xml, "a:bodyPr").contains { $0[attribute: "lIns"] == "152400" && $0[attribute: "tIns"] == "76200" }, "12-point horizontal and 6-point vertical insets.")
             ]
