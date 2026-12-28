@@ -100,6 +100,123 @@ import Testing
         }
     }
 
+    /// Every content layout can carry a line above its title and a sentence
+    /// below it. The content starts under both and stays on the slide.
+    @Test func contentBuildersMakeRoomForAKickerAndALead() throws {
+        let deck = try Presentation()
+        let lead = "One sentence that says what this slide shows, before anyone reads the detail on it."
+        let data = ChartData(categories: ["A", "B"], name: "S", values: [1, 2])
+        let words = ["Plan", "Build", "Ship"]
+        let builders: [(String, (String?, String?) throws -> Slide)] = [
+            ("bullet", { try deck.bulletSlide("Title", words, kicker: $0, lead: $1) }),
+            ("twoColumn", { try deck.twoColumnSlide("Title", left: words, right: words, kicker: $0, lead: $1) }),
+            ("comparison", { try deck.comparisonSlide("Title", leftHeader: "L", left: words, rightHeader: "R", right: words, kicker: $0, lead: $1) }),
+            ("process", { try deck.processSlide("Title", steps: words, kicker: $0, lead: $1) }),
+            ("pyramid", { try deck.pyramidSlide("Title", levels: words, kicker: $0, lead: $1) }),
+            ("smartArt", { try deck.smartArtSlide("Title", kind: .process, items: words, kicker: $0, lead: $1) }),
+            ("bands", { try deck.bandsSlide("Title", bands: words, kicker: $0, lead: $1) }),
+            ("metrics", { try deck.metricsSlide("Title", metrics: words.map { ("1", $0) }, kicker: $0, lead: $1) }),
+            ("chart", { try deck.chartSlide("Title", .barClustered, data, kicker: $0, lead: $1) }),
+            ("timeline", { try deck.timelineSlide("Title", milestones: words.map { ($0, "Done") }, kicker: $0, lead: $1) }),
+            ("quadrant", { try deck.quadrantSlide("Title", quadrants: (words + ["Learn"]).map { ($0, "Done") }, xAxis: "X", yAxis: "Y", kicker: $0, lead: $1) }),
+            ("calloutBand", { try deck.calloutBandSlide("Title", band: "A = B", bullets: words, kicker: $0, lead: $1) }),
+        ]
+        for (name, build) in builders {
+            let slide = try build("Context", lead)
+            let shapes = slide.shapes.all
+            func frame(_ text: String) throws -> Rect {
+                let found = shapes.filter { $0.textFrame?.text.lowercased() == text.lowercased() }
+                #expect(found.count == 1, "\(name): \(text)")
+                return try #require(found.first).frame
+            }
+            let kickerFrame = try frame("Context"), titleFrame = try frame("Title"), leadFrame = try frame(lead)
+            #expect(kickerFrame.y < titleFrame.y && titleFrame.maxY <= leadFrame.y, "\(name): order")
+            let content = shapes.map(\.frame).filter { $0.y > leadFrame.y }
+            #expect(!content.isEmpty, "\(name): content")
+            for rect in content {
+                #expect(rect.y >= leadFrame.maxY && rect.maxY <= deck.bounds.maxY && rect.height > .zero, "\(name): \(rect)")
+            }
+            #expect(try build(nil, "").part.dom().serialized() == build(nil, nil).part.dom().serialized(), "\(name): an empty lead takes no room")
+        }
+        #expect(try deck.validate().isEmpty)
+    }
+
+    /// On a small slide the badges make way for the words below them.
+    @Test func stepsKeepTheirCaptionsUnderALead() throws {
+        let deck = try Presentation()
+        deck.slideSize = (.inches(10), .inches(5.625))
+        let lead = Array(repeating: "One sentence that says what this process shows.", count: 6).joined(separator: " ")
+        let slide = try deck.processSlide("Title", steps: ["Plan", "Build"], lead: lead)
+        let caption = try #require(slide.shapes.all.first { $0.textFrame?.text == "Plan" }).frame
+        #expect(caption.height >= .points(24) && caption.maxY <= deck.bounds.maxY, "\(caption)")
+        // Where even that is too much, there is no slide with empty boxes.
+        #expect(throws: RostrumError.self) { try deck.processSlide("Title", steps: ["Plan", "Build"], lead: lead + " " + lead) }
+        #expect(deck.slides.count == 2)
+        let badges = try [nil, ""].map { try deck.processSlide("Title in several words", steps: ["Plan", "Build"], kicker: "Q1", lead: $0).shapes.all.map(\.frame) }
+        #expect(badges[0] == badges[1], "an empty lead is none")
+        #expect(try deck.validate().isEmpty)
+    }
+
+    /// Spacing and number sizes come from the design, and some are generous. A
+    /// box with less than one line in it cannot hold any words at all.
+    @Test(arguments: [(18.0, 6.0, 130.0), (45, 18, 130), (22.5, 11, 378)])
+    func generousDesignsLeaveRoomForWords(large: Double, small: Double, number: Double) throws {
+        let deck = try Presentation()
+        let spec = "## Spacing tokens\n- sm: \(small)pt\n- lg: \(large)pt\n## Typography tokens\n- stat: family Arial, size \(number)pt, line 1.15"
+        let style = DeckStyle(theme: deck.theme, design: Design.parse(spec))
+        #expect(style.spacing.lg == .points(large) && style.type(.stat).sizePt == number)
+        let quadrant = try deck.quadrantSlide("Where to spend the next quarter", quadrants: (1...4).map { ("Corner \($0)", "Detail \($0)") },
+                                              xAxis: "Effort", yAxis: "Impact", style: style)
+        for shape in quadrant.shapes.all {
+            guard let text = shape.textFrame?.text else { continue }
+            // One line at the smallest size Lectern accepts, with its insets.
+            if text.hasPrefix("Corner") || text.hasPrefix("Detail") { #expect(shape.frame.height >= .points(17 * 1.2 + 7.2), "\(text)") }
+        }
+        let callout = try deck.calloutSlide(stat: "$18.4M", caption: "Recurring revenue at year end", style: style)
+        let tile = try #require(callout.shapes.all.first { $0.textFrame?.text.contains("$18.4M") == true })
+        let sizes = try #require(tile.textFrame).paragraphs.compactMap { $0.runs.first?.fontSize }
+        let needed = sizes[0] * 1.15 * 1.2 + style.spacing.sm.points + sizes[1] * style.type(.caption).lineHeight * 1.2 + 7.2
+        #expect(needed <= tile.frame.height.points + 0.5 && sizes[0] > 60, "\(sizes) in \(tile.frame.height.points)")
+    }
+
+    /// PowerPoint reads a line feed inside a run as the end of the paragraph.
+    @Test func aLineBreakInsideABulletIsASoftBreak() throws {
+        let slide = try Presentation().bulletSlide("Title", ["Q1\nPilot with twelve customers", "Q2"])
+        let list = try #require(slide.shapes.all.last)
+        let paragraphs = try #require(list.element.firstChild(named: "p:txBody")).children(named: "a:p")
+        #expect(paragraphs.count == 2 && list.textFrame?.text == "Q1\nPilot with twelve customers\nQ2")
+        #expect(paragraphs[0].childElements.map(\.name) == ["a:pPr", "a:r", "a:br", "a:r"])
+        let properties = paragraphs[0].childElements.dropFirst().map { $0.firstChild(named: "a:rPr")?.serialized() }
+        #expect(Set(properties).count == 1 && properties[0] != nil, "the break is as tall as its text")
+        #expect(paragraphs[1].childElements.map(\.name) == ["a:pPr", "a:r"])
+    }
+
+    /// A subtitle uses the free row below it before it is set smaller.
+    @Test func aSubtitleTakesTheRowBelowBeforeItShrinks() throws {
+        let deck = try Presentation()
+        func subtitle(_ text: String) throws -> (height: Double, scale: String?) {
+            let shape = try #require(deck.titleSlide("Title", subtitle: text).shapes.all.first { $0.textFrame?.text == text })
+            let fit = shape.element.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?.firstChild(named: "a:normAutofit")
+            return (shape.frame.height.points, fit?[attribute: "fontScale"])
+        }
+        let short = try subtitle("Operating review"), broken = try subtitle("Q1\nOperating review")
+        #expect(short.scale == nil && broken.scale == nil && broken.height > short.height)
+    }
+
+    /// A long number is set as large as it fits, not collapsed to its caption,
+    /// and one that cannot be a big number at all keeps the design's size.
+    @Test func longNumbersAreSetAsLargeAsTheyFit() throws {
+        let deck = try Presentation()
+        func size(_ stat: String, _ caption: String) throws -> Double {
+            let slide = try deck.calloutSlide(stat: stat, caption: caption)
+            return try #require(slide.shapes.all.compactMap(\.textFrame).first { $0.text.contains(stat) }?.paragraphs.first?.runs.first?.fontSize)
+        }
+        #expect(try size("47", "Net promoter score") > 110)
+        let long = try size("$12,345,678,901.23", "Recurring revenue at the end of the year across every region")
+        #expect((70...100).contains(long), "\(long)")
+        #expect(try size("47", String(repeating: "A caption that runs on for far too long. ", count: 40)) == 112)
+    }
+
     @Test func buildsOneOfEachValidatesAndReopens() throws {
         func build() throws -> Data {
             let deck = try Presentation()

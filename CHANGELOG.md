@@ -22,6 +22,19 @@ the conformance documentation separately describes rendering limitations.
   without a system text measurement, too much text was accepted.
 - Text without spaces continues on the next slide. A paragraph of Japanese or Chinese, or
   a web address, that was too long for one slide used to fail the whole Lectern deck.
+- A timeline, quadrant, diagram, quote or big number with more words than its design
+  holds no longer fails the whole Lectern deck. It is shown as text, on as many slides
+  as it needs. In 31 of the 150 designs a quadrant or a big number failed with only a
+  few words on it.
+- Chart, metrics, band, diagram, timeline, quadrant, comparison and two-column builders
+  take `lead:`, a sentence under the title, as bullet slides already did.
+  `comparisonSlide` also takes `kicker:`. Lectern asks the model for both lines and
+  dropped them on those layouts; it now shows them, or says word for word what a full
+  slide had no room for.
+- `calloutSlide` gives its number the room its caption leaves, `quadrantSlide` always
+  keeps a line for each heading, and `titleSlide` gives a long subtitle a third row and
+  keeps its kicker clear of the line above it. A design with very large titles leaves
+  half of each content slide to its content.
 - Process badges, pyramid levels, timeline markers and metric numbers keep the design's
   accents. One that is too pale for its background is deepened just enough to read, as
   chart series already were. In 135 of Lectern's 150 designs some of them fell back to

@@ -236,8 +236,9 @@ import Rostrum
 
     /// Rostrum's diagram builders truncate past `SlideCapacity` and publish
     /// those ceilings so callers can decide rather than be surprised. Lectern
-    /// read none of them: six metrics shipped four and said nothing.
-    @Test func contentThatExceedsABuilderCapIsReportedNotSilentlyDropped() async throws {
+    /// read none of them: six metrics shipped four and said nothing. Later it
+    /// said so; now the slide becomes text and keeps all six.
+    @Test func contentThatExceedsABuilderCapBecomesTextRatherThanBeingDropped() async throws {
         var deck = try fixtureDeck()
         // Six metrics against SlideCapacity.metrics == 4, and seven process
         // steps against SlideCapacity.process == 5.
@@ -256,12 +257,9 @@ import Rostrum
         var withPreviewWarning = rendered
         withPreviewWarning.previewWarnings = ["Slide 1: unsupported preview feature"]
         #expect(DeckResult.savedCopy(of: withPreviewWarning, at: rendered.url).previewWarnings == withPreviewWarning.previewWarnings)
-        #expect(rendered.droppedContent.count == 2)
-        #expect(rendered.droppedContent.contains { $0.contains("2 of 6 metrics") })
-        #expect(rendered.droppedContent.contains { $0.contains("2 of 7 process steps") })
-        // Reported, not conflated: this is neither a plan warning nor our bug.
-        #expect(rendered.warnings.isEmpty)
-        #expect(rendered.schemaIssues.isEmpty)
+        #expect(rendered.droppedContent.isEmpty && rendered.schemaIssues.isEmpty)
+        #expect(rendered.warnings.count == 2 && rendered.warnings.allSatisfy { $0.contains("shown as text") })
+        #expect(try RenderContentCheck.inspect(rendered.url, expected: validated.deck, notesEnabled: false).issues.isEmpty)
     }
 
     /// The caps the model stayed inside must stay quiet, or the report is noise.

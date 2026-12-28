@@ -26,12 +26,16 @@ try deck.sectionSlide("The Quarter", number: 1)
 try deck.bulletSlide("Highlights", ["ARR $18.4M", "Retention 91%", "NPS 47"], kicker: "Results")
 try deck.twoColumnSlide("Growth", left: ["New logos"], right: ["Expansion"])
 try deck.comparisonSlide("Plan vs. Actual", leftHeader: "Ahead", left: [...], rightHeader: "Behind", right: [...])
-try deck.chartSlide("ARR trajectory", .line, arr, kicker: "$M")
+try deck.chartSlide("ARR trajectory", .line, arr, kicker: "$M",
+                    lead: "Renewals carried the year while new business slowed.")
 try deck.calloutSlide(stat: "26 mo", caption: "cash runway")
 try deck.quoteSlide("Best quarter yet.", attribution: "The board")
 ```
 
-Every builder returns the created `Slide` for further tweaking.
+Every builder returns the created `Slide` for further tweaking. On content layouts,
+`kicker:` adds a short line above the title and `lead:` one sentence below it (`lead:`
+is on `main`, newer than 1.2.0, for charts, metrics, bands, diagrams, timelines,
+quadrants, comparisons and two columns).
 
 ## Bring a brand: `.potx` templates and `design.md`
 

@@ -72,12 +72,20 @@ enum TemplateRendering {
         #endif
     }
 
-    /// Reflow crowded panels and chart captions into supplied template layouts.
+    /// Reflow crowded drawings and chart captions into supplied template layouts.
     /// Fit decisions use the same plans as final composition, without allocating
     /// probe slides or modifying the template's parts and relationships.
     static func prepare(_ input: DeckIR, in deck: Presentation, template: PowerPointTemplate,
                         warnings: inout [String], engine: TemplateLayoutEngine? = nil,
                         layoutVariants: [String: Int] = [:]) throws -> DeckIR {
+        var layoutVariants = layoutVariants, images: [String: Data] = [:]
+        return try prepare(input, in: deck, template: template, warnings: &warnings, engine: engine,
+                           layoutVariants: &layoutVariants, images: &images)
+    }
+
+    static func prepare(_ input: DeckIR, in deck: Presentation, template: PowerPointTemplate,
+                        warnings: inout [String], engine: TemplateLayoutEngine? = nil,
+                        layoutVariants: inout [String: Int], images: inout [String: Data]) throws -> DeckIR {
         let engine = engine ?? TemplateLayoutEngine(presentation: deck, measure: measurer)
         var output = input
         output.slides = []
@@ -85,16 +93,20 @@ enum TemplateRendering {
         var expansions: [String: [String]] = [:]
         for slide in input.slides {
             try Task.checkCancellation()
-            if PanelRendering.content(slide) != nil {
-                func fits(_ candidate: IRSlide) throws -> Bool {
+            if PanelPagination.blocks(slide) != nil {
+                let panel = PanelRendering.content(slide) != nil
+                let picture = images[slide.id], wanted = layoutVariants[slide.id]
+                var image = picture
+                func fits(_ candidate: IRSlide, besidePicture: Bool = false, variants: [Int]? = nil) throws -> Bool {
                     try Task.checkCancellation()
                     do {
                         let requested = layoutVariants[slide.id] ?? 0
                         // Recovery applies its choice to the original page;
                         // newly allocated continuations use the best-fit variant.
-                        for variant in requested == 0 ? [0] : [requested, 0] {
-                            let planned = try plan(candidate, template: template, image: nil, engine: engine,
+                        for variant in variants ?? (requested == 0 ? [0] : [requested, 0]) {
+                            let planned = try plan(candidate, template: template, image: image, engine: engine,
                                                    variant: variant).slide
+                            if besidePicture, planned.pictureSlot == nil { return false }
                             // These are overflow continuations: keep the template's
                             // existing body scale instead of packing more panels in
                             // by invoking another round of normal autofit.
@@ -110,8 +122,36 @@ enum TemplateRendering {
                         return true
                     } catch is LayoutError { return false }
                 }
-                if try fits(slide) { output.slides.append(slide); continue }
-                var pages = try PanelPagination.reflow(slide, fits: fits)
+                // Bands show the points below them as well now. They should not take
+                // the place of a picture that could stay beside the same words.
+                let grown = picture != nil && slide.kind == .bands && (slide.body?.items ?? []).isEmpty
+                    && (slide.body?.bullets ?? []).contains { $0.subBullets?.isEmpty == false }
+                let isDrawable = try fits(slide, variants: panel ? nil : [wanted ?? 0])
+                if isDrawable, try !grown || fits(slide, besidePicture: true, variants: [wanted ?? 0]) { output.slides.append(slide); continue }
+                // Words that continue anyway leave room for the picture, where the
+                // template has a layout for both. Recovery can ask for one that has
+                // not, but the picture is worth more than that.
+                func besidePicture(_ variant: Int?) throws -> [IRSlide] {
+                    layoutVariants[slide.id] = variant
+                    do { return try PanelPagination.reflow(slide) { try fits($0, besidePicture: true) } } catch is LayoutError { return [] }
+                }
+                var pages = try picture == nil ? [] : besidePicture(wanted)
+                if picture != nil, wanted ?? 0 != 0, isDrawable ? pages.count != 1 : pages.isEmpty { pages = try besidePicture(nil) }
+                if isDrawable, pages.count != 1 { layoutVariants[slide.id] = wanted; output.slides.append(slide); continue }
+                if pages.isEmpty {
+                    layoutVariants[slide.id] = wanted; image = nil
+                    do { pages = try PanelPagination.reflow(slide) { try fits($0) } } catch is LayoutError where !panel {
+                        // Not as text either, so the template's own fit decides. Points
+                        // drawn as bands can do without the ones below them.
+                        var drawing = slide
+                        if slide.kind == .bands, slide.body?.items?.isEmpty != false {
+                            drawing.body?.bullets = slide.body?.bullets?.map { Bullet(text: $0.text) }
+                            warnings += (slide.body?.bullets ?? []).flatMap { $0.subBullets ?? [] }.map { "\(slide.title ?? "Slide"): no room for “\($0)”." }
+                        }
+                        output.slides.append(drawing); continue
+                    }
+                }
+                image = picture
                 for index in pages.indices {
                     if index > 0 {
                         var id = slide.id + "-continued-\(index + 1)"
@@ -119,9 +159,16 @@ enum TemplateRendering {
                         usedIDs.insert(id); pages[index].id = id
                         expansions[slide.id, default: []].append(id)
                     }
+                    let variant = index == 0 ? layoutVariants[slide.id] ?? 0 : 0
+                    images[pages[index].id] = try picture != nil && fits(pages[index], besidePicture: true, variants: [variant]) ? picture : nil
                     output.slides.append(pages[index])
                 }
-                warnings.append("\(slide.title ?? "Slide"): crowded panels were reflowed across \(pages.count) template slides to keep all text readable.")
+                if picture != nil, !pages.contains(where: { images[$0.id] != nil }) {
+                    warnings.append("\(slide.title ?? "Slide"): the template has no room for its picture beside the words, so the picture was left out.")
+                }
+                let name = slide.title ?? "Slide", count = pages.count == 1 ? "one template slide" : "\(pages.count) template slides"
+                warnings.append(panel ? "\(name): crowded panels were reflowed across \(pages.count) template slides to keep all text readable."
+                    : "\(name): too much text for its design, so it is shown as text on \(count).")
                 continue
             }
             guard slide.kind == .chart,
@@ -402,7 +449,7 @@ enum TemplateRendering {
                               (b.diagram?.items ?? []).map { StructuredItem($0) })
         case .bands:
             let declared = b.items ?? []
-            let items = declared.isEmpty ? (b.bullets?.map(\.text) ?? []) : declared
+            let items = declared.isEmpty ? (b.bullets ?? []).flatMap { [$0.text] + ($0.subBullets ?? []).map { "– \($0)" } } : declared
             return (.bands, items.map { StructuredItem($0) })
         default: return nil
         }

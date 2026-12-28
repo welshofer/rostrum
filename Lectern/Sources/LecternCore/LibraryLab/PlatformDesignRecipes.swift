@@ -29,23 +29,27 @@ extension PlatformLabRecipes {
         let style = deck.style, n = options.sampleSize
         let items = (1...n).map { "Item \($0)" }
         let heading = label(options)
+        // Every content layout can say what the slide shows under its title.
+        let lead = "\(heading), in one sentence under the title."
         try deck.slides.remove(at: 0)
         try deck.titleSlide(heading, subtitle: "Title builder", kicker: "LIBRARY LAB")
         try deck.sectionSlide("Section", subtitle: heading)
         try deck.closingSlide("Closing", callToAction: heading)
         try deck.bulletSlide("Bullets", items)
-        try deck.twoColumnSlide("Two columns", left: items, right: Array(items.reversed()))
-        try deck.comparisonSlide("Comparison", leftHeader: "Before", left: items, rightHeader: "After", right: [heading])
-        try deck.processSlide("Process", steps: items)
-        try deck.pyramidSlide("Pyramid", levels: items)
-        try deck.smartArtSlide("Editable diagram", kind: .process, items: items)
-        try deck.bandsSlide("Bands", bands: items)
-        try deck.metricsSlide("Metrics", metrics: (1...n).map { (value: "\($0 * 10)", label: "Metric \($0)") })
-        try deck.chartSlide("Chart", .barClustered, ChartData(categories: items, values: (1...n).map(Double.init)))
+        let explained = try [
+            deck.twoColumnSlide("Two columns", left: items, right: Array(items.reversed()), lead: lead),
+            deck.comparisonSlide("Comparison", leftHeader: "Before", left: items, rightHeader: "After", right: [heading], kicker: "CHANGE", lead: lead),
+            deck.processSlide("Process", steps: items, lead: lead),
+            deck.pyramidSlide("Pyramid", levels: items, lead: lead),
+            deck.smartArtSlide("Editable diagram", kind: .process, items: items, lead: lead),
+            deck.bandsSlide("Bands", bands: items, lead: lead),
+            deck.metricsSlide("Metrics", metrics: (1...n).map { (value: "\($0 * 10)", label: "Metric \($0)") }, lead: lead),
+            deck.chartSlide("Chart", .barClustered, ChartData(categories: items, values: (1...n).map(Double.init)), lead: lead),
+        ].count + 2   // and the timeline and quadrant below
         try deck.calloutSlide(stat: "\(n)", caption: "Inputs provided")
         try deck.quoteSlide("A recipe should prove what it produces.", attribution: heading)
-        try deck.timelineSlide("Timeline", milestones: items.map { (label: $0, detail: "Verified") })
-        try deck.quadrantSlide("Quadrants", quadrants: (1...4).map { (heading: "Q\($0)", detail: heading) }, xAxis: "Effort", yAxis: "Impact")
+        try deck.timelineSlide("Timeline", milestones: items.map { (label: $0, detail: "Verified") }, lead: lead)
+        try deck.quadrantSlide("Quadrants", quadrants: (1...4).map { (heading: "Q\($0)", detail: heading) }, xAxis: "Effort", yAxis: "Impact", lead: lead)
         try deck.statementSlide("A concrete outcome", detail: heading)
         try deck.calloutBandSlide("Callout band", band: heading, bullets: Array(items.prefix(3)))
         try deck.tableSlide("Table", rows: [["Item", "Count"]] + (1...n).map { ["Item \($0)", "\($0)"] })
@@ -81,9 +85,20 @@ extension PlatformLabRecipes {
             return [
                 .init("Portable regular font", recovered.contains("DejaVu Sans") && reopened.fonts.data(for: .init(family: "DejaVu Sans")) == regularFont, "The bundled regular face survives transfer and reopening; unavailable bold/italic faces remain diagnostics."),
                 .init("All authored slide content reopened", reopened.slides.count == expectedSlides && reopenedXML == emitted, "Every builder's shape/text XML is preserved, comparing normalized attribute order."),
+                .init("A sentence under the title", try placedLeads(lead, in: reopened) == explained, "On \(explained) layouts the sentence sits below the title and above the content."),
                 .init("Builder chart and table semantics", outline.chartCount == 1 && outline.slides.flatMap(\.tables).first?.rows.count == min(n + 1, SlideCapacity.tableRows), "Actual chart and capped table data are readable."),
                 .init("Theme and component text reopened", reopened.theme.majorFont == "DejaVu Sans" && outline.markdown().contains("Components share"), "Theme fonts and component copy survived; in-memory design tokens are not claimed as stored metadata.")
             ]
         })
+    }
+
+    /// How many slides have the sentence between their title and their content.
+    private static func placedLeads(_ lead: String, in deck: Presentation) throws -> Int {
+        try (0..<deck.slides.count).filter { index in
+            let shapes = try deck.slides[index].shapes.all
+            guard let sentence = shapes.first(where: { $0.textFrame?.text == lead })?.frame,
+                  let title = shapes.first(where: { $0.placeholder?.type == "title" })?.frame else { return false }
+            return title.maxY <= sentence.y && shapes.allSatisfy { $0.frame.y <= sentence.y || $0.frame.y >= sentence.maxY }
+        }.count
     }
 }
