@@ -126,8 +126,8 @@ public actor DeckRenderer {
         let needsOpener = template == nil && index > 0
         if needsOpener { one.slides.insert(IRSlide(id: "recovery-opener", layout: "title", title: ""), at: 0) }
         let result = try render(one, design: designSource, notesEnabled: saved.notesEnabled,
-            into: temporary, warnings: [], images: saved.images, useSmartArt: saved.useSmartArt, template: template,
-            layoutVariants: [slideID: variant], renderPreviews: false)
+            into: temporary, warnings: [], images: saved.images.filter { $0.key == slideID }, useSmartArt: saved.useSmartArt,
+            template: template, layoutVariants: [slideID: variant], renderPreviews: false, isPartOfDeck: saved.deck.slides.count > 1)
         let rendered = try Presentation(data: Data(contentsOf: result.url, options: .mappedIfSafe), limits: Self.deckReadLimits)
         if needsOpener { try rendered.slides.remove(at: 0) }
         try Self.replaceAuthoredPages(in: presentation, startingAt: index, with: rendered,
@@ -159,24 +159,43 @@ public actor DeckRenderer {
     /// Turn the agenda's rows into "go to slide" jumps at the section each one
     /// names. The deck already declares its sections; this is what makes them
     /// navigable in presenter mode instead of decorative.
-    private static func linkAgenda(_ deck: DeckIR, _ built: [String: Slide]) {
-        guard let sections = deck.sections, !sections.isEmpty,
-              let agenda = deck.slides.first(where: { $0.kind == .agenda }),
-              let agendaSlide = built[agenda.id],
-              let items = agenda.body?.items, !items.isEmpty else { return }
+    ///
+    /// - Parameters:
+    ///   - agenda: the slide as the model wrote it, before it was paginated.
+    ///   - deck: the paginated deck that `built` was made from.
+    private static func linkAgenda(_ agenda: IRSlide?, in deck: DeckIR, _ built: [String: Slide]) {
+        guard let sections = deck.sections, !sections.isEmpty, let agenda, let items = agenda.body?.items else { return }
         // Agenda rows are written in section order, so row i names section i.
         // A section whose slides all failed to build simply goes unlinked.
-        let targets = sections.compactMap { section in
-            section.slideIds.compactMap { built[$0] }.first
+        let targets = sections.map { section in section.slideIds.compactMap { built[$0] }.first }
+        // Compared without spaces: a line break in a row is not part of its runs.
+        func key(_ text: String?) -> String { (text ?? "").filter { !$0.isWhitespace } }
+        let pages = deck.slides.drop { $0.id != agenda.id }
+            .prefix { $0.id == agenda.id || ($0.kind == .agenda && $0.id.hasPrefix(agenda.id + "-continued-")) }
+        // What the pages list, in order: lines that moved there from around the
+        // title, then the rows. Each can continue on the next page.
+        var texts: [(section: Int?, rest: String)] = []
+        let hasMoved = pages.flatMap { $0.body?.items ?? [] }.map(key).joined() != items.map(key).joined()
+        for (line, kept) in [(agenda.body?.kicker, pages.first?.body?.kicker), (agenda.body?.lead, pages.first?.body?.lead)] where hasMoved && key(kept).isEmpty {
+            texts.append((nil, key(line)))
         }
-        guard !targets.isEmpty else { return }
-        let rows = agendaSlide.shapes.compactMap(\.textFrame).flatMap(\.paragraphs)
-            .filter { paragraph in
-                let text = paragraph.runs.map(\.text).joined()
-                return items.contains { $0 == text }
+        texts = (texts + items.enumerated().map { ($0.offset, key($0.element)) }).filter { !$0.rest.isEmpty }
+        for page in pages {
+            let pieces = (page.body?.items ?? []).map(key).filter { !$0.isEmpty }
+            let paragraphs = (built[page.id]?.shapes.filter { !["title", "ctrTitle"].contains($0.placeholder?.type) } ?? [])
+                .compactMap(\.textFrame).flatMap(\.paragraphs).filter { !key($0.plainText).isEmpty }
+            // Beside the title, only the kicker and the lead come before the rows.
+            let header = [page.body?.kicker, page.body?.lead].filter { !key($0).isEmpty }.count
+            let rows = Array(paragraphs.dropFirst(header).prefix(pieces.count))
+            guard rows.map({ key($0.plainText) }) == pieces else { return }
+            for (row, piece) in zip(rows, pieces) {
+                guard let text = texts.first, text.rest.hasPrefix(piece) else { return }
+                if let section = text.section, section < targets.count, let target = targets[section] {
+                    for run in row.runs { run.setSlideLink(to: target) }
+                }
+                texts[0].rest.removeFirst(piece.count)
+                if texts[0].rest.isEmpty { texts.removeFirst() }
             }
-        for (index, paragraph) in rows.enumerated() where index < targets.count {
-            for run in paragraph.runs { run.setSlideLink(to: targets[index]) }
         }
     }
 
@@ -188,13 +207,19 @@ public actor DeckRenderer {
     /// on the slide.
     private static let labelledAxis = AxisOptions(hidden: true, gridlines: false)
 
-    private static func addFurniture(_ deck: DeckIR, to presentation: Presentation) {
+    private static func addFurniture(_ deck: DeckIR, to presentation: Presentation, hasFooter: Bool, fitter: AuthoredLayoutEngine) {
         // From slide 2: the opener already carries the deck title, so a footer
         // repeating it and a "1" beneath it are noise on the one slide with
         // the most deliberate composition.
         _ = try? presentation.showSlideNumbers(from: 1)
-        let footer = deck.meta.title.trimmingCharacters(in: .whitespaces)
-        if !footer.isEmpty { _ = try? presentation.footer(footer, from: 1) }
+        // On one line, however many the title has on the cover. One that is too
+        // long for that is tried on a slide of its own, and left out.
+        let footer = deck.meta.title.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+        let count = presentation.slides.count
+        guard hasFooter, count > 1, !footer.isEmpty, let trial = try? presentation.slides.add() else { return }
+        let fits = (try? presentation.footer(footer, from: count)) != nil && (try? fitter.fitText(in: trial)) != nil
+        try? presentation.slides.remove(at: count)
+        if fits { _ = try? presentation.footer(footer, from: 1) }
     }
 
     private static func stampProperties(of deck: DeckIR, on presentation: Presentation) {
@@ -283,7 +308,7 @@ public actor DeckRenderer {
     func render(_ deck: DeckIR, design: DesignSource?, notesEnabled: Bool,
                 into directory: URL, warnings: [String], images: [String: Data], useSmartArt: Bool,
                 template: PowerPointTemplate?, layoutVariants: [String: Int] = [:],
-                renderPreviews: Bool = true) throws -> DeckResult {
+                renderPreviews: Bool = true, isPartOfDeck: Bool = false) throws -> DeckResult {
         do {
             // Rendering is now the slowest phase — font registration, package
             // deflate, the schema lint, N SVG renders — so Cancel has to reach
@@ -315,8 +340,13 @@ public actor DeckRenderer {
             let measurer = TemplateRendering.measurer
             let templateEngine = TemplateLayoutEngine(presentation: presentation, measure: measurer)
             let authoredEngine = AuthoredLayoutEngine(presentation: presentation, measure: measurer)
+            let agenda = deck.slides.first { $0.kind == .agenda }
+            // A deck of one drawing has no footer, also when it needs two slides.
+            let isDrawing = deck.slides.first.map { $0.kind == .chart || PanelPagination.blocks($0) != nil && PanelRendering.content($0) == nil } == true
+            let hasFooter = deck.slides.count > 1 || isPartOfDeck || !isDrawing
+            var images = images, layoutVariants = layoutVariants
             var deck = try PipelineTrace.measure("layout.templatePreparation") {
-                try template.map { try TemplateRendering.prepare(deck, in: presentation, template: $0, warnings: &layoutWarnings, engine: templateEngine, layoutVariants: layoutVariants) } ?? deck
+                try template.map { try TemplateRendering.prepare(deck, in: presentation, template: $0, warnings: &layoutWarnings, engine: templateEngine, layoutVariants: &layoutVariants, images: &images) } ?? deck
             }
             let tables = try PipelineTrace.measure("layout.tables") {
                 try TableRendering.prepare(deck, engine: templateEngine,
@@ -324,12 +354,12 @@ public actor DeckRenderer {
             }
             deck = tables.deck
             layoutWarnings += tables.warnings
-            var images = images
             if template == nil {
                 let prepared = try PipelineTrace.measure("layout.authoredPagination") {
                     try Self.paginate(deck, images: images, in: presentation, useSmartArt: useSmartArt, fitter: authoredEngine)
                 }
                 deck = prepared.deck; images = prepared.images; layoutWarnings += prepared.warnings
+                dropped += prepared.omitted
             }
             layout?.end()
             let composition = PipelineTrace.begin("generation.compose")
@@ -424,10 +454,10 @@ public actor DeckRenderer {
                 }
             }
             applySections(deck, to: presentation)
-            Self.linkAgenda(deck, builtSlides)
+            Self.linkAgenda(agenda, in: deck, builtSlides)
             Self.stampProperties(of: deck, on: presentation)
             if template == nil {
-                Self.addFurniture(deck, to: presentation)
+                Self.addFurniture(deck, to: presentation, hasFooter: hasFooter, fitter: authoredEngine)
                 // Full-bleed furniture uses the same foreground as the content.
                 for slide in presentation.slides {
                     if let ink = fullBleedInk[slide.part.uri] {
@@ -594,11 +624,29 @@ public actor DeckRenderer {
             let probes = AuthoredProbeCache()
             func probe(_ candidate: IRSlide, _ hasImage: Bool, usage: Bool) throws -> Double? {
                 let outcome = try probes.evaluate(candidate, hasImage: hasImage, needsUsage: usage) {
+                    let label = candidate.title ?? candidate.id
+                    guard Self.drawsEverything(candidate, useSmartArt: useSmartArt) else {
+                        return .rejected("\(label): more items than its design holds")
+                    }
                     let count = presentation.slides.count
+                    let parts = Set(presentation.package.parts.keys)
+                    func discardProbe() throws {
+                        while presentation.slides.count > count { try presentation.slides.remove(at: count) }
+                        // Chart and SmartArt parts outlive the slide they were made for.
+                        for uri in Set(presentation.package.parts.keys).subtracting(parts) {
+                            presentation.package.removePart(at: uri)
+                        }
+                    }
                     var discarded: [String] = []
                     do {
                         let probe = try Self.build(candidate, in: presentation, useSmartArt: useSmartArt,
                                               hasSideImage: hasImage, dropped: &discarded)
+                        // The builder shrinks a long subtitle for as long as it takes.
+                        // A deck keeps it readable from the back of the room.
+                        let size = presentation.style.type(.subhead).sizePt
+                        guard try candidate.kind != .title || subtitleScale(on: probe) * size >= min(size, 17) - 0.01 else {
+                            throw LayoutError.cannotFit("The subtitle does not fit at a readable size.")
+                        }
                         if let source = candidate.body?.source, !source.isEmpty {
                             try addAuthoredSource(source, input: candidate, to: probe, in: presentation,
                                 hasImage: hasImage, fitter: fitter)
@@ -606,13 +654,17 @@ public actor DeckRenderer {
                         // Unsupported vertical/multi-column shapes do not
                         // reject the layout, but they are reported below.
                         let report = try fitter.fitText(in: probe)
+                        // Text is measured; a chart squeezed to a strip is not.
+                        guard !probe.shapes.all.contains(where: { [.chart, .diagram].contains($0.kind) && $0.frame.height < .points(144) }) else {
+                            throw LayoutError.cannotFit("The lines around the title leave no room for the graphic.")
+                        }
                         probeSkips += unfittedWarnings(report, on: candidate).map { (candidate.id, $0) }
                         let fraction = try usage ? AuthoredPageUsage.fraction(on: probe, input: candidate, in: presentation) : nil
-                        try presentation.slides.remove(at: count)
+                        try discardProbe()
                         return .fits(usage: fraction)
                     } catch {
-                        while presentation.slides.count > count { try presentation.slides.remove(at: count) }
-                        if error is LayoutError { return .rejected("\(candidate.title ?? candidate.id): \(error)") }
+                        try discardProbe()
+                        if error is LayoutError { return .rejected("\(label): \(error)") }
                         throw error
                     }
                 }
@@ -680,6 +732,32 @@ public actor DeckRenderer {
         dropped.append("\(label): rendered as \(fallback) because \(reason)")
     }
 
+    /// Lines a layout has nowhere to put. Quoted, so they can still be used. One
+    /// that the model wrote twice and the slide shows once is not missing.
+    static func noteNoRoom(on slide: IRSlide, kicker: String? = nil, summary: String? = nil, into dropped: inout [String]) {
+        let name = slide.title ?? "", body = slide.body
+        let label = name.isEmpty ? "slide \(slide.id)" : "\"\(name)\""
+        // What the slide says elsewhere.
+        var shown: [String?] = [kicker == nil ? body?.kicker : nil, summary == nil ? body?.lead : nil, body?.source]
+        switch slide.kind {
+        case .title: shown += [name, body?.subtitle]
+        case .quote: shown += [body?.quote ?? name, body?.attribution]
+        case .bigNumber: shown += [name, body?.value, body?.label]
+        case .closing: shown += [name.isEmpty ? "Thank you" : name, body?.callToAction, body?.contact]
+        case .sectionHeader: shown.append(name)
+        case .agenda: shown += [name.isEmpty ? "Agenda" : name] + (body?.items ?? [])
+        case .twoColumn, .comparison: shown += [name] + [body?.left, body?.right].flatMap { [$0?.heading ?? ""] + ($0?.bullets ?? []) }
+        case .diagram: shown += [name] + (body?.diagram?.items ?? [])
+        case .quadrant: shown += [name, body?.xAxis, body?.yAxis] + (body?.quadrants ?? []).flatMap { [$0.heading, $0.detail] }
+        default: shown += [name] + (PanelPagination.blocks(slide) ?? []).flatMap { [$0.heading, $0.text] }
+        }
+        for (noun, text) in [("kicker", kicker), ("summary", summary)] {
+            guard let text, !shown.contains(text) else { continue }
+            dropped.append("\(label): no room for its \(noun), “\(text)”")
+            shown.append(text)
+        }
+    }
+
     private static func noteLostImage(on slide: IRSlide, into dropped: inout [String]) {
         let name = slide.title ?? ""
         let label = name.isEmpty ? "slide \(slide.id)" : "\"\(name)\""
@@ -691,7 +769,39 @@ public actor DeckRenderer {
         guard count > cap else { return }
         let name = slide.title ?? ""
         let label = name.isEmpty ? "slide \(slide.id)" : "\"\(name)\""
-        dropped.append("\(label): \(count - cap) of \(count) \(noun) did not fit (\(cap) maximum)")
+        let lost = (PanelPagination.blocks(slide) ?? []).dropFirst(cap).flatMap { [$0.heading ?? "", $0.text] }.filter { !$0.isEmpty }
+        dropped.append("\(label): \(count - cap) of \(count) \(noun) did not fit (\(cap) maximum): " + lost.map { "“\($0)”" }.joined(separator: ", "))
+    }
+
+    /// How far the title slide's builder shrank the subtitle, 1 for not at all.
+    private static func subtitleScale(on slide: Slide) throws -> Double {
+        let shapes = try slide.part.dom().firstChild(named: "p:cSld")?.firstChild(named: "p:spTree")?.children(named: "p:sp") ?? []
+        let subtitle = shapes.first {
+            $0.firstChild(named: "p:nvSpPr")?.firstChild(named: "p:nvPr")?.firstChild(named: "p:ph")?[attribute: "type"] == "subTitle"
+        }
+        let scale = subtitle?.firstChild(named: "p:txBody")?.firstChild(named: "a:bodyPr")?
+            .firstChild(named: "a:normAutofit")?[attribute: "fontScale"].flatMap(Double.init)
+        return (scale ?? 100_000) / 100_000
+    }
+
+    /// Whether the slide's drawing has a place for every item on it. The
+    /// builders leave out the ones past their capacity.
+    private static func drawsEverything(_ slide: IRSlide, useSmartArt: Bool) -> Bool {
+        let body = slide.body
+        switch slide.kind {
+        case .metrics: return (body?.stats?.count ?? 0) <= SlideCapacity.metrics
+        case .timeline: return (body?.milestones?.count ?? 0) <= SlideCapacity.timeline
+        case .quadrant: return [0, SlideCapacity.quadrant].contains(body?.quadrants?.count ?? 0)
+        case .bands:
+            let declared = body?.items ?? []
+            return (declared.isEmpty ? flatten(body?.bullets ?? []) : declared).count
+                <= (useSmartArt ? SlideCapacity.smartArt : SlideCapacity.bands)
+        case .diagram:
+            let count = body?.diagram?.items.count ?? 0
+            if body?.diagram?.kind.lowercased() == "pyramid" { return count <= SlideCapacity.pyramid }
+            return count <= (useSmartArt ? SlideCapacity.smartArt : SlideCapacity.process)
+        default: return true
+        }
     }
 
     // MARK: - IR layout → Rostrum builder
@@ -700,37 +810,52 @@ public actor DeckRenderer {
                        hasSideImage: Bool, dropped: inout [String]) throws -> Slide {
         let title = slide.title ?? ""
         let body = slide.body
+        // The model may write these for any slide, and is asked to for most.
+        let kicker = body?.kicker.flatMap(Self.written), lead = body?.lead.flatMap(Self.written)
+        func bulletSlide() throws -> Slide {
+            try deck.bulletSlide(title, flatten(body?.bullets ?? []), kicker: kicker, lead: lead)
+        }
+        /// The builders' word for lines that leave no room below them.
+        func fitting(_ draw: () throws -> Slide) throws -> Slide {
+            do { return try draw() } catch RostrumError.packageInvalid(let reason) { throw LayoutError.cannotFit(reason) }
+        }
         switch slide.kind {
         case .title:
-            return try deck.titleSlide(title, subtitle: body?.subtitle)
+            let subtitle = body?.subtitle.flatMap(Self.written)
+            if subtitle != nil { Self.noteNoRoom(on: slide, summary: lead, into: &dropped) }
+            return try deck.titleSlide(title, subtitle: subtitle ?? lead, kicker: kicker)
         case .sectionHeader:
-            return try deck.sectionSlide(title, subtitle: body?.kicker)
+            if kicker != nil { Self.noteNoRoom(on: slide, summary: lead, into: &dropped) }
+            return try deck.sectionSlide(title, subtitle: kicker ?? lead)
         case .agenda:
             return try deck.bulletSlide(title.isEmpty ? "Agenda" : title, body?.items ?? [],
-                                        reservingSideImage: hasSideImage)
+                                        kicker: kicker, lead: lead, reservingSideImage: hasSideImage)
         case .bullets:
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []),
-                                        kicker: body?.kicker, lead: body?.lead,
+            return try deck.bulletSlide(title, flatten(body?.bullets ?? []), kicker: kicker, lead: lead,
                                         reservingSideImage: hasSideImage)
         case .imageLeft, .imageRight:
             // Bullets that have asked for a picture beside them. Without one
             // the slide simply takes the full width, so a deck generated with
             // no image key still reads correctly.
             let side: SideImage = slide.kind == .imageLeft ? .left : .right
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []),
-                                        kicker: body?.kicker, lead: body?.lead,
+            return try deck.bulletSlide(title, flatten(body?.bullets ?? []), kicker: kicker, lead: lead,
                                         reservingSideImage: hasSideImage, imageSide: side)
         case .twoColumn, .comparison:
             let left = body?.left ?? Column(heading: "", bullets: [])
             let right = body?.right ?? Column(heading: "", bullets: [])
-            let lead = [body?.lead].compactMap { $0 }.filter { !$0.isEmpty }
-            return try deck.comparisonSlide(title, leftHeader: left.heading, left: lead + left.bullets,
-                                            rightHeader: right.heading, right: right.bullets)
+            return try fitting {
+                try deck.comparisonSlide(title, leftHeader: left.heading, left: left.bullets,
+                                         rightHeader: right.heading, right: right.bullets, kicker: kicker, lead: lead)
+            }
         case .quote:
+            Self.noteNoRoom(on: slide, kicker: kicker, summary: lead, into: &dropped)
             return try deck.quoteSlide(body?.quote ?? title, attribution: body?.attribution)
         case .bigNumber:
-            return try deck.calloutSlide(stat: body?.value ?? "", caption: body?.label ?? "", kicker: title.isEmpty ? nil : title)
+            Self.noteNoRoom(on: slide, kicker: title.isEmpty ? nil : kicker, summary: lead, into: &dropped)
+            return try deck.calloutSlide(stat: body?.value ?? "", caption: body?.label ?? "",
+                                         kicker: title.isEmpty ? kicker : title)
         case .closing:
+            Self.noteNoRoom(on: slide, kicker: kicker, summary: lead, into: &dropped)
             return try deck.closingSlide(title.isEmpty ? "Thank you" : title,
                                          callToAction: body?.callToAction, contact: body?.contact)
         case .chart:
@@ -790,7 +915,7 @@ public actor DeckRenderer {
                 }
                 options.text = ChartTextStyle(font: deck.style.bodyFont, color: deck.style.ink, sizePt: 16)
                 return Self.describing(.chart, as: GraphicDescription.chart(kind, c),
-                                       on: try deck.chartSlide(title, kind, data, options: options))
+                                       on: try deck.chartSlide(title, kind, data, kicker: kicker, lead: lead, options: options))
             }
             // Falling back is right — a series whose length disagrees with the
             // categories makes a chart PowerPoint has to repair. Doing it in
@@ -800,15 +925,16 @@ public actor DeckRenderer {
                 ? "the chart exceeded the 255-series limit"
                 : "the chart data was malformed (every series must have one value per category)"
             Self.noteDegraded(slide, to: "bullets", because: reason, into: &dropped)
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []))
+            return try bulletSlide()
         case .metrics:
             if let stats = body?.stats, !stats.isEmpty {
                 Self.noteOverflow(stats.count, cap: SlideCapacity.metrics,
                                   noun: "metrics", on: slide, into: &dropped)
-                return try deck.metricsSlide(title, metrics: stats.map { (value: $0.value, label: $0.label) })
+                return try deck.metricsSlide(title, metrics: stats.map { (value: $0.value, label: $0.label) },
+                                             kicker: kicker, lead: lead)
             }
             Self.noteDegraded(slide, to: "bullets", because: "it carried no stats", into: &dropped)
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []))
+            return try bulletSlide()
         case .bands:
             // `??` fires on nil, not on empty, and the validator accepts a
             // bands slide whose `items` is `[]` so long as `bullets` isn't —
@@ -817,14 +943,14 @@ public actor DeckRenderer {
             // bullets and shipped a title-only slide.
             let declared = body?.items ?? []
             let items = declared.isEmpty ? flatten(body?.bullets ?? []) : declared
-            guard !items.isEmpty else { return try deck.bulletSlide(title, []) }
+            guard !items.isEmpty else { return try bulletSlide() }
             Self.noteOverflow(items.count,
                               cap: useSmartArt ? SlideCapacity.smartArt : SlideCapacity.bands,
                               noun: "bands", on: slide, into: &dropped)
             // Native Basic Block List SmartArt when opted in; styled shapes otherwise.
             return useSmartArt
-                ? try Self.smartArt(.blockList, title, items, in: deck)
-                : try deck.bandsSlide(title, bands: items)
+                ? try Self.smartArt(.blockList, title, items, kicker: kicker, lead: lead, in: deck)
+                : try deck.bandsSlide(title, bands: items, kicker: kicker, lead: lead)
         case .diagram:
             if let d = body?.diagram, !d.items.isEmpty {
                 switch d.kind.lowercased() {
@@ -833,24 +959,24 @@ public actor DeckRenderer {
                     // Always drawn, never SmartArt, so its cap is unconditional.
                     Self.noteOverflow(d.items.count, cap: SlideCapacity.pyramid,
                                       noun: "pyramid levels", on: slide, into: &dropped)
-                    return try deck.pyramidSlide(title, levels: d.items)
+                    return try deck.pyramidSlide(title, levels: d.items, kicker: kicker, lead: lead)
                 case "cycle":
                     Self.noteOverflow(d.items.count,
                                       cap: useSmartArt ? SlideCapacity.smartArt : SlideCapacity.process,
                                       noun: "cycle steps", on: slide, into: &dropped)
                     return useSmartArt
-                        ? try Self.smartArt(.cycle, title, d.items, in: deck)
-                        : try deck.processSlide(title, steps: d.items)
+                        ? try Self.smartArt(.cycle, title, d.items, kicker: kicker, lead: lead, in: deck)
+                        : try fitting { try deck.processSlide(title, steps: d.items, kicker: kicker, lead: lead) }
                 default:
                     Self.noteOverflow(d.items.count,
                                       cap: useSmartArt ? SlideCapacity.smartArt : SlideCapacity.process,
                                       noun: "process steps", on: slide, into: &dropped)
                     return useSmartArt
-                        ? try Self.smartArt(.process, title, d.items, in: deck)
-                        : try deck.processSlide(title, steps: d.items)
+                        ? try Self.smartArt(.process, title, d.items, kicker: kicker, lead: lead, in: deck)
+                        : try fitting { try deck.processSlide(title, steps: d.items, kicker: kicker, lead: lead) }
                 }
             }
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []))
+            return try bulletSlide()
         case .cards, .threeColumn, .numberedSteps:
             return try PanelRendering.build(slide, in: deck)
         case .timeline:
@@ -858,29 +984,30 @@ public actor DeckRenderer {
                 Self.noteOverflow(milestones.count, cap: SlideCapacity.timeline,
                                   noun: "milestones", on: slide, into: &dropped)
                 return try deck.timelineSlide(
-                    title, milestones: milestones.map { (label: $0.label, detail: $0.detail) })
+                    title, milestones: milestones.map { (label: $0.label, detail: $0.detail) },
+                    kicker: kicker, lead: lead)
             }
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []))
+            return try bulletSlide()
         case .quadrant:
             if let quadrants = body?.quadrants, quadrants.count == SlideCapacity.quadrant {
                 return try deck.quadrantSlide(
                     title, quadrants: quadrants.map { (heading: $0.heading, detail: $0.detail) },
-                    xAxis: body?.xAxis, yAxis: body?.yAxis)
+                    xAxis: body?.xAxis, yAxis: body?.yAxis, kicker: kicker, lead: lead)
             }
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []))
+            return try bulletSlide()
         case .statement:
             return try deck.statementSlide(body?.claim ?? title,
-                                           detail: body?.lead ?? body?.subtitle,
-                                           kicker: body?.kicker)
+                                           detail: lead ?? body?.subtitle,
+                                           kicker: kicker)
         case .callout:
             return try deck.calloutBandSlide(title, band: body?.band ?? "",
                                              bullets: flatten(body?.bullets ?? []),
-                                             kicker: body?.kicker, lead: body?.lead)
+                                             kicker: kicker, lead: lead)
         case .table:
             if let table = body?.table, !table.headers.isEmpty, !table.rows.isEmpty {
                 return try deck.tableSlide(title, rows: table.grid)
             }
-            return try deck.bulletSlide(title, flatten(body?.bullets ?? []))
+            return try bulletSlide()
         case .unknown:
             // Validation downgrades unknown → bullets, so this is unreachable for
             // a validated deck; render an empty bulleted slide defensively.
@@ -889,9 +1016,14 @@ public actor DeckRenderer {
     }
 
     private static func smartArt(_ layout: SmartArt.Layout, _ title: String, _ items: [String],
-                                 in deck: Presentation) throws -> Slide {
+                                 kicker: String?, lead: String?, in deck: Presentation) throws -> Slide {
         describing(.diagram, as: GraphicDescription.smartArt(layout, items),
-                   on: try deck.smartArtSlide(title, kind: layout, items: items))
+                   on: try deck.smartArtSlide(title, kind: layout, items: items, kicker: kicker, lead: lead))
+    }
+
+    /// Nil for text a model left blank, which would still take up a line.
+    static func written(_ text: String) -> String? {
+        text.allSatisfy(\.isWhitespace) ? nil : text
     }
 
     private static func describing(_ kind: ShapeKind, as text: String, on slide: Slide) -> Slide {

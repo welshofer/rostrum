@@ -192,7 +192,8 @@ public enum PromptTemplates {
           no redundancy and at most two levels. Aim for 10 words per bullet; maximum 12.
         - Optional editorial fields: "kicker" (2–4 word eyebrow), "lead" (one
           sentence explaining the slide), "source" (a real citation; omit if unknown).
-          Use a lead on most content slides when it adds context.
+          Use a lead on most content slides when it adds context. quote, bigNumber
+          and closing slides have no room for a kicker or a lead.
 
         Layout preferences:
         - Match form to content: quantities → chart (bar for comparisons, line for

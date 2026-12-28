@@ -76,8 +76,14 @@ public extension ShapeCollection {
             p.setBullet()
             p.setIndentation(left: .points(ts.sizePt), hanging: .points(ts.sizePt * 0.75))
             if i > 0 { p.setSpacing(beforePoints: gap) }
-            p.addRun(item)
+            guard item.contains(where: \.isNewline) else { p.addRun(item); p.apply(ts); continue }
+            // PowerPoint ends a paragraph at a line feed inside a run, with the
+            // paragraph's spacing. Within one bullet it has to be a soft break.
+            p.p.children += Paragraph.textChildren(item)
             p.apply(ts)
+            if let properties = p.runs.first?.r.firstChild(named: "a:rPr") {
+                for lineBreak in p.p.children(named: "a:br") { lineBreak.children = [.element(properties.deepCopy())] }
+            }
         }
         if items.isEmpty { tf.addParagraph() }   // a txBody must have >= 1 a:p
         return box

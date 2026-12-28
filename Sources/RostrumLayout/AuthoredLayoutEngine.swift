@@ -130,7 +130,7 @@ public final class AuthoredLayoutEngine {
             let node = shape.element
             guard let text = node.firstChild(named: "p:txBody"),
                   text.children(named: "a:p").contains(where: { paragraph in
-                      paragraph.childElements.contains { ["a:r", "a:fld", "a:br"].contains($0.name) }
+                      paragraph.childElements.contains { $0.name == "a:r" ? $0.firstChild(named: "a:t")?.textContent.isEmpty == false : ["a:fld", "a:br"].contains($0.name) }
                   }), let frame = slide.effectiveFrame(of: shape) else { continue }
             func cannotFit(_ reason: String) -> LayoutError {
                 .cannotFit("‘\(shape.textFrame?.text.prefix(70) ?? "")’ \(reason)")

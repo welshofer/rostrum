@@ -643,6 +643,12 @@ measured continuations when needed. Exact detail text, original step numbers,
 notes and sections survive. Saved-content recovery uses the same path without
 another model request; the post-pull layout script includes a crowded-panel pack.
 
+A timeline, quadrant, diagram, metrics row, quote, statement or big number cannot
+continue on another slide in its design. With more words than it holds it becomes
+headed text in the same way, and the result screen says so. When only the short line
+above the title or the sentence below it is too much, the drawing stays and the
+result screen quotes the line that had no room.
+
 Generated tables accept optional `additionalHeaders`, rectangular `merges`, and
 `textDirections`. Measured pagination repeats every header row and keeps connected
 body groups together. Saved-content recovery retains these fields and remaps

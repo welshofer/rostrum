@@ -33,6 +33,35 @@ import Rostrum
         #expect(check.issues == ["Slide a: missing or changed text at body.bullets[0].text."])
     }
 
+    /// Capitals are only expected where a layout sets them: not in a section's
+    /// subtitle, a table's caption, a slide that became text or a template.
+    @Test func aChangedUnitIsNotTakenForCapitals() async throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let words = String(repeating: "Every run needs its own description. ", count: 8)
+        func deck(_ value: String) -> DeckIR {
+            DeckIR(meta: Meta(title: "Power"), slides: [
+                IRSlide(id: "a", layout: "metrics", title: "Output", body: Body(kicker: "Lab results", stats: [IRStat(value: value, label: "Peak"), IRStat(value: "3", label: "Runs")])),
+                IRSlide(id: "b", layout: "bigNumber", title: "Peak output", body: Body(value: value, label: "measured")),
+                IRSlide(id: "c", layout: "sectionHeader", title: "Outlook", body: Body(kicker: value)),
+                IRSlide(id: "d", layout: "table", title: "Runs", body: Body(kicker: value, table: IRTable(headers: ["Run"], rows: [["First"]]))),
+                IRSlide(id: "e", layout: "timeline", title: "Runs", body: Body(kicker: value, milestones: (1...5).map { IRMilestone(label: "Run \($0)", detail: words) }))])
+        }
+        let output = try await DeckRenderer().render(deck("5 MW"), designURL: nil, notesEnabled: true, into: root)
+        #expect(try RenderContentCheck.inspect(output.url, expected: deck("5 MW")).issues.isEmpty)
+        #expect(try RenderContentCheck.inspect(output.url, expected: deck("5 mW")).issues.count == 5)
+        // A closing slide has no kicker, whatever its title says.
+        let closing = DeckIR(meta: Meta(title: "Power"), slides: [IRSlide(id: "a", layout: "closing", title: "5 MW", body: Body(kicker: "5 mW"))])
+        let last = try await DeckRenderer().render(closing, designURL: nil, notesEnabled: true, into: root)
+        #expect(try RenderContentCheck.inspect(last.url, expected: closing).issues == ["Slide a: missing or changed text at body.kicker."])
+        let source = try Presentation()
+        source.documentKind = .template
+        let template = try PowerPointTemplate(data: source.serializedData(), name: "Native")
+        func points(_ kicker: String) -> DeckIR { DeckIR(meta: Meta(title: "Power"), slides: [IRSlide(id: "a", layout: "bullets", title: "Output", body: Body(kicker: kicker, bullets: [Bullet(text: "Peak")]))]) }
+        let native = try await DeckRenderer().render(points("5 MW"), designURL: nil, notesEnabled: true, into: root, template: template)
+        #expect(try RenderContentCheck.inspect(native.url, expected: points("5 MW")).issues.isEmpty)
+        #expect(try RenderContentCheck.inspect(native.url, expected: points("5 mW")).issues == ["Slide a: missing or changed text at body.kicker."])
+    }
+
     @Test func changedNativeDataAndMissingNotesFailReadBack() async throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let ir = DeckIR(meta: Meta(title: "Data"), slides: [

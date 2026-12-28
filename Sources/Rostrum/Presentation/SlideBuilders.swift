@@ -62,7 +62,9 @@ public extension Presentation {
             in: Rect(x: grid.content.minX, y: grid.cell(column: 0, row: 3).minY,
                      width: .inches(1.4), height: .points(4)), style: s)
         if let kicker {
-            try slide.addKicker(kicker, in: grid.cell(column: 0, row: 3, columnSpan: 12), style: s)
+            // Below the rule, which sits on the top edge of the same row.
+            let row = grid.cell(column: 0, row: 3, columnSpan: 12)
+            try slide.addKicker(kicker, in: Rect(x: row.x, y: row.y + .points(10), width: row.width, height: row.height), style: s)
         }
         // The deck's title, as PowerPoint understands the word. Positioned by
         // the grid exactly as before; the `p:ph` binding is what puts it in the
@@ -82,7 +84,12 @@ public extension Presentation {
             // Binding this positioned box to a real template placeholder can
             // inherit a body bullet even though the author did not request one.
             subtitleShape.textFrame?.paragraphs.forEach { $0.setNoBullet() }
-            subtitleShape.fitText(fonts: fonts)
+            // Two rows hold one line. A longer subtitle takes the free row below
+            // before it is set smaller.
+            if let fit = subtitleShape.fitText(fonts: fonts), fit.fontScale < 100 || !fit.fits {
+                subtitleShape.frame = grid.cell(column: 0, row: 9, columnSpan: 10, rowSpan: 3)
+                subtitleShape.fitText(fonts: fonts)
+            }
         }
         return slide
     }
@@ -195,10 +202,10 @@ public extension Presentation {
     /// A title + two bulleted columns.
     @discardableResult
     func twoColumnSlide(_ title: String, left: [String], right: [String],
-                        kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+                        kicker: String? = nil, lead: String? = nil, style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         let cols = content.split(.horizontal, count: 2, gutter: s.gutter)
         try slide.addBulletList(left, in: cols[0], style: s)
         try slide.addBulletList(right, in: cols[1], style: s)
@@ -208,14 +215,20 @@ public extension Presentation {
     /// A title + two headed cards (comparison).
     @discardableResult
     func comparisonSlide(_ title: String, leftHeader: String, left: [String],
-                         rightHeader: String, right: [String], style: DeckStyle? = nil) throws -> Slide {
+                         rightHeader: String, right: [String],
+                         kicker: String? = nil, lead: String? = nil, style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         // Preflight card heading space before creating a slide so overflowing
         // headings never leave an orphan slide in the presentation.
-        let headerPlan = headerLayout(kicker: nil, title: title, style: s)
+        let headerPlan = headerLayout(kicker: kicker, title: title, style: s)
         let cardPadding = Swift.min(s.spacing.lg, .points(16))
-        let content = deckGrid(s).cell(column: 0, row: headerPlan.contentRow,
+        var content = deckGrid(s).cell(column: 0, row: headerPlan.contentRow,
                                        columnSpan: 12, rowSpan: 12 - headerPlan.contentRow)
+        let leadPlan = leadLayout(lead, below: headerPlan.contentY, in: content, style: s)
+        if let leadPlan {
+            let top = Swift.max(content.y, leadPlan.contentY)
+            content = Rect(x: content.x, y: top, width: content.width, height: Swift.max(.zero, content.maxY - top))
+        }
         let cols = content.split(.horizontal, count: 2, gutter: s.gutter)
         let headStyle = s.with(.heading) { $0.sizePt = 24; $0.lineHeight = min($0.lineHeight, 1.15) }
         let heading = headStyle.type(.heading)
@@ -230,7 +243,8 @@ public extension Presentation {
             }
         }
         let slide = try startContentSlide(s)
-        let headerInfo = try placeHeader(on: slide, kicker: nil, title: title, style: s)
+        let headerInfo = try placeHeader(on: slide, kicker: kicker, title: title, style: s)
+        if let lead, let leadPlan { try placeLead(lead, leadPlan, on: slide, style: s) }
         // Cards start where the header says content may start — no higher.
         //
         // They used to reach a row above it to buy their bullets headroom, which
@@ -272,16 +286,25 @@ public extension Presentation {
     /// caption, joined by arrows. For sequences, stages, and step-by-step plans.
     ///
     /// Lays out at most `SlideCapacity.process` steps; extras are dropped.
+    /// Throws when a long `lead` leaves the steps no room.
     @discardableResult
-    func processSlide(_ title: String, steps: [String], kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+    func processSlide(_ title: String, steps: [String], kicker: String? = nil, lead: String? = nil,
+                      style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
+        let region = deckGrid(s).content
+        if let plan = leadLayout(lead, below: headerLayout(kicker: kicker, title: title, style: s).contentY, in: region, style: s),
+           region.maxY - plan.contentY < .points(54) {
+            throw RostrumError.packageInvalid("The lead leaves no room for the steps.")
+        }
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         let items = Array(steps.prefix(SlideCapacity.process))
         guard !items.isEmpty else { return slide }
         let cols = content.split(.horizontal, count: items.count, gutter: s.gutter)
-        let badge = EMU.inches(1.1)
-        let numberStyle = s.with(.stat) { $0.sizePt = 44 }
+        // Under a lead, on a small slide, the badges leave room for the captions.
+        let scale = lead?.isEmpty == false ? Swift.max(0.3, Swift.min(1, content.height.points / 200)) : 1
+        let badge = EMU.inches(1.1) * scale
+        let numberStyle = s.with(.stat) { $0.sizePt = 44 * scale }
         // Step captions live in narrow columns (~200pt at 4 steps), where the
         // body's airy line height and full size wrap a long step to five lines
         // and off the bottom of the slide. Fit the size so every caption stays
@@ -302,7 +325,7 @@ public extension Presentation {
             try slide.shapes.addShape(.ellipse, frame: badgeRect, fill: .solid(accent))
             try slide.addText("\(i + 1)", in: badgeRect, role: .stat, style: numberStyle,
                               color: s.textColor(on: accent), align: .center, anchor: .middle)
-            let top = badgeRect.maxY + EMU.points(16)
+            let top = badgeRect.maxY + EMU.points(16) * scale
             try slide.addText(step, in: Rect(x: col.minX, y: top, width: col.width, height: content.maxY - top),
                               role: .body, style: captionStyle, align: .center, anchor: .top)
             if i < items.count - 1 {                       // arrow into the gutter
@@ -320,10 +343,11 @@ public extension Presentation {
     ///
     /// Lays out at most `SlideCapacity.pyramid` levels; extras are dropped.
     @discardableResult
-    func pyramidSlide(_ title: String, levels: [String], kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+    func pyramidSlide(_ title: String, levels: [String], kicker: String? = nil, lead: String? = nil,
+                      style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         let items = Array(levels.prefix(SlideCapacity.pyramid))
         guard !items.isEmpty else { return slide }
         let n = items.count
@@ -361,10 +385,10 @@ public extension Presentation {
     /// Lays out at most `SlideCapacity.smartArt` nodes; extras are dropped.
     @discardableResult
     func smartArtSlide(_ title: String, kind: SmartArt.Layout, items: [String],
-                       kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+                       kicker: String? = nil, lead: String? = nil, style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         let nodes = Array(items.prefix(SlideCapacity.smartArt))
         guard !nodes.isEmpty else { return slide }
         let colors = (0..<nodes.count).map { s.accent($0 + 1) }
@@ -378,10 +402,11 @@ public extension Presentation {
     ///
     /// Lays out at most `SlideCapacity.bands` bands; extras are dropped.
     @discardableResult
-    func bandsSlide(_ title: String, bands: [String], kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+    func bandsSlide(_ title: String, bands: [String], kicker: String? = nil, lead: String? = nil,
+                    style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         let items = Array(bands.prefix(SlideCapacity.bands))
         guard !items.isEmpty else { return slide }
         let gap = s.spacing.sm.rawValue
@@ -414,10 +439,10 @@ public extension Presentation {
     /// Lays out at most `SlideCapacity.metrics` metrics; extras are dropped.
     @discardableResult
     func metricsSlide(_ title: String, metrics: [(value: String, label: String)],
-                      kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+                      kicker: String? = nil, lead: String? = nil, style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         let items = Array(metrics.prefix(SlideCapacity.metrics))
         guard !items.isEmpty else { return slide }
         let cols = content.split(.horizontal, count: items.count, gutter: s.gutter)
@@ -467,7 +492,7 @@ public extension Presentation {
     /// A title + a full-width chart, colored from the brand accents by default.
     @discardableResult
     func chartSlide(_ title: String, _ kind: ChartKind, _ data: ChartData,
-                    kicker: String? = nil, colors: [Color]? = nil,
+                    kicker: String? = nil, lead: String? = nil, colors: [Color]? = nil,
                     options: ChartOptions = ChartOptions(), style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         // Charts otherwise draw their own text in the theme font at a flat
@@ -489,7 +514,7 @@ public extension Presentation {
         try options.requireFiniteAxes()
         _ = try ChartWorkbook.make(data: data)
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         try slide.shapes.addChart(kind, data: data, frame: content,
                                   colors: colors ?? s.plotColors, options: options)
         return slide
@@ -511,11 +536,32 @@ public extension Presentation {
         // sits below the number instead of colliding with the 130pt stat. The
         // tile gets six rows, and a caption long enough to wrap steps the stat
         // down: a 130pt number line plus a two-line caption needs ~208pt, more
-        // than the five-row band the tile used to get.
+        // than the five-row band the tile used to get. Its text is centered, so
+        // half the gap on either side is room as well.
+        let rows = grid.cell(column: 1, row: 4, columnSpan: 10, rowSpan: 6)
+        let tile = Rect(x: rows.x, y: rows.y - s.gutter / 2, width: rows.width, height: rows.height + s.gutter)
         let statStyle = caption.count > 55 ? s.with(.stat) { $0.sizePt = Swift.min($0.sizePt, 112) } : s
-        try slide.addStatTile(stat, caption: caption,
-                              in: grid.cell(column: 1, row: 4, columnSpan: 10, rowSpan: 6),
-                              style: statStyle, align: .center, anchor: .middle)
+        let shape = try slide.addStatTile(stat, caption: caption, in: tile, style: statStyle, align: .center, anchor: .middle)
+        // Some designs set numbers far larger, and a caption can run to several
+        // lines. The number then takes the height the caption leaves, as long
+        // as it is still a big number. Past that the words are too many.
+        if let body = shape.element.firstChild(named: "p:txBody"),
+           let number = shape.textFrame?.paragraphs.first?.runs.first, let designed = number.fontSize {
+            func fits(_ size: Double) -> Bool {
+                number.fontSize = size
+                return RichTextLayout(textBody: body, width: tile.width.points, height: tile.height.points,
+                                      fonts: fonts, theme: theme).fits
+            }
+            if !fits(designed) {
+                var fitting = 40.0, tooLarge = designed
+                let isPossible = designed > fitting && fits(fitting)
+                while isPossible, tooLarge - fitting >= 2 {
+                    let size = ((fitting + tooLarge) / 2).rounded(.down)
+                    if fits(size) { fitting = size } else { tooLarge = size }
+                }
+                number.fontSize = isPossible ? fitting : designed
+            }
+        }
         return slide
     }
 
@@ -552,10 +598,10 @@ public extension Presentation {
     /// dropped, because a sixth marker leaves no room for the text under it.
     @discardableResult
     func timelineSlide(_ title: String, milestones: [(label: String, detail: String)],
-                       kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+                       kicker: String? = nil, lead: String? = nil, style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         let items = Array(milestones.prefix(SlideCapacity.timeline))
         guard !items.isEmpty else { return slide }
 
@@ -607,10 +653,10 @@ public extension Presentation {
     @discardableResult
     func quadrantSlide(_ title: String, quadrants: [(heading: String, detail: String)],
                        xAxis: String? = nil, yAxis: String? = nil,
-                       kicker: String? = nil, style: DeckStyle? = nil) throws -> Slide {
+                       kicker: String? = nil, lead: String? = nil, style: DeckStyle? = nil) throws -> Slide {
         let s = style ?? self.style
         let slide = try startContentSlide(s)
-        let content = try header(on: slide, kicker: kicker, title: title, style: s)
+        let content = try header(on: slide, kicker: kicker, title: title, style: s, lead: lead)
         guard quadrants.count == SlideCapacity.quadrant else { return slide }
 
         // Axis captions get a gutter of their own so they never overlap a card.
@@ -625,10 +671,27 @@ public extension Presentation {
             $0.sizePt = Swift.min($0.sizePt, 17)
             $0.lineHeight = Swift.min($0.lineHeight, 1.2)
         }
+        // A third of a card holds its heading while the card is tall enough. A
+        // design with generous spacing, or lines above the grid, can leave less
+        // than one readable line. The padding then gives way, so that both the
+        // heading and the detail get at least what they had.
+        let gap = s.spacing.xs
+        let inside = cells[0].height - s.spacing.lg * 2.0 - gap
+        let readable = EMU.points(17 * 1.2 + 7.2)
+        let roomy = inside * 0.34 >= readable
+        let detailHeight = Swift.max(EMU.points(17 * 2.5 + 7.2), inside * 0.66)
+        let headLine = Swift.min(EMU.points(headingStyle.type(.heading).sizePt * 1.25 + 7.2),
+                                 Swift.max(readable, cells[0].height - .points(16) - gap - detailHeight))
+        let spare = (cells[0].height - headLine - gap - detailHeight) / 2.0
+        let padding = roomy ? s.spacing.lg : Swift.min(s.spacing.lg, Swift.max(.points(8), spare))
         for (i, quadrant) in quadrants.enumerated() {
             let cell = cells[i]
-            let card = try slide.addCard(in: cell, style: s)
-            let (head, body) = card.content.split(.vertical, ratio: 0.34, gutter: s.spacing.xs)
+            let card = try slide.addCard(in: cell, style: s, padding: padding)
+            let area = card.content
+            let (head, body) = roomy ? area.split(.vertical, ratio: 0.34, gutter: gap)
+                : (Rect(x: area.x, y: area.y, width: area.width, height: headLine),
+                   Rect(x: area.x, y: area.y + headLine + gap, width: area.width,
+                        height: Swift.max(.zero, area.height - headLine - gap)))
             try slide.addText(quadrant.heading, in: head, role: .heading, style: headingStyle,
                               color: s.textColor(on: s.surface), anchor: .top)
             try slide.addText(quadrant.detail, in: body, role: .body, style: detailStyle, anchor: .top)
@@ -927,15 +990,27 @@ public extension Presentation {
         let column = reservingSideImage && imageSide == .left ? 12 - Self.sideImageColumn : 0
         let region = grid.cell(column: column, row: 0, columnSpan: span, rowSpan: 12)
         var y = head.contentY
-        if let lead, !lead.isEmpty {
-            let leadStyle = style.with(.subhead) { $0.sizePt = Swift.min($0.sizePt, 17); $0.lineHeight = Swift.min($0.lineHeight, 1.2) }
-            let ts = leadStyle.type(.subhead)
-            let height = reservedHeight(lead, style: ts, width: region.width, pitch: 1.3) + 6
-            let band = Rect(x: region.x, y: y, width: region.width, height: .points(height))
-            try slide.addText(lead, in: band, role: .subhead, style: leadStyle, color: style.mutedInk, anchor: .top)
-            y = band.maxY + .points(14)
+        if let lead, let plan = leadLayout(lead, below: y, in: region, style: style) {
+            try placeLead(lead, plan, on: slide, style: style)
+            y = plan.contentY
         }
         return Rect(x: region.x, y: y, width: region.width, height: Swift.max(.zero, region.maxY - y))
+    }
+
+    /// Room for the sentence under a title, and where content may start below it.
+    private func leadLayout(_ lead: String?, below y: EMU, in region: Rect, style: DeckStyle)
+        -> (style: DeckStyle, band: Rect, contentY: EMU)? {
+        guard let lead, !lead.isEmpty else { return nil }
+        let leadStyle = style.with(.subhead) { $0.sizePt = Swift.min($0.sizePt, 17); $0.lineHeight = Swift.min($0.lineHeight, 1.2) }
+        let ts = leadStyle.type(.subhead)
+        let height = reservedHeight(lead, style: ts, width: region.width, pitch: 1.3) + 6
+        let band = Rect(x: region.x, y: y, width: region.width, height: .points(height))
+        return (leadStyle, band, band.maxY + .points(14))
+    }
+
+    private func placeLead(_ lead: String, _ plan: (style: DeckStyle, band: Rect, contentY: EMU),
+                           on slide: Slide, style: DeckStyle) throws {
+        try slide.addText(lead, in: plan.band, role: .subhead, style: plan.style, color: style.mutedInk, anchor: .top)
     }
 
     private func headerLayout(kicker: String?, title: String, style: DeckStyle)
@@ -949,10 +1024,17 @@ public extension Presentation {
                              candidates: [style.type(.title).sizePt, 34, 30],
                              maxLines: 2, lineWidth: original.width,
                              fallback: title.count > 60 ? 30.0 : (title.count > 36 ? 34.0 : style.type(.title).sizePt))
-        let titleStyle = style.with(.title) { $0.sizePt = Swift.min($0.sizePt, fitted) }
-        let ts = titleStyle.type(.title)
-        let lines = estimatedLines(title, style: ts, width: original.width)
-        let height = reservedHeight(title, style: ts, width: original.width, pitch: Swift.max(1.2, ts.lineHeight * 1.2)) + 6
+        func measured(_ size: Double) -> (style: DeckStyle, lines: Int, height: Double) {
+            let titleStyle = style.with(.title) { $0.sizePt = Swift.min($0.sizePt, size) }
+            let ts = titleStyle.type(.title)
+            return (titleStyle, estimatedLines(title, style: ts, width: original.width),
+                    reservedHeight(title, style: ts, width: original.width, pitch: Swift.max(1.2, ts.lineHeight * 1.2)) + 6)
+        }
+        // Set very large, a title can take more than half the slide and leave
+        // too little for what it introduces, even if there is none.
+        var (titleStyle, lines, height) = measured(fitted)
+        let half = grid.content.height.points / 2
+        if height > half { (titleStyle, lines, height) = measured(Swift.max(30, titleStyle.type(.title).sizePt * half / height)) }
         let band = Rect(x: original.x, y: original.y, width: original.width, height: .points(height))
         let y = band.maxY + .points(20)
         let row = (0...11).first { grid.cell(column: column, row: $0).y >= y } ?? 11

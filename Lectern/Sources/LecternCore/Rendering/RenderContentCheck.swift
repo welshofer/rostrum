@@ -64,9 +64,22 @@ public struct RenderContentCheck: Sendable, Codable {
                 let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(body))
                 collect(json, path: "body", into: &fragments)
             }
+            // Lectern's own designs set a kicker in capitals, in a box before the
+            // title. A big number has its title there, or its kicker without one.
+            let isNumber = slide.kind == .bigNumber
+            let kickers = try pages.flatMap { page -> [[String]] in
+                let drawn = try presentation.slides[page.number - 1]
+                guard drawn.layout?.name.hasPrefix("Lectern — \(slide.layout) ") == true else { return [] }
+                let shapes = drawn.shapes.all, title = shapes.firstIndex { ["title", "ctrTitle"].contains($0.placeholder?.type) } ?? 0
+                return (isNumber ? shapes[title...].prefix(1) : shapes[..<title]).compactMap { $0.textFrame?.text }.map(words)
+            }
+            let kickerPath = isNumber && slide.title?.isEmpty == false ? "title" : "body.kicker"
             for (path, value) in fragments where !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 result.checkedTextFragments += 1
-                if !containsInOrder(words(value), in: tokens) {
+                // Anything else is exact: 5 mW is not 5 MW.
+                let forms = [value] + (path == "body.quote" ? ["“\(value)”"] : [])
+                if path == kickerPath, kickers.contains(words(value.uppercased())) { continue }
+                if !forms.contains(where: { containsInOrder(words($0), in: tokens) }) {
                     result.issues.append("Slide \(slide.id): missing or changed text at \(path).")
                 }
             }

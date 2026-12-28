@@ -8,6 +8,8 @@ enum AuthoredPagination {
         var deck: DeckIR
         var images: [String: Data]
         var warnings: [String]
+        /// Lines that fixed layouts had no room for.
+        var omitted: [String] = []
     }
 
     static func prepare(_ input: DeckIR, images: [String: Data],
@@ -20,20 +22,27 @@ enum AuthoredPagination {
         for original in input.slides {
             try Task.checkCancellation()
             let panel = PanelRendering.content(original) != nil
-            let supported = panel || [.bullets, .imageLeft, .imageRight, .agenda, .twoColumn, .comparison].contains(original.kind)
-            let hasImage = images[original.id] != nil
-            guard supported, try !fits(original, hasImage) else {
+            // A timeline or a big number cannot continue on another slide. One
+            // that is too full must not cost the user the whole deck.
+            let drawn = PanelPagination.blocks(original) != nil
+            let supported = drawn || [.bullets, .imageLeft, .imageRight, .agenda, .twoColumn, .comparison].contains(original.kind)
+            // A picture this layout does not show must not appear once it flows.
+            // Panels have always taken theirs along.
+            let hasImage = images[original.id] != nil && (panel || original.kind.imagePlacement != .none)
+            guard supported || original.kind == .chart, try !fits(original, hasImage) else {
                 result.deck.slides.append(original); continue
             }
+            if let drawing = try makingRoom(on: original, omitted: &result.omitted, fits: { try fits($0, hasImage) }) {
+                result.deck.slides.append(drawing); continue
+            }
+            if !hasImage { result.images[original.id] = nil }
             var base = original
             // A tall standfirst becomes ordinary visible content on overflow.
             // Its words remain intact and can flow with the other paragraphs.
-            var lines = [base.body?.lead].compactMap { $0 }.filter { !$0.isEmpty }
+            let lines = [base.body?.lead].compactMap { $0 }.filter { !$0.isEmpty }
             base.body?.lead = nil
-            var pages: [IRSlide] = []
-            if panel {
-                pages = try PanelPagination.reflow(original) { try fits($0, hasImage) }
-            } else if original.kind == .comparison || original.kind == .twoColumn {
+            /// Two columns that continue together, with `lead` above both on the first page.
+            func columns(_ base: IRSlide, under lead: String? = nil) throws -> [IRSlide] {
                 let left = original.body?.left ?? Column(heading: "", bullets: [])
                 let right = original.body?.right ?? Column(heading: "", bullets: [])
                 // Keep each column's heading attached to its content; the IR
@@ -46,8 +55,9 @@ enum AuthoredPagination {
                         if joined.last?.bullet == piece.bullet { joined[joined.count - 1].text += piece.text } else { joined.append(piece) }
                     }.map(\.text)
                 }
-                func candidate(_ pairs: [Pair], continuation: Bool = false) -> IRSlide {
+                func candidate(_ pairs: [Pair], continuation: Bool = false, isFirst: Bool = false) -> IRSlide {
                     var page = base
+                    page.body?.lead = isFirst ? lead : nil
                     let lhs = bullets(pairs.compactMap(\.left)), rhs = bullets(pairs.compactMap(\.right))
                     if continuation, lhs.isEmpty != rhs.isEmpty {
                         // The other column has finished. Keep the active heading
@@ -68,13 +78,17 @@ enum AuthoredPagination {
                             .map { Piece(bullet: index, text: $0) }
                     }
                 }
-                let leftPieces = try pieces(lines + left.bullets) { Pair(left: $0) }
+                let leftPieces = try pieces(left.bullets) { Pair(left: $0) }
                 let rightPieces = try pieces(right.bullets) { Pair(right: $0) }
                 let pairs = (0..<max(leftPieces.count, rightPieces.count)).map {
                     Pair(left: $0 < leftPieces.count ? leftPieces[$0] : nil,
                          right: $0 < rightPieces.count ? rightPieces[$0] : nil)
                 }
-                var partitions = try MeasuredPaginator.pages(pairs) { try fits(candidate($0), false) }
+                // Headings alone are still content.
+                if pairs.isEmpty, try fits(candidate([], isFirst: true), false) { return [candidate([], isFirst: true)] }
+                var partitions = try MeasuredPaginator.pages(Array(pairs.enumerated())) {
+                    try fits(candidate($0.map(\.element), isFirst: $0.first?.offset == 0), false)
+                }.map { $0.map(\.element) }
                 var useContinuation = false
                 if let tail = partitions.indices.dropFirst().first(where: { index in
                     partitions[index].allSatisfy { $0.left == nil } || partitions[index].allSatisfy { $0.right == nil }
@@ -91,10 +105,32 @@ enum AuthoredPagination {
                     }
                 }
                 try balanceTail(&partitions, usage: usage.map { measure in
-                    { values, index in try measure(candidate(values, continuation: useContinuation && index > 0), false) }
+                    { values, index in try measure(candidate(values, continuation: useContinuation && index > 0, isFirst: index == 0), false) }
                 })
-                pages = partitions.enumerated().map { candidate($0.element, continuation: useContinuation && $0.offset > 0) }
-            } else {
+                guard !partitions.isEmpty else { throw LayoutError.cannotFit("The column headings need a roomier layout.") }
+                return partitions.enumerated().map { candidate($0.element, continuation: useContinuation && $0.offset > 0, isFirst: $0.offset == 0) }
+            }
+            /// `lines` are the kicker and the lead that lost their place around the title.
+            func flow(_ base: IRSlide, _ lines: [String]) throws -> [IRSlide] {
+                if original.kind == .comparison || original.kind == .twoColumn {
+                    guard !lines.isEmpty else { return try columns(base) }
+                    // The lead speaks for both columns, so it never joins one of
+                    // them. It stays above them on the first page or, without room
+                    // for that, comes first on a page of its own.
+                    if lines.count == 1, let lead = original.body?.lead, lines[0] == lead {
+                        do { return try columns(base, under: lead) } catch is LayoutError {}
+                    }
+                    func introduction(_ values: [String]) -> IRSlide {
+                        var page = base
+                        page.layout = "bullets"
+                        page.body?.left = nil; page.body?.right = nil
+                        page.body?.bullets = values.map { Bullet(text: $0) }
+                        return page
+                    }
+                    let pieces = try lines.flatMap { value in try MeasuredPaginator.text(value) { try fits(introduction([$0]), false) } }
+                    return try MeasuredPaginator.pages(pieces) { try fits(introduction($0), false) }.map(introduction) + columns(base)
+                }
+                var lines = lines
                 if original.kind == .agenda { lines += original.body?.items ?? [] }
                 else {
                     lines += (original.body?.bullets ?? []).flatMap { [$0.text] + ($0.subBullets ?? []).map { "– \($0)" } }
@@ -112,24 +148,75 @@ enum AuthoredPagination {
                 try balanceTail(&partitions, usage: usage.map { measure in
                     { values, _ in try measure(candidate(values), hasImage) }
                 })
-                pages = partitions.map(candidate)
+                return partitions.map(candidate)
             }
-            guard !pages.isEmpty else { throw LayoutError.cannotFit("The slide header or source needs a roomier layout.") }
+            var pages: [IRSlide]
+            do {
+                if drawn {
+                    pages = try PanelPagination.reflow(original) { try fits($0, hasImage) }
+                } else if original.kind == .chart {
+                    // Only its headline can leave a chart no height. Then the words
+                    // come first, on their own, and the chart gets the next slide.
+                    let words = IRSlide(id: original.id, sectionId: original.sectionId, layout: "statement",
+                        body: Body(kicker: original.body?.kicker, claim: original.title, lead: original.body?.lead), notes: original.notes)
+                    base.title = nil; base.body?.kicker = nil
+                    guard try fits(base, false) else { throw LayoutError.cannotFit("The chart needs a roomier layout.") }
+                    pages = try PanelPagination.reflow(words) { try fits($0, false) } + [base]
+                } else {
+                    do { pages = try flow(base, lines) }
+                    catch let error as LayoutError {
+                        // The kicker is repeated on every page, and takes a row from
+                        // each. Where that is the row the content needs, it joins the
+                        // words instead.
+                        guard let kicker = base.body?.kicker, !kicker.isEmpty else { throw error }
+                        base.body?.kicker = nil
+                        pages = try flow(base, [kicker] + lines)
+                    }
+                }
+                guard !pages.isEmpty else { throw LayoutError.cannotFit("The slide header or source needs a roomier layout.") }
+            } catch let error as LayoutError {
+                // Not with everything on it. Without the lines around its title,
+                // unless its layout is made of them, the slide still gets its
+                // chance: a drawing smaller than it should be, or without its last
+                // items, and rows or columns on as many slides as they need.
+                let columns = [.twoColumn, .comparison].contains(original.kind)
+                guard original.kind == .chart || original.kind == .agenda || columns || drawn && !panel else { throw error }
+                var bare = original
+                if ![.statement, .callout].contains(original.kind) {
+                    let kicker = original.kind == .sectionHeader ? nil : written(original.body?.kicker)
+                    let lead = columns ? nil : written(original.body?.lead)
+                    if kicker != nil { bare.body?.kicker = nil }
+                    if lead != nil { bare.body?.lead = nil }
+                    DeckRenderer.noteNoRoom(on: original, kicker: kicker, summary: lead, into: &result.omitted)
+                }
+                if try drawn || original.kind == .chart || fits(bare, hasImage) {
+                    result.images[original.id] = images[original.id]
+                    result.deck.slides.append(bare); continue
+                }
+                base = bare; base.body?.lead = nil
+                pages = try flow(base, columns ? lines : [])
+                guard !pages.isEmpty else { throw error }
+            }
             for index in pages.indices {
                 if index > 0 {
                     var id = original.id + "-continued-\(index + 1)"
                     while usedIDs.contains(id) { id += "-next" }
                     usedIDs.insert(id); pages[index].id = id
                     additions[original.id, default: []].append(id)
-                    if let image = images[original.id] { result.images[id] = image }
+                    result.images[id] = hasImage ? images[original.id] : nil
                 }
                 // Keep the exact measured headline: appending text to it could
                 // consume another line and invalidate the successful fit.
                 result.deck.slides.append(pages[index])
             }
-            result.warnings.append(panel
-                ? "\(original.title ?? "Slide"): crowded panels were reflowed across \(pages.count) slides to keep all text readable."
-                : "\(original.title ?? "Slide"): content flows across \(pages.count) slides to keep it readable.")
+            let name = original.title ?? "Slide"
+            if panel {
+                result.warnings.append("\(name): crowded panels were reflowed across \(pages.count) slides to keep all text readable.")
+            } else if drawn {
+                result.warnings.append("\(name): too much text for its design, so it is shown as text on \(pages.count == 1 ? "one slide" : "\(pages.count) slides").")
+            } else {
+                result.warnings.append("\(name): content flows across \(pages.count) slides to keep it readable.")
+            }
         }
         result.deck.sections = input.sections?.map { section in
             var section = section
@@ -137,6 +224,29 @@ enum AuthoredPagination {
             return section
         }
         return result
+    }
+
+    private static func written(_ text: String?) -> String? { text.flatMap(DeckRenderer.written) }
+
+    /// The lines around a title take height from the drawing below it. When the
+    /// drawing fits without one or both it is worth more, so it stays and they
+    /// are reported word for word. Nil when that is not enough either: then
+    /// everything flows as text and nothing is left out.
+    private static func makingRoom(on original: IRSlide, omitted: inout [String],
+                                   fits: (IRSlide) throws -> Bool) throws -> IRSlide? {
+        guard [.chart, .metrics, .bands, .diagram, .timeline, .quadrant].contains(original.kind) else { return nil }
+        let kicker = written(original.body?.kicker), lead = written(original.body?.lead)
+        // The shorter line first, because it says less.
+        for (dropsKicker, dropsLead) in [(true, false), (false, true), (true, true)] {
+            guard !dropsKicker || kicker != nil, !dropsLead || lead != nil else { continue }
+            var slide = original
+            if dropsKicker { slide.body?.kicker = nil }
+            if dropsLead { slide.body?.lead = nil }
+            guard try fits(slide) else { continue }
+            DeckRenderer.noteNoRoom(on: original, kicker: dropsKicker ? kicker : nil, summary: dropsLead ? lead : nil, into: &omitted)
+            return slide
+        }
+        return nil
     }
 
     /// Adjust only the last boundary, only for a sparse final page, and only
